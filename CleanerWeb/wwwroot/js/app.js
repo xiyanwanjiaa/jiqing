@@ -430,7 +430,8 @@ async function doUfExplain() {
 }
 // ---------------- 残留识别（v0.3.4；v0.3.4.4 起独立成页） ----------------
 // 引擎先认亲（文件夹 × 在装清单，清单只在本地匹配、绝不外传），分三堆：
-// 有主只报大户、系统组件不碰、没主的才是疑似残留。疑似残留先「仅报告」，
+// 有主：认得出归属的只报占地方大的，小的不列；系统本体、系统组件不碰；
+// 没主的才是疑似残留。疑似残留先「仅报告不动手」，
 // 解锁后才可勾选，送去清理照常走确认＋隔离区。解锁两条路并存（v0.3.4.4
 // 用户裁决）：AI 照经验规则库讲清后解锁，或手动解锁（平话确认认下风险）；
 // 都是按次的，重新扫描/关软件后回到锁定。看不懂清单时还有「导出给 AI
@@ -450,7 +451,7 @@ function renderResidue() {
 function residueHtml() {
   return `<div class="ai-panel">
     <div class="ai-head">${icon('search')}<div class="ai-titles"><div class="ai-title">残留识别 · AppData 与 ProgramData</div>
-      <div class="ai-sub">把数据文件夹逐个跟在装软件对一遍：认得出的只报大户、系统组件不碰；认不出的就是疑似卸载残留，先报告、AI 讲清了你再决定。</div></div>
+      <div class="ai-sub">把数据文件夹逐个跟在装软件对一遍：认得出归属的，只挑占地方大的报，小的不列；系统本体、系统组件不碰；认不出的就是疑似卸载残留，先报告不动手，AI 讲清了你再决定。</div></div>
       <button class="btn small" id="btnResScan">${S.resScanning ? '扫描中…' : '扫描残留'}</button>
     </div>
     <div class="ai-body" id="resBody" style="display:none"></div>
@@ -485,7 +486,7 @@ function paintResidue() {
   const unlocked = !!r.unlocked;
   const cfg = S.ai && S.ai.configured;
   let h = '';
-  h += `<div class="ai-actions"><button class="btn" id="btnResExport">${icon('export')}导出给 AI 分析</button><span class="ai-note">看不懂这些文件夹名？把残留清单存成文件，丢给任意 AI 逐个讲清——你装了哪些软件不会写进报告。</span></div>`;
+  h += `<div class="ai-actions"><button class="btn" id="btnResExport">${icon('export')}导出给 AI 分析</button><span class="ai-note">看不懂这些文件夹名？把残留清单存成文件，丢给任意 AI 逐个讲清——你装了哪些软件不会写进报告，报告里只有残留文件夹，不含你的个人文件。</span></div>`;
   h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">疑似残留</span><span class="uf-root">没认出在装软件还占着地方的文件夹</span><span class="uf-total">${esc(r.orphanTotalText)}</span></div>`;
   h += r.orphans.length ? r.orphans.map((it) => `
     <label class="uf-row"><input type="checkbox" data-respath="${esc(it.path)}" ${unlocked ? '' : 'disabled'} ${S.resChecked.has(it.path) ? 'checked' : ''}>
