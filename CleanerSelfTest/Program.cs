@@ -1,0 +1,1369 @@
+using System.Security.Cryptography;
+using System.Text;
+using CleanerEngine;
+
+var failures = new List<string>();
+int passed = 0;
+void Check(string name, bool cond, string detail = "")
+{
+    if (cond) { passed++; Console.WriteLine($"  PASS {name}"); }
+    else { failures.Add(name); Console.WriteLine($"  FAIL {name} {detail}"); }
+}
+
+var fx = Path.Combine(Path.GetTempPath(), "cleaner-test-" + Guid.NewGuid().ToString("N")[..8]);
+Directory.CreateDirectory(fx);
+Console.WriteLine($"fixture: {fx}");
+
+string MakeFile(string rel, int size, double ageHours)
+{
+    var p = Path.Combine(fx, rel);
+    Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+    File.WriteAllBytes(p, new byte[size]);
+    File.SetLastWriteTimeUtc(p, DateTime.UtcNow.AddHours(-ageHours));
+    return p;
+}
+
+// ============ 1. PathSafety ============
+Console.WriteLine("[PathSafety]");
+var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    ["TEMP"] = Path.Combine(fx, "temp"),
+    ["LocalAppData"] = Path.Combine(fx, "local"),
+    ["SystemRoot"] = Path.Combine(fx, "win"),
+};
+var safety = new PathSafety(env);
+Check("expand", safety.Expand("%TEMP%\\a\\b") == Path.Combine(fx, "temp", "a", "b"));
+Check("expand-unknown-null", safety.Expand("%NOPE%\\x") == null);
+Check("normalize-dotdot", PathSafety.Normalize(@"C:\a\b\..\c") == @"C:\a\c");
+Check("within", PathSafety.IsWithin(@"C:\Windows\Temp\x", @"C:\Windows\Temp"));
+Check("within-escape", !PathSafety.IsWithin(@"C:\Windows\Temp\..\..\etc", @"C:\Windows\Temp"));
+Check("blacklist-winsxs", PathSafety.IsBlacklisted(@"C:\Windows\WinSxS\amd64\x.dll", out _));
+Check("blacklist-pagefile", PathSafety.IsBlacklisted(@"C:\pagefile.sys", out _));
+Check("blacklist-logindata", PathSafety.IsBlacklisted(@"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Login Data", out _));
+Check("blacklist-driverstore-seg", PathSafety.IsBlacklisted(@"D:\x\DriverStore\FileRepository\a.inf", out _));
+Check("blacklist-clean-path", !PathSafety.IsBlacklisted(@"C:\Users\a\AppData\Local\Temp\x.tmp", out _));
+
+// ============ 2. Scanner 夹具 ============
+Console.WriteLine("[Scanner]");
+Directory.CreateDirectory(Path.Combine(fx, "temp"));
+MakeFile("temp/old.bin", 100, 72);
+MakeFile("temp/new.bin", 50, 1);
+MakeFile("temp/Login Data", 10, 72); // 黑名单文件名
+Directory.CreateDirectory(Path.Combine(fx, "outside"));
+MakeFile("outside/secret.bin", 999, 72);
+try { File.CreateSymbolicLink(Path.Combine(fx, "temp", "linkdir"), Path.Combine(fx, "outside")); } catch { }
+Directory.CreateDirectory(Path.Combine(fx, "temp", "DriverStore"));
+MakeFile("temp/DriverStore/x.dll", 10, 72); // 黑名单目录段
+
+var scanner = new Scanner(safety);
+var tempRule = new CleanRule { Id = "t.temp", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = "%TEMP%", Mode = TargetMode.Tree } } };
+var r1 = scanner.ScanRule(tempRule);
+Check("scan-old-hit", r1.Files.Any(f => f.Path.EndsWith("old.bin") && f.Size == 100));
+Check("scan-new-skipped", !r1.Files.Any(f => f.Path.EndsWith("new.bin")) && r1.Skips.TooYoung >= 1);
+Check("scan-blacklist-file", !r1.Files.Any(f => f.Path.EndsWith("Login Data")) && r1.Skips.Blacklisted >= 1);
+Check("scan-blacklist-segment", !r1.Files.Any(f => f.Path.EndsWith("x.dll")));
+Check("scan-symlink-not-followed", !r1.Files.Any(f => f.Path.Contains("secret.bin")) && r1.Skips.ReparseSkipped >= 1);
+
+// 年龄门槛 + KeepNewest
+Directory.CreateDirectory(Path.Combine(fx, "logs"));
+MakeFile("logs/a.log", 10, 24 * 40);
+MakeFile("logs/b.log", 10, 24 * 39);
+MakeFile("logs/c.log", 10, 24 * 38);
+var logRule = new CleanRule { Id = "t.logs", Tier = Tier.One, MinAgeHours = 720, Targets = { new RuleTarget { Root = Path.Combine(fx, "logs"), Mode = TargetMode.FilesOnly, KeepNewest = 1 } } };
+var r2 = scanner.ScanRule(logRule);
+Check("logs-keep-newest", r2.Files.Count == 2 && !r2.Files.Any(f => f.Path.EndsWith("c.log")), $"got {r2.Files.Count}");
+
+// 根逃逸（Sub 含 ..）
+MakeFile("escape.bin", 10, 72);
+var escRule = new CleanRule { Id = "t.esc", Tier = Tier.One, MinAgeHours = 0, Targets = { new RuleTarget { Root = "%TEMP%", Sub = "..", Mode = TargetMode.Tree } } };
+var r3 = scanner.ScanRule(escRule);
+Check("root-escape-blocked", r3.Files.Count == 0 && r3.Skips.OutOfRoot >= 1, $"files={r3.Files.Count} oob={r3.Skips.OutOfRoot}");
+
+// 浏览器配置通配
+MakeFile("local/Browser/User Data/Profile 1/Cache/a.dat", 42, 1);
+MakeFile("local/Browser/User Data/Default/Cache/b.dat", 43, 1);
+var brRule = new CleanRule
+{
+    Id = "t.browser", Tier = Tier.One, MinAgeHours = 0,
+    Targets = { new RuleTarget { Root = "%LocalAppData%\\Browser\\User Data", Sub = "*\\Cache", Mode = TargetMode.Tree } }
+};
+var r4 = scanner.ScanRule(brRule);
+Check("browser-profile-wildcard", r4.Files.Count == 2 && r4.TotalSize == 85, $"count={r4.Files.Count} size={r4.TotalSize}");
+
+// 进程运行跳过
+var scanner2 = new Scanner(safety, runningProcesses: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "chrome.exe" });
+var procRule = new CleanRule { Id = "t.proc", Tier = Tier.One, SkipIfProcessRunning = { "chrome.exe" }, Targets = { new RuleTarget { Root = "%TEMP%", Mode = TargetMode.Tree } } };
+var r5 = scanner2.ScanRule(procRule);
+Check("process-skip", r5.Files.Count == 0 && r5.Warnings.Count >= 1);
+
+// ============ 3. 规则库与规格对账 ============
+Console.WriteLine("[Rules vs Spec]");
+var rules = RuleLoader.LoadEmbedded();
+var expected = new Dictionary<string, (int Tier, bool Def)>
+{
+    ["temp.user"] = (1, true), ["temp.system"] = (1, true), ["logs.system"] = (1, true),
+    ["prefetch"] = (2, false), ["wu.download"] = (2, false), ["deliveryopt"] = (2, false),
+    ["browser.chrome.cache"] = (1, true), ["browser.edge.cache"] = (1, true), ["browser.brave.cache"] = (1, true),
+    ["browser.vivaldi.cache"] = (1, true), ["browser.chromium.cache"] = (1, true), ["browser.firefox.cache"] = (1, true),
+    ["browser.chrome.privacy"] = (2, false), ["browser.edge.privacy"] = (2, false), ["browser.firefox.privacy"] = (2, false),
+    ["gpu.nvidia.cache"] = (2, false), ["gpu.nvidia.downloader"] = (1, true), ["gpu.intel.cache"] = (2, false), ["gpu.d3d.cache"] = (2, false),
+    ["dev.npm"] = (1, true), ["dev.pnpm"] = (1, true), ["dev.yarn"] = (1, true), ["dev.nuget"] = (1, true),
+    ["dev.gradle"] = (1, true), ["dev.vscode.ipch"] = (1, true),
+    ["app.adobe.mediacache"] = (1, true), ["app.jianying.cache"] = (1, true), ["app.capcut.cache"] = (1, true),
+    ["app.crash"] = (2, false), ["recyclebin"] = (1, true), ["thumbcache"] = (1, true),
+    ["shortcuts.invalid"] = (2, false), ["uninstall.orphans"] = (3, false), ["versions.old"] = (2, false),
+    ["empty.dirs"] = (3, false), ["windows.old"] = (2, false),
+    // v0.1.4 新增：AMD 缓存、驱动残留、微信/QQ 专项、网易云、软媒对账补缺
+    ["gpu.amd.cache"] = (2, false), ["drivers.residue"] = (2, false),
+    ["wechat.cache"] = (1, true), ["wechat.media"] = (2, false), ["wechat.files"] = (2, false),
+    ["qq.cache"] = (1, true), ["qq.media"] = (2, false), ["qq.group"] = (2, false), ["qq.files"] = (2, false),
+    ["media.cloudmusic"] = (1, true), ["media.qqmusic"] = (1, true),
+    ["social.telegram"] = (1, true), ["social.whatsapp"] = (1, true),
+    // v0.2.1 规则包补齐：钉钉/飞书/企业微信/LINE 只收缓存（一档默认勾）
+    ["social.dingtalk"] = (1, true), ["social.feishu"] = (1, true), ["social.wxwork"] = (1, true), ["social.line"] = (1, true),
+    ["sys.dumps"] = (2, false), ["sys.fontcache"] = (1, true), ["sys.searchindex"] = (2, false),
+    ["sys.rdpcache"] = (1, true), ["defender.history"] = (1, false), ["defender.sigbackup"] = (2, false),
+    ["store.cache"] = (1, true), ["store.localcache"] = (2, false), ["sys.dlprogfiles"] = (1, true),
+    // v0.3.4 新增：豆包更新残留、罗技 depots/cache、AMD 遥测、uv/pip、BITS 队列（后四条来源：肥鱼对照）
+    ["app.doubao.update"] = (2, false), ["app.lghub.depots"] = (2, false), ["app.lghub.cache"] = (2, false),
+    ["gpu.amd.ppc"] = (1, true), ["dev.uv"] = (1, true), ["dev.pip"] = (1, true), ["wu.bits"] = (2, false),
+    // v0.3.4.3 新增：Apple 安装包残留、安全软件补丁残留（清理大师对照，补丁两条现行落点已核实）、
+    // Teams/Slack/Discord 缓存与日志、Spotify 缓存、OneDrive 日志（JIEKE 对照）
+    ["app.apple.installercache"] = (2, false), ["app.360safe.hotfix"] = (2, false), ["app.qqpcmgr.hotfix"] = (2, false),
+    ["social.teams"] = (1, true), ["social.teams.logs"] = (1, true),
+    ["social.slack"] = (1, true), ["social.slack.logs"] = (1, true),
+    ["social.discord"] = (1, true), ["social.discord.logs"] = (1, true),
+    ["media.spotify"] = (2, false), ["app.onedrive.logs"] = (1, true),
+    // v0.3.4.5 新增：规则挖掘 A 组 16 条（winapp2/官方文档/公开实测对照）
+    ["browser.opera.cache"] = (1, true), ["game.epic.cache"] = (2, false),
+    ["game.steam.cache"] = (1, true), ["game.steam.shadercache"] = (2, false), ["game.steam.packages"] = (2, false),
+    ["game.battlenet.cache"] = (2, false), ["dev.githubdesktop"] = (1, true), ["dev.vscode.cache"] = (1, true),
+    ["dev.visualstudio"] = (1, true), ["dev.jetbrains.caches"] = (1, true), ["dev.docker.logs"] = (1, true),
+    ["app.wps.webcache"] = (2, false), ["game.wegame.cache"] = (2, false), ["media.bilibili.cache"] = (1, true),
+    ["media.tencentvideo.cache"] = (2, false), ["app.baidunetdisk.cache"] = (2, false),
+    // v0.3.4.6 新增：飞书登录状态从飞书缓存拆出（二档默认不勾）
+    ["social.feishu.login"] = (2, false)
+};
+Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
+foreach (var (id, (tier, def)) in expected)
+{
+    var rule = rules.FirstOrDefault(r => r.Id == id);
+    Check($"rule-{id}", rule != null && (int)rule.Tier == tier && rule.DefaultChecked == def && rule.Description.Length > 0,
+        rule == null ? "missing" : $"tier={(int)rule.Tier} def={rule.DefaultChecked}");
+}
+var wo = rules.First(r => r.Id == "windows.old");
+Check("windows.old-separate-confirm", wo.SeparateConfirm && wo.NeedsAdmin);
+var rb = rules.First(r => r.Id == "recyclebin");
+Check("recyclebin-noquarantine", rb.NoQuarantine && rb.Special == "recyclebin");
+Check("tier3-report-only-specials", rules.Where(r => r.Tier == Tier.Three).All(r => r.Targets.Count == 0));
+
+// 恶意规则指向黑名单：引擎直接拦截（字符串层）
+Check("malicious-rule-winsxs", PathSafety.IsBlacklisted(@"C:\Windows\WinSxS", out _));
+// 聊天数据库硬保护：微信/QQ 的聊天库文件名在任意目录下都必须被黑名单拦住
+Check("chatdb-blacklist", PathSafety.IsBlacklisted(@"C:\Users\x\Documents\WeChat Files\wxid_1\Msg\MicroMsg.db", out _)
+    && PathSafety.IsBlacklisted(@"C:\Users\x\Documents\Tencent Files\12345\Msg3.0.db", out _));
+
+// ============ 4. 隔离区闭环（1000 文件） ============
+Console.WriteLine("[Quarantine]");
+var qroot = Path.Combine(fx, "quarantine");
+var qsrc = Path.Combine(fx, "qsrc");
+Directory.CreateDirectory(qsrc);
+var hashes = new Dictionary<string, string>();
+var rnd = new Random(42);
+for (int i = 0; i < 1000; i++)
+{
+    var p = Path.Combine(qsrc, $"f{i:D4}.bin");
+    var data = new byte[rnd.Next(1, 2000)];
+    rnd.NextBytes(data);
+    File.WriteAllBytes(p, data);
+    hashes[p] = Convert.ToHexString(SHA256.HashData(data));
+}
+var store = new QuarantineStore(qroot);
+var batch = store.CreateBatch("selftest");
+var move = store.MoveIn(batch, hashes.Keys.Select(p => (p, "t.rule", "测试项")));
+Check("quarantine-move-1000", move.Moved == 1000 && move.Failed == 0, $"moved={move.Moved} failed={move.Failed}");
+Check("quarantine-sources-gone", hashes.Keys.All(p => !File.Exists(p)));
+var listed = store.ListBatches();
+Check("quarantine-manifest", listed.Count == 1 && listed[0].Entries.Count == 1000 && listed[0].TotalSize == hashes.Keys.Sum(p => new FileInfo(Path.Combine(batch.Dir, "files", QuarantineStore.ToStoredRelative(p))).Length));
+// 冲突：先手动占位一个原路径
+var victim = hashes.Keys.First();
+File.WriteAllBytes(victim, new byte[] { 1, 2, 3 });
+var restore = store.Restore(batch);
+Check("quarantine-restore-conflict", restore.Conflicts == 1 && restore.Restored == 999, $"restored={restore.Restored} conflicts={restore.Conflicts} failed={restore.Failed}");
+Check("quarantine-conflict-not-overwritten", File.ReadAllBytes(victim).SequenceEqual(new byte[] { 1, 2, 3 }));
+bool hashOk = hashes.Where(kv => kv.Key != victim).All(kv => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(kv.Key))) == kv.Value);
+Check("quarantine-restore-hash-match", hashOk);
+File.Delete(victim);
+var restore2 = store.Restore(batch);
+Check("quarantine-restore-after-unblock", restore2.Restored == 1 && Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(victim))) == hashes[victim]);
+store.Purge(batch);
+Check("quarantine-purge", !Directory.Exists(batch.Dir) && store.ListBatches().Count == 0);
+
+// 历史
+var hist = new HistoryStore(Path.Combine(fx, "data"));
+hist.Append(new HistoryStore.Record { Kind = "clean", Summary = "测试", Bytes = 123 });
+Check("history-roundtrip", hist.ReadAll().Count == 1 && hist.ReadAll()[0].Bytes == 123);
+
+// ============ 5. 特殊判定 ============
+Console.WriteLine("[SpecialJudges]");
+Check("shortcut-invalid", SpecialJudges.JudgeShortcut(@"C:\Users\a\Desktop\x.lnk", _ => false, _ => SpecialJudges.DriveKind.Fixed) == SpecialJudges.ShortcutVerdict.Invalid);
+Check("shortcut-valid", SpecialJudges.JudgeShortcut(@"C:\a\b.exe", _ => true, _ => SpecialJudges.DriveKind.Fixed) == SpecialJudges.ShortcutVerdict.Valid);
+Check("shortcut-removable-exempt", SpecialJudges.JudgeShortcut(@"E:\a\b.exe", _ => false, _ => SpecialJudges.DriveKind.Removable) == SpecialJudges.ShortcutVerdict.Exempt);
+Check("shortcut-missing-drive-exempt", SpecialJudges.JudgeShortcut(@"Z:\a\b.exe", _ => false, _ => SpecialJudges.DriveKind.Missing) == SpecialJudges.ShortcutVerdict.Exempt);
+Check("shortcut-unc-exempt", SpecialJudges.JudgeShortcut(@"\\server\share\b.exe", _ => false, _ => SpecialJudges.DriveKind.Network) == SpecialJudges.ShortcutVerdict.Exempt);
+var oldDirs = SpecialJudges.JudgeOldVersionDirs(new[] { ("120.0.0.1", true), ("119.0.0.2", false), ("118.0.0.3", false), ("SetupMetrics", false) });
+Check("edge-old-versions", oldDirs.Count == 2 && oldDirs.Contains("119.0.0.2"));
+Check("edge-versions-undetermined", SpecialJudges.JudgeOldVersionDirs(new[] { ("120.0.0.1", false) }).Count == 0);
+// 剪映式（v0.3.4）：每代都是完整程序，版本号最高者为现行
+var jyOld = SpecialJudges.JudgeOldVersionDirsByHighest(new[] { ("5.9.0", true), ("6.0.0", true), ("6.5.0", true), ("Service", false) });
+Check("jianying-old-versions", jyOld.Count == 2 && jyOld.Contains("5.9.0") && jyOld.Contains("6.0.0"), $"got {string.Join(",", jyOld)}");
+Check("jianying-numeric-order", SpecialJudges.JudgeOldVersionDirsByHighest(new[] { ("9.0.0", true), ("10.0.0", true) }).SequenceEqual(new[] { "9.0.0" }));
+Check("jianying-single-gen", SpecialJudges.JudgeOldVersionDirsByHighest(new[] { ("6.5.0", true) }).Count == 0);
+Check("jianying-incomplete-newest", SpecialJudges.JudgeOldVersionDirsByHighest(new[] { ("5.9.0", true), ("6.0.0", false) }).Count == 0);
+Check("jianying-nonversion-ignored", SpecialJudges.JudgeOldVersionDirsByHighest(new[] { ("5.9.0", true), ("6.0.0", true), ("backup", true) }).SequenceEqual(new[] { "5.9.0" }));
+var orphan = new SpecialJudges.UninstallEntryInfo { DisplayName = "Gone App", UninstallString = "\"C:\\Program Files\\Gone\\unins.exe\" /S", InstallLocation = @"C:\Program Files\Gone" };
+Check("orphan-yes", SpecialJudges.IsOrphanedUninstallEntry(orphan, _ => false));
+Check("orphan-no-exe-exists", !SpecialJudges.IsOrphanedUninstallEntry(orphan, p => p.EndsWith("unins.exe")));
+var kb = new SpecialJudges.UninstallEntryInfo { DisplayName = "KB5034441 Update", UninstallString = "\"C:\\gone\\u.exe\"" };
+Check("orphan-kb-skipped", !SpecialJudges.IsOrphanedUninstallEntry(kb, _ => false));
+Check("leftover-dir", SpecialJudges.IsLeftoverEmptyDir("GoneApp", new[] { "Other App", "Chrome" }));
+Check("leftover-dir-installed", !SpecialJudges.IsLeftoverEmptyDir("Chrome", new[] { "Google Chrome" }));
+
+// ============ 6. 空间分析 ============
+Console.WriteLine("[SpaceAnalysis]");
+var raw = new List<RawEntry>
+{
+    new() { FullPath = @"C:\A", IsDir = true },
+    new() { FullPath = @"C:\A\B", IsDir = true },
+    new() { FullPath = @"C:\C", IsDir = true },
+    new() { FullPath = @"C:\A\f1.bin", Size = 100, Allocated = 4096 },
+    new() { FullPath = @"C:\A\B\f2.bin", Size = 300, Allocated = 4096 },
+    new() { FullPath = @"C:\C\f3.txt", Size = 200, Allocated = 4096 },
+    new() { FullPath = @"C:\r.dat", Size = 50, Allocated = 4096 },
+};
+var tree = SpaceAnalyzer.BuildTree(@"C:\", raw);
+Check("tree-total", tree.TotalSize == 650 && tree.FileCount == 4 && tree.DirCount == 3, $"size={tree.TotalSize} files={tree.FileCount} dirs={tree.DirCount}");
+var nodeA = tree.Children.First(c => c.Name == "A");
+Check("tree-nodeA", nodeA.TotalSize == 400);
+Check("tree-percent", Math.Abs(nodeA.Children.First(c => c.Name == "B").PercentOfParent - 75.0) < 0.01);
+var ext = SpaceAnalyzer.BuildExtensionStats(tree);
+Check("ext-stats", ext.Count == 3 && ext[0].Extension == ".bin" && ext[0].Size == 400 && ext[0].FileCount == 2);
+Check("ext-colors-distinct", ext.Select(e => e.ColorHex).Distinct().Count() == ext.Count);
+var top = tree.AllFiles().OrderByDescending(f => f.Size).ToList();
+Check("top-files", top[0].Name == "f2.bin" && top[1].Name == "f3.txt");
+
+// Walker 对账
+var wroot = Path.Combine(fx, "wtree");
+MakeFile("wtree/sub/a.bin", 100, 1);
+MakeFile("wtree/b.bin", 200, 1);
+var walked = DirectoryWalker.Walk(wroot);
+var wtree = SpaceAnalyzer.BuildTree(wroot, walked);
+Check("walker-total", wtree.TotalSize == 300 && wtree.FileCount == 2, $"size={wtree.TotalSize} files={wtree.FileCount}");
+
+// Treemap
+var items = new List<(string, long, object?)> { ("a", 500, null), ("b", 300, null), ("c", 200, null), ("d", 100, null), ("e", 50, null) };
+var layout = Treemap.Layout(items, 0, 0, 100, 100);
+double areaSum = layout.Sum(i => i.Rect.W * i.Rect.H);
+Check("treemap-area", Math.Abs(areaSum - 10000) < 1.0, $"area={areaSum}");
+bool overlap = false;
+for (int i = 0; i < layout.Count; i++) for (int j = i + 1; j < layout.Count; j++)
+{
+    var a = layout[i].Rect; var b = layout[j].Rect;
+    double ox = Math.Max(0, Math.Min(a.X + a.W, b.X + b.W) - Math.Max(a.X, b.X));
+    double oy = Math.Max(0, Math.Min(a.Y + a.H, b.Y + b.H) - Math.Max(a.Y, b.Y));
+    if (ox * oy > 0.01) overlap = true;
+}
+Check("treemap-no-overlap", !overlap);
+Check("treemap-in-bounds", layout.All(i => i.Rect.X >= -0.001 && i.Rect.Y >= -0.001 && i.Rect.X + i.Rect.W <= 100.001 && i.Rect.Y + i.Rect.H <= 100.001));
+
+// ============ 7. MFT 解析（合成记录） ============
+Console.WriteLine("[MFT]");
+byte[] MakeRecord(long parent, string name, bool isDir, long dataSize, long dataAlloc, byte ns = 1, bool inUse = true, bool corrupt = false)
+{
+    var rec = new byte[1024];
+    Encoding.ASCII.GetBytes("FILE").CopyTo(rec, 0);
+    BitConverter.GetBytes((ushort)48).CopyTo(rec, 4);   // USA offset
+    BitConverter.GetBytes((ushort)3).CopyTo(rec, 6);    // USA count
+    BitConverter.GetBytes((ushort)56).CopyTo(rec, 20);  // first attr offset
+    BitConverter.GetBytes((ushort)((inUse ? 1 : 0) | (isDir ? 2 : 0))).CopyTo(rec, 22);
+    ushort seq = 0x1234;
+    BitConverter.GetBytes(seq).CopyTo(rec, 48);
+    // 扇区尾原值 0，USA 里存 0；扇区尾写 seq
+    BitConverter.GetBytes((ushort)0).CopyTo(rec, 50);
+    BitConverter.GetBytes((ushort)0).CopyTo(rec, 52);
+    BitConverter.GetBytes(seq).CopyTo(rec, 510);
+    BitConverter.GetBytes(seq).CopyTo(rec, 1022);
+    if (corrupt) BitConverter.GetBytes((ushort)0x9999).CopyTo(rec, 1022);
+
+    int pos = 56;
+    // $FILE_NAME
+    var nameBytes = Encoding.Unicode.GetBytes(name);
+    int fnContentLen = 66 + nameBytes.Length;
+    int fnLen = 24 + fnContentLen;
+    BitConverter.GetBytes((uint)0x30).CopyTo(rec, pos);
+    BitConverter.GetBytes(fnLen).CopyTo(rec, pos + 4);
+    rec[pos + 8] = 0; // resident
+    BitConverter.GetBytes(fnContentLen).CopyTo(rec, pos + 16);
+    BitConverter.GetBytes((ushort)24).CopyTo(rec, pos + 20);
+    int c = pos + 24;
+    BitConverter.GetBytes(parent).CopyTo(rec, c);
+    BitConverter.GetBytes(DateTime.UtcNow.AddDays(-2).ToFileTimeUtc()).CopyTo(rec, c + 8);
+    BitConverter.GetBytes(DateTime.UtcNow.AddDays(-1).ToFileTimeUtc()).CopyTo(rec, c + 16);
+    BitConverter.GetBytes((uint)(isDir ? 0x10000000 : 0x20)).CopyTo(rec, c + 56);
+    rec[c + 64] = (byte)name.Length;
+    rec[c + 65] = ns;
+    nameBytes.CopyTo(rec, c + 66);
+    pos += fnLen;
+    // $DATA（非驻留）
+    if (!isDir)
+    {
+        BitConverter.GetBytes((uint)0x80).CopyTo(rec, pos);
+        BitConverter.GetBytes(64).CopyTo(rec, pos + 4);
+        rec[pos + 8] = 1; // non-resident
+        BitConverter.GetBytes(dataAlloc).CopyTo(rec, pos + 40);
+        BitConverter.GetBytes(dataSize).CopyTo(rec, pos + 48);
+        BitConverter.GetBytes(dataSize).CopyTo(rec, pos + 56);
+        pos += 64;
+    }
+    BitConverter.GetBytes(0xFFFFFFFFu).CopyTo(rec, pos);
+    return rec;
+}
+var ms = new MemoryStream();
+ms.Write(MakeRecord(5, ".", true, 0, 0));            // rec 0 占位（实际根是 5，这里只测解析路径拼接用后面的序号）
+ms.Write(MakeRecord(5, "pad1", true, 0, 0));
+ms.Write(MakeRecord(5, "pad2", true, 0, 0));
+ms.Write(MakeRecord(5, "pad3", true, 0, 0));
+ms.Write(MakeRecord(5, "pad4", true, 0, 0));
+ms.Write(MakeRecord(5, ".", true, 0, 0));            // rec 5 = 根
+ms.Write(MakeRecord(5, "Docs", true, 0, 0));         // rec 6
+ms.Write(MakeRecord(6, "hello.txt", false, 5000, 8192)); // rec 7
+ms.Write(MakeRecord(5, "dead.bin", false, 1, 4096, inUse: false)); // rec 8 未使用
+ms.Write(MakeRecord(5, "bad.bin", false, 1, 4096, corrupt: true)); // rec 9 损坏
+ms.Position = 0;
+var mftEntries = MftParser.ReadAll(ms, 1024);
+var hello = mftEntries.FirstOrDefault(e => e.Name == "hello.txt");
+Check("mft-parse-file", hello != null && hello.Size == 5000 && hello.Allocated == 8192 && hello.ParentRecord == 6 && !hello.IsDirectory);
+Check("mft-parse-dir", mftEntries.Any(e => e.Name == "Docs" && e.IsDirectory));
+Check("mft-skip-unused-corrupt", !mftEntries.Any(e => e.Name is "dead.bin" or "bad.bin"));
+var mftRaw = MftParser.ToRawEntries(mftEntries, @"C:\");
+Check("mft-path-join", mftRaw.Any(r => r.FullPath == @"C:\Docs\hello.txt"), string.Join(";", mftRaw.Select(r => r.FullPath).Take(10)));
+var mftTree = SpaceAnalyzer.BuildTree(@"C:\", mftRaw);
+Check("mft-tree-total", mftTree.TotalSize == 5000, $"size={mftTree.TotalSize}");
+
+// ============ 7b. MFT 区段表与扫描完整性（v0.3.1 漏扫修复） ============
+Console.WriteLine("[MFT-Extents]");
+// runlist 编码器（测试侧）：长度用无符号最小字节数、偏移用有符号最小字节数
+byte[] EncodeRuns(params (long Len, long Delta)[] runs)
+{
+    var outBytes = new List<byte>();
+    foreach (var (len, delta) in runs)
+    {
+        int lenSize = 1; while (lenSize < 8 && (len >> (8 * lenSize)) != 0) lenSize++;
+        int offSize = 1; while (offSize < 8 && (delta < -(1L << (8 * offSize - 1)) || delta >= (1L << (8 * offSize - 1)))) offSize++;
+        outBytes.Add((byte)(lenSize | (offSize << 4)));
+        for (int i = 0; i < lenSize; i++) outBytes.Add((byte)(len >> (8 * i)));
+        for (int i = 0; i < offSize; i++) outBytes.Add((byte)(delta >> (8 * i)));
+    }
+    outBytes.Add(0);
+    return outBytes.ToArray();
+}
+byte[] MakeFileNameAttr(long parent, string name)
+{
+    var nameBytes = Encoding.Unicode.GetBytes(name);
+    int contentLen = 66 + nameBytes.Length;
+    var attr = new byte[24 + contentLen];
+    BitConverter.GetBytes((uint)0x30).CopyTo(attr, 0);
+    BitConverter.GetBytes(attr.Length).CopyTo(attr, 4);
+    BitConverter.GetBytes(contentLen).CopyTo(attr, 16);
+    BitConverter.GetBytes((ushort)24).CopyTo(attr, 20);
+    BitConverter.GetBytes(parent).CopyTo(attr, 24);
+    BitConverter.GetBytes(DateTime.UtcNow.AddDays(-3).ToFileTimeUtc()).CopyTo(attr, 24 + 16);
+    attr[24 + 64] = (byte)name.Length;
+    attr[24 + 65] = 1;
+    nameBytes.CopyTo(attr, 24 + 66);
+    return attr;
+}
+byte[] MakeDataAttr(long startVcn, byte[] runlist, long totalBytes)
+{
+    int len = 64 + runlist.Length;
+    var attr = new byte[len];
+    BitConverter.GetBytes((uint)0x80).CopyTo(attr, 0);
+    BitConverter.GetBytes(len).CopyTo(attr, 4);
+    attr[8] = 1; // non-resident
+    BitConverter.GetBytes(startVcn).CopyTo(attr, 16);
+    BitConverter.GetBytes((ushort)64).CopyTo(attr, 32);
+    BitConverter.GetBytes(totalBytes).CopyTo(attr, 40);
+    BitConverter.GetBytes(totalBytes).CopyTo(attr, 48);
+    BitConverter.GetBytes(totalBytes).CopyTo(attr, 56);
+    runlist.CopyTo(attr, 64);
+    return attr;
+}
+byte[] MakeAttrListAttr(params (long LowestVcn, long RecNo)[] segs)
+{
+    int contentLen = segs.Length * 26;
+    var attr = new byte[24 + contentLen];
+    BitConverter.GetBytes((uint)0x20).CopyTo(attr, 0);
+    BitConverter.GetBytes(attr.Length).CopyTo(attr, 4);
+    BitConverter.GetBytes(contentLen).CopyTo(attr, 16);
+    BitConverter.GetBytes((ushort)24).CopyTo(attr, 20);
+    for (int i = 0; i < segs.Length; i++)
+    {
+        int p = 24 + i * 26;
+        BitConverter.GetBytes((uint)0x80).CopyTo(attr, p);
+        BitConverter.GetBytes((ushort)26).CopyTo(attr, p + 4);
+        BitConverter.GetBytes(segs[i].LowestVcn).CopyTo(attr, p + 8);
+        BitConverter.GetBytes(segs[i].RecNo).CopyTo(attr, p + 16);
+    }
+    return attr;
+}
+byte[] AssembleRecord(bool isDir, params byte[][] attrs)
+{
+    var rec = new byte[1024];
+    Encoding.ASCII.GetBytes("FILE").CopyTo(rec, 0);
+    BitConverter.GetBytes((ushort)48).CopyTo(rec, 4);
+    BitConverter.GetBytes((ushort)3).CopyTo(rec, 6);
+    BitConverter.GetBytes((ushort)56).CopyTo(rec, 20);
+    BitConverter.GetBytes((ushort)(1 | (isDir ? 2 : 0))).CopyTo(rec, 22);
+    BitConverter.GetBytes((ushort)0x1234).CopyTo(rec, 48);
+    BitConverter.GetBytes((ushort)0x1234).CopyTo(rec, 510);
+    BitConverter.GetBytes((ushort)0x1234).CopyTo(rec, 1022);
+    int pos = 56;
+    foreach (var a in attrs) { a.CopyTo(rec, pos); pos += a.Length; }
+    BitConverter.GetBytes(0xFFFFFFFFu).CopyTo(rec, pos);
+    return rec;
+}
+
+// runlist 解码：多字节字段 + 负偏移（LCN 回退）+ 稀疏段
+var decoded = MftParser.DecodeRunlist(EncodeRuns((0x1234, 5000), (7, -2000)), 0, 0, out _);
+Check("runlist-decode", decoded.Count == 2 && decoded[0].StartVcn == 0 && decoded[0].LengthClusters == 0x1234 && decoded[0].StartLcn == 5000
+    && decoded[1].StartVcn == 0x1234 && decoded[1].StartLcn == 3000, string.Join(";", decoded));
+var sparseDecoded = MftParser.DecodeRunlist(new byte[] { 0x02, 0x10, 0x00, 0x11, 0x05, 0x64, 0x00 }, 0, 0, out _); // 首段 offSize=0 → 稀疏
+Check("runlist-sparse", sparseDecoded.Count == 2 && sparseDecoded[0].StartLcn == -1 && sparseDecoded[1].StartLcn == 100, string.Join(";", sparseDecoded));
+
+// 假卷 A：$MFT 两区段（第一区段 12 簇 @LCN200 = 记录 0..5；第二区段 8 簇 @LCN1000 = 记录 6..9），中间全是垃圾字节
+const int CS = 512, RS = 1024;
+var volA = new byte[(1000 + 8) * CS];
+Array.Fill(volA, (byte)0xEE);
+void PutRec(byte[] vol, long byteOff, byte[] rec) => rec.CopyTo(vol, (int)byteOff);
+var runsA = EncodeRuns((12, 200), (8, 800));
+var rec0A = AssembleRecord(false, MakeFileNameAttr(5, "$MFT"), MakeDataAttr(0, runsA, 20L * CS));
+PutRec(volA, 200L * CS, rec0A);                                            // 记录 0
+PutRec(volA, 200L * CS + 5 * RS, MakeRecord(5, ".", true, 0, 0));          // 记录 5 = 根
+PutRec(volA, 1000L * CS, MakeRecord(5, "Doubao", true, 0, 0));             // 记录 6（第二区段）
+PutRec(volA, 1000L * CS + RS, MakeRecord(6, "chat.db", false, 12345, 16384)); // 记录 7
+PutRec(volA, 1000L * CS + 2 * RS, MakeRecord(5, "dead.bin", false, 1, 4096, inUse: false)); // 记录 8
+PutRec(volA, 1000L * CS + 3 * RS, MakeRecord(5, "bad.bin", false, 1, 4096, corrupt: true));  // 记录 9
+var statsA = new MftScanStats();
+using (var volStreamA = new MemoryStream(volA))
+{
+    var layoutA = MftParser.ReadMftLayout(volStreamA, 200L * CS, CS, RS, statsA);
+    Check("mft-layout-two-runs", layoutA.Count == 2 && layoutA[0] == new MftRun(0, 12, 200) && layoutA[1] == new MftRun(12, 8, 1000), string.Join(";", layoutA));
+    var entriesA = MftParser.ReadViaRuns(volStreamA, layoutA, CS, RS, 10L * RS, statsA);
+    Check("mft-extent2-recovered", entriesA.Any(e => e.Name == "Doubao") && entriesA.Any(e => e.Name == "chat.db" && e.Size == 12345));
+    var rawA = MftParser.ToRawEntries(entriesA, @"C:\");
+    Check("mft-extent2-path", rawA.Any(r => r.FullPath == @"C:\Doubao\chat.db"), string.Join(";", rawA.Select(r => r.FullPath)));
+    Check("mft-stats-stages", statsA.TotalSlots == 10 && statsA.Parsed == 4 && statsA.BadSignature == 4 && statsA.NotInUse == 1 && statsA.UsaMismatch == 1,
+        $"slots={statsA.TotalSlots} parsed={statsA.Parsed} badsig={statsA.BadSignature} unused={statsA.NotInUse} usa={statsA.UsaMismatch}");
+    // 对照旧线性读法（从 MFT 起点顺读 valid 字节）：第二区段处读到的是垃圾，Doubao 整棵丢失——事故根因的回归证据
+    var linear = new MemoryStream(volA, 200 * CS, 10 * RS);
+    var oldEntries = MftParser.ReadAll(linear, RS);
+    Check("mft-linear-oldway-loses", !oldEntries.Any(e => e.Name == "Doubao") && oldEntries.Any(e => e.Name == "."));
+}
+
+// 假卷 B：$MFT 区段表经 $ATTRIBUTE_LIST 拼合（第二段的 $DATA 在扩展记录 24 里）
+var volB = new byte[(2000 + 4) * CS];
+Array.Fill(volB, (byte)0xEE);
+var rec0B = AssembleRecord(false, MakeFileNameAttr(5, "$MFT"),
+    MakeAttrListAttr((0, 0), (52, 24)),
+    MakeDataAttr(0, EncodeRuns((52, 300)), 56L * CS));
+PutRec(volB, 300L * CS, rec0B);                                            // 记录 0
+PutRec(volB, 300L * CS + 5 * RS, MakeRecord(5, ".", true, 0, 0));           // 记录 5 = 根
+PutRec(volB, 300L * CS + 24 * RS, AssembleRecord(false, MakeDataAttr(52, EncodeRuns((4, 1700)), 4L * CS))); // 记录 24 = 扩展段
+PutRec(volB, 2000L * CS, MakeRecord(5, "LateDir", true, 0, 0));            // 记录 26（第二区段）
+PutRec(volB, 2000L * CS + RS, MakeRecord(26, "late.bin", false, 777, 4096)); // 记录 27
+var statsB = new MftScanStats();
+using (var volStreamB = new MemoryStream(volB))
+{
+    var layoutB = MftParser.ReadMftLayout(volStreamB, 300L * CS, CS, RS, statsB);
+    Check("mft-layout-attrlist", layoutB.Count == 2 && layoutB[1] == new MftRun(52, 4, 2000) && statsB.UsedAttributeList && statsB.AttrListSegmentsMissed == 0,
+        string.Join(";", layoutB) + $" missed={statsB.AttrListSegmentsMissed}");
+    var entriesB = MftParser.ReadViaRuns(volStreamB, layoutB, CS, RS, 28L * RS, statsB);
+    var rawB = MftParser.ToRawEntries(entriesB, @"C:\");
+    Check("mft-attrlist-recovered", rawB.Any(r => r.FullPath == @"C:\LateDir\late.bin" && r.Size == 777), string.Join(";", rawB.Select(r => r.FullPath)));
+}
+
+// 目录时间只取自身记录（v0.3.1）：子文件再新也不能把目录时间顶成「现在」
+var tDir = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+var tFile = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+var timeTree = SpaceAnalyzer.BuildTree(@"C:\", new List<RawEntry>
+{
+    new() { FullPath = @"C:\A", IsDir = true, LastWriteUtc = tDir },
+    new() { FullPath = @"C:\A\new.txt", IsDir = false, Size = 10, Allocated = 4096, LastWriteUtc = tFile },
+});
+var timeNodeA = timeTree.Children.First(c => c.Name == "A");
+Check("dir-time-own-record", timeNodeA.LastWriteUtc == tDir && timeNodeA.FileCount == 1 && timeNodeA.TotalSize == 10,
+    $"time={timeNodeA.LastWriteUtc:O} files={timeNodeA.FileCount}");
+
+// ============ 7c. MFT 大小口径定位（v0.3.2：计数对齐但大小系统性偏低约 15%） ============
+Console.WriteLine("[MFT-Size]");
+// 带大小字段的 $FILE_NAME（NTFS 不保证更新这两个字段，是经典陈旧值）：
+// 内容 +40=分配、+48=真实大小，专供嫌疑①对照（解析必须取 $DATA、不能取这里）。
+byte[] MakeFileNameAttrSized(long parent, string name, long fnAlloc, long fnReal)
+{
+    var attr = MakeFileNameAttr(parent, name);
+    BitConverter.GetBytes(fnAlloc).CopyTo(attr, 24 + 40);
+    BitConverter.GetBytes(fnReal).CopyTo(attr, 24 + 48);
+    return attr;
+}
+// 分段 $DATA 头：每段自带 LowestVCN/HighestVCN、per-extent 分配、累计口径的 DataSize 与自己的 runlist。
+// 编码语义（与 ntfs-3g 的多段属性口径一致）：段头 AllocatedSize 只算本段；DataSize 为
+// 「截至本段末尾的累计值」，其中 VCN-0 段头写文件总量（各段取 max 即总量）。
+byte[] MakeDataSegAttr(long startVcn, long highestVcn, byte[] runlist, long dataSize, long allocSize, ushort flags = 0)
+{
+    int len = 64 + runlist.Length;
+    var attr = new byte[len];
+    BitConverter.GetBytes((uint)0x80).CopyTo(attr, 0);
+    BitConverter.GetBytes(len).CopyTo(attr, 4);
+    attr[8] = 1; // non-resident
+    BitConverter.GetBytes(flags).CopyTo(attr, 12);
+    BitConverter.GetBytes(startVcn).CopyTo(attr, 16);
+    BitConverter.GetBytes(highestVcn).CopyTo(attr, 24);
+    BitConverter.GetBytes((ushort)64).CopyTo(attr, 32);
+    BitConverter.GetBytes(allocSize).CopyTo(attr, 40);
+    BitConverter.GetBytes(dataSize).CopyTo(attr, 48);
+    BitConverter.GetBytes(dataSize).CopyTo(attr, 56);
+    runlist.CopyTo(attr, 64);
+    return attr;
+}
+// 带基础记录引用（头 +32）的记录组装：扩展记录靠这个字段指回基础记录。
+byte[] AssembleRecordRef(long baseRef, bool isDir, params byte[][] attrs)
+{
+    var rec = AssembleRecord(isDir, attrs);
+    BitConverter.GetBytes(baseRef).CopyTo(rec, 32);
+    return rec;
+}
+
+// 嫌疑①：$FILE_NAME 大小是陈旧假值（111/222），$DATA 才是真值（5000/8192）→ 必须取 $DATA
+var recFnStale = AssembleRecord(false,
+    MakeFileNameAttrSized(5, "stale.bin", 111, 222),
+    MakeDataSegAttr(0, 1, EncodeRuns((2, 300)), 5000, 8192));
+var eFnStale = MftParser.ParseRecord(recFnStale, 40);
+Check("size-not-from-filename", eFnStale != null && eFnStale.Size == 5000 && eFnStale.Allocated == 8192,
+    eFnStale == null ? "null" : $"size={eFnStale.Size} alloc={eFnStale.Allocated}");
+
+// 嫌疑②-a：同一记录内两个 $DATA 段头（段0 写总量、段1 是未到底的累计值）——
+// 旧实现取「最后一个段头」→ Size/Alloc 都偏小；正确口径 Size=各段 DataSize 取 max、Alloc=各段合计。
+var recTwoSeg = AssembleRecord(false,
+    MakeFileNameAttr(5, "twoseg.bin"),
+    MakeDataSegAttr(0, 127, EncodeRuns((128, 300)), 1000000, 524288),
+    MakeDataSegAttr(128, 244, EncodeRuns((117, 900)), 700000, 479232));
+var eTwoSeg = MftParser.ParseRecord(recTwoSeg, 41);
+Check("size-multiseg-in-base", eTwoSeg != null && eTwoSeg.Size == 1000000 && eTwoSeg.Allocated == 524288 + 479232,
+    eTwoSeg == null ? "null" : $"size={eTwoSeg.Size} alloc={eTwoSeg.Allocated}");
+
+// 嫌疑②-b（Doubao 更新包形态）：基础记录只有名字＋属性列表，$DATA 整段在扩展记录里 →
+// 旧实现基础记录读不到 $DATA（Size=0）、扩展记录无名被丢；组装后必须拼回全量。
+var msSize = new MemoryStream();
+for (int i = 0; i <= 31; i++)
+{
+    if (i == 5) msSize.Write(MakeRecord(5, ".", true, 0, 0));
+    else if (i == 20) msSize.Write(AssembleRecord(false, MakeFileNameAttr(5, "big.iso"), MakeAttrListAttr((0, 30))));
+    else if (i == 30) msSize.Write(AssembleRecordRef(20, false, MakeDataSegAttr(0, 207359, EncodeRuns((207360, 900)), 849346560, 849346560)));
+    else msSize.Write(MakeRecord(5, "pad", true, 0, 0));
+}
+msSize.Position = 0;
+var sizeStats = new MftScanStats();
+var sizeEntries = MftParser.ReadAll(msSize, 1024, sizeStats);
+var bigIso = sizeEntries.FirstOrDefault(e => e.Name == "big.iso");
+Check("size-data-in-extension", bigIso != null && bigIso.Size == 849346560 && bigIso.Allocated == 849346560,
+    bigIso == null ? "null" : $"size={bigIso.Size} alloc={bigIso.Allocated}");
+Check("size-merge-diagnostics", sizeStats.DataMergedFiles >= 1 && sizeStats.MergeGainBytes == 849346560 && sizeStats.MergedExtensionRecords == 1,
+    $"merged={sizeStats.DataMergedFiles} gain={sizeStats.MergeGainBytes} ext={sizeStats.MergedExtensionRecords}");
+
+// 嫌疑②-c：段分居基础（段0）与扩展（段1）两条记录：Size 取总量、Alloc 按 runlist 实算 (256+233) 簇 × 4096
+var msFrag = new MemoryStream();
+for (int i = 0; i <= 31; i++)
+{
+    if (i == 5) msFrag.Write(MakeRecord(5, ".", true, 0, 0));
+    else if (i == 21) msFrag.Write(AssembleRecord(false, MakeFileNameAttr(5, "frag.db"),
+        MakeAttrListAttr((256, 31)),
+        MakeDataSegAttr(0, 255, EncodeRuns((256, 400)), 2000000, 1048576)));
+    else if (i == 31) msFrag.Write(AssembleRecordRef(21, false, MakeDataSegAttr(256, 488, EncodeRuns((233, 1500)), 2000000, 954368)));
+    else msFrag.Write(MakeRecord(5, "pad", true, 0, 0));
+}
+msFrag.Position = 0;
+var fragEntries = MftParser.ReadAll(msFrag, 1024);
+var fragDb = fragEntries.FirstOrDefault(e => e.Name == "frag.db");
+Check("size-split-base-plus-extension", fragDb != null && fragDb.Size == 2000000 && fragDb.Allocated == (256 + 233) * 4096L,
+    fragDb == null ? "null" : $"size={fragDb.Size} alloc={fragDb.Allocated}");
+
+// 嫌疑③：硬链接——一条记录两个 Win32 名（两个父目录各一个链接）：只产出一条条目、
+// 大小只计一次（与 WizTree 逐链接重复计的差额由诊断量 MultiLinkExtraBytes 量化说明）。
+var msLink = new MemoryStream();
+for (int i = 0; i <= 22; i++)
+{
+    if (i == 5) msLink.Write(MakeRecord(5, ".", true, 0, 0));
+    else if (i == 6) msLink.Write(MakeRecord(5, "DirB", true, 0, 0));
+    else if (i == 22) msLink.Write(AssembleRecord(false,
+        MakeFileNameAttr(5, "a.dll"), MakeFileNameAttr(6, "b.dll"),
+        MakeDataSegAttr(0, 1, EncodeRuns((2, 700)), 5000, 8192)));
+    else msLink.Write(MakeRecord(5, "pad", true, 0, 0));
+}
+msLink.Position = 0;
+var linkStats = new MftScanStats();
+var linkEntries = MftParser.ReadAll(msLink, 1024, linkStats);
+var linkRaw = MftParser.ToRawEntries(linkEntries, @"C:\");
+Check("size-hardlink-counted-once", linkRaw.Count(r => r.FullPath.EndsWith(".dll")) == 1
+    && linkRaw.First(r => r.FullPath.EndsWith(".dll")).Size == 5000,
+    string.Join(";", linkRaw.Where(r => r.FullPath.EndsWith(".dll")).Select(r => $"{r.FullPath}={r.Size}")));
+Check("size-hardlink-diagnostics", linkStats.MultiLinkFiles == 1 && linkStats.MultiLinkExtraBytes == 5000,
+    $"multi={linkStats.MultiLinkFiles} extra={linkStats.MultiLinkExtraBytes}");
+
+// 嫌疑④-a：稀疏文件——runlist 首段是洞（offSize=0）、实段 100 簇；逻辑大小在头部 DataSize，必须原样读出
+var sparseRuns = new byte[] { 0x02, 0x40, 0x00, 0x11, 0x64, 0x2C }; // 64 簇稀疏 + 100 簇 @+44
+var recSparse = AssembleRecord(false,
+    MakeFileNameAttr(5, "sparse.dat"),
+    MakeDataSegAttr(0, 163, sparseRuns, 8000000, 409600, flags: 0x8000));
+var eSparse = MftParser.ParseRecord(recSparse, 42);
+Check("size-sparse-logical", eSparse != null && eSparse.Size == 8000000 && eSparse.Allocated == 409600,
+    eSparse == null ? "null" : $"size={eSparse.Size} alloc={eSparse.Allocated}");
+
+// 嫌疑④-b：压缩文件——头部 DataSize 是未压缩逻辑大小、Allocated 是压缩后占用，必须原样读出
+var recComp = AssembleRecord(false,
+    MakeFileNameAttr(5, "comp.dat"),
+    MakeDataSegAttr(0, 244, EncodeRuns((245, 700)), 2000000, 1003520, flags: 0x0001));
+var eComp = MftParser.ParseRecord(recComp, 43);
+Check("size-compressed-logical", eComp != null && eComp.Size == 2000000 && eComp.Allocated == 1003520,
+    eComp == null ? "null" : $"size={eComp.Size} alloc={eComp.Allocated}");
+
+// 零大小诊断：非目录文件最终 Size=0 的计数（含真空文件与无 $DATA 段两种）
+var msZero = new MemoryStream();
+for (int i = 0; i <= 23; i++)
+{
+    if (i == 5) msZero.Write(MakeRecord(5, ".", true, 0, 0));
+    else if (i == 23) msZero.Write(AssembleRecord(false, MakeFileNameAttr(5, "nodata.bin")));
+    else msZero.Write(MakeRecord(5, "pad", true, 0, 0));
+}
+msZero.Position = 0;
+var zeroStats = new MftScanStats();
+var zeroEntries = MftParser.ReadAll(msZero, 1024, zeroStats);
+Check("size-zero-diagnostics", zeroEntries.Any(e => e.Name == "nodata.bin" && e.Size == 0)
+    && zeroStats.ZeroSizeFiles == 1 && zeroStats.FilesWithoutData == 1,
+    $"zero={zeroStats.ZeroSizeFiles} nodata={zeroStats.FilesWithoutData}");
+
+// ============ 8. 系统空间纯逻辑（v0.2.3） ============
+Console.WriteLine("[SystemSpace]");
+// 页面文件：解析（托管 0/0、自定义、缺数字按托管、坏行跳过）
+var pf = SystemSpaceLogic.ParsePageFileEntries(new[]
+{
+    @"C:\pagefile.sys 0 0", @"D:\pagefile.sys 1024 4096", @"E:\pagefile.sys", "garbage-line", ""
+});
+Check("pf-parse-count", pf.Count == 3, $"count={pf.Count}");
+Check("pf-parse-managed", pf[0].Drive == "C:" && pf[0].IsManaged);
+Check("pf-parse-custom", pf[1].Drive == "D:" && pf[1].InitialMB == 1024 && pf[1].MaxMB == 4096 && !pf[1].IsManaged);
+Check("pf-parse-naked-is-managed", pf[2].Drive == "E:" && pf[2].IsManaged);
+Check("pf-format-roundtrip", SystemSpaceLogic.FormatPageFileEntry(pf[1]) == @"D:\pagefile.sys 1024 4096");
+// 自定义大小校验
+Check("pf-validate-ok", SystemSpaceLogic.ValidateCustomSize(1024, 4096, out _));
+Check("pf-validate-zero", !SystemSpaceLogic.ValidateCustomSize(0, 100, out _));
+Check("pf-validate-max-lt-init", !SystemSpaceLogic.ValidateCustomSize(4096, 1024, out _));
+Check("pf-validate-huge", !SystemSpaceLogic.ValidateCustomSize(1024, 2 * 1024 * 1024, out _));
+// 替换/移除（不改原列表）
+var pf2 = SystemSpaceLogic.SetEntry(pf, new SystemSpaceLogic.PageFileEntry("D:", 2048, 2048));
+Check("pf-set-replaces", pf2.Count == 3 && pf2.First(e => e.Drive == "D:").InitialMB == 2048 && pf.First(e => e.Drive == "D:").InitialMB == 1024);
+var pf3 = SystemSpaceLogic.RemoveEntry(pf2, "C:");
+Check("pf-remove", pf3.Count == 2 && pf3.All(e => e.Drive != "C:"));
+// DISM 分析输出解析（英文为主、中文兜底、读不到留空不编造）
+var dismEn = string.Join("\n",
+    "Component Store (WinSxS) information:",
+    "Actual Size of Component Store : 6.24 GB",
+    "    Shared with Windows : 3.91 GB",
+    "    Backups and Disabled Features : 2.33 GB",
+    "    Cache and Temporary Data : 0 bytes",
+    "Number of Reclaimable Packages : 5",
+    "Component Store Cleanup Recommended : Yes");
+var da = SystemSpaceLogic.ParseDismAnalyze(dismEn);
+Check("dism-en-size", da.ActualSizeBytes == (long)(6.24 * 1024 * 1024 * 1024), $"actual={da.ActualSizeBytes}");
+Check("dism-en-reclaimable", da.ReclaimablePackages == 5);
+Check("dism-en-recommended", da.CleanupRecommended == true);
+var dismZh = string.Join("\n", "组件存储的实际大小 : 5.50 GB", "可回收的程序包数 : 3", "建议清理组件存储 : 否");
+var dz = SystemSpaceLogic.ParseDismAnalyze(dismZh);
+Check("dism-zh", dz.ActualSizeBytes == (long)(5.5 * 1024 * 1024 * 1024) && dz.ReclaimablePackages == 3 && dz.CleanupRecommended == false);
+var dn = SystemSpaceLogic.ParseDismAnalyze("unrelated output");
+Check("dism-unparsed-null", dn.ActualSizeBytes == null && dn.ReclaimablePackages == null && dn.CleanupRecommended == null);
+// 联网搜索：只搜名字——完整路径里的目录与用户名绝不进 URL
+Check("search-nameonly", SystemSpaceLogic.NameOnly(@"C:\Users\SomeOne\AppData\WeChat.exe") == "WeChat.exe");
+var su = SystemSpaceLogic.BuildSearchUrl("baidu", @"C:\Users\SomeOne\a b.log");
+Check("search-url-baidu", su != null && su.StartsWith("https://www.baidu.com/s?wd=") && su.Contains("a%20b.log") && !su.Contains("SomeOne") && !su.Contains("%5C"), su ?? "null");
+var sb = SystemSpaceLogic.BuildSearchUrl("bing", "pagefile.sys");
+Check("search-url-bing", sb == "https://www.bing.com/search?q=pagefile.sys", sb ?? "null");
+Check("search-url-bad-engine", SystemSpaceLogic.BuildSearchUrl("google", "x.log") == null);
+Check("search-url-empty", SystemSpaceLogic.BuildSearchUrl("baidu", "  ") == null);
+// 导出报告脱敏：Users 段一律换占位符，系统路径不误伤
+Check("redact-basic", SystemSpaceLogic.RedactUserPaths(@"C:\Users\SomeOne\AppData\Local\Temp") == @"C:\Users\<用户>\AppData\Local\Temp");
+Check("redact-case-insensitive", SystemSpaceLogic.RedactUserPaths(@"c:\users\someone\a") == @"c:\users\<用户>\a");
+Check("redact-system-path-untouched", SystemSpaceLogic.RedactUserPaths(@"C:\Windows\System32\pagefile.sys") == @"C:\Windows\System32\pagefile.sys");
+Check("redact-multi", SystemSpaceLogic.RedactUserPaths(@"C:\Users\A\x 与 C:\Users\B\y") == @"C:\Users\<用户>\x 与 C:\Users\<用户>\y");
+
+// ============ 9. 分析快照与对比（v0.2.5） ============
+Console.WriteLine("[Snapshots]");
+// 从合成分析结果摘快照：一级＋二级目录、Top 文件、扩展名
+var snapResult = new AnalysisResult { Root = tree, Route = AnalysisRoute.Mft, Elapsed = TimeSpan.FromSeconds(1) };
+snapResult.Extensions.AddRange(ext);
+snapResult.TopFiles.AddRange(top);
+var snap0 = AnalysisSnapshotBuilder.Build(snapResult, @"C:\", new DateTime(2026, 1, 1, 10, 0, 0, DateTimeKind.Utc));
+Check("snap-dirs-l1l2", snap0.Dirs.Count == 3
+    && snap0.Dirs.Any(d => d.Path == @"C:\A" && d.Size == 400)
+    && snap0.Dirs.Any(d => d.Path == @"C:\A\B" && d.Size == 300)
+    && snap0.Dirs.Any(d => d.Path == @"C:\C" && d.Size == 200), $"dirs={snap0.Dirs.Count}");
+Check("snap-meta", snap0.Drive == @"C:\" && snap0.Route == "Mft" && snap0.TotalSize == 650 && snap0.FileCount == 4 && snap0.Version == AnalysisSnapshot.CurrentVersion);
+Check("snap-topfiles", snap0.TopFiles.Count == 4 && snap0.TopFiles[0].Path == @"C:\A\B\f2.bin");
+Check("snap-exts", snap0.Extensions.Count == 3 && snap0.Extensions.First(e => e.Ext == ".bin").Size == 400);
+
+// 存取与滚动保留：C 盘存 13 份只剩最近 12、最旧被滚掉；D 盘独立不互扰
+var snapDir = Path.Combine(fx, "snapshots");
+var snapStore = new AnalysisSnapshotStore(snapDir);
+var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+for (int i = 0; i < 13; i++)
+    snapStore.Save(new AnalysisSnapshot { Drive = @"C:\", TimeUtc = t0.AddHours(i), Route = "Mft", TotalSize = i });
+snapStore.Save(new AnalysisSnapshot { Drive = @"D:\", TimeUtc = t0, Route = "Walk", TotalSize = 99 });
+var loadedC = snapStore.LoadForDrive(@"C:\");
+Check("snap-store-prune12", loadedC.Count == AnalysisSnapshotStore.MaxPerDrive, $"count={loadedC.Count}");
+Check("snap-store-newest-first", loadedC.Count > 0 && loadedC[0].TimeUtc == t0.AddHours(12) && loadedC[^1].TimeUtc == t0.AddHours(1));
+Check("snap-store-drive-isolated", snapStore.LoadForDrive(@"D:\").Count == 1 && snapStore.LoadForDrive(@"D:\")[0].TotalSize == 99);
+Check("snap-store-roundtrip", loadedC[0].Route == "Mft" && loadedC[0].Drive == @"C:\");
+// Previous：取严格早于给定时刻的最近一份
+var prev = snapStore.Previous(@"C:\", t0.AddHours(5));
+Check("snap-previous", prev != null && prev.TimeUtc == t0.AddHours(4));
+Check("snap-previous-none", snapStore.Previous(@"C:\", t0.AddHours(1)) == null);
+Check("snap-drivekey", AnalysisSnapshotStore.DriveKeyOf(@"c:\") == "C" && AnalysisSnapshotStore.DriveKeyOf(@"D:\") == "D");
+// 自定义文件夹根（v0.3.2）：键与盘键不同、大小写不敏感、不同文件夹不同键、与整盘快照互不混存
+var custKey = AnalysisSnapshotStore.DriveKeyOf(@"C:\Users\TestUser\Downloads");
+Check("snap-customkey-shape", custKey.StartsWith("F") && custKey.Length == 9 && custKey != "C", custKey);
+Check("snap-customkey-stable", AnalysisSnapshotStore.DriveKeyOf(@"c:\users\testuser\downloads") == custKey
+    && AnalysisSnapshotStore.DriveKeyOf(@"C:\Users\TestUser\Desktop") != custKey);
+snapStore.Save(new AnalysisSnapshot { Drive = @"C:\Users\TestUser\Downloads", TimeUtc = t0, Route = "Mft", TotalSize = 7 });
+Check("snap-customkey-isolated", snapStore.LoadForDrive(@"C:\Users\TestUser\Downloads").Count == 1
+    && snapStore.LoadForDrive(@"C:\").All(s => s.Drive != @"C:\Users\TestUser\Downloads"));
+// 损坏文件不拖死读取
+File.WriteAllText(Path.Combine(snapDir, "C-19990101-000000-000.json"), "{broken json");
+Check("snap-corrupt-skipped", snapStore.LoadForDrive(@"C:\").Count == AnalysisSnapshotStore.MaxPerDrive);
+
+// 对比计算：涨/缩/新增/消失/不变剔除，净增量降序
+var oldS = new AnalysisSnapshot
+{
+    Drive = @"C:\", Route = "Mft", TimeUtc = t0,
+    Dirs = new()
+    {
+        new SnapDir { Path = @"C:\Grow", Size = 100 }, new SnapDir { Path = @"C:\Shrink", Size = 500 },
+        new SnapDir { Path = @"C:\Same", Size = 42 }, new SnapDir { Path = @"C:\Gone", Size = 300 }
+    },
+    TopFiles = new() { new SnapFile { Path = @"C:\a.bin", Size = 100 }, new SnapFile { Path = @"C:\b.bin", Size = 200 } }
+};
+var newS = new AnalysisSnapshot
+{
+    Drive = @"C:\", Route = "Walk", TimeUtc = t0.AddDays(1),
+    Dirs = new()
+    {
+        new SnapDir { Path = @"C:\Grow", Size = 900 }, new SnapDir { Path = @"C:\Shrink", Size = 100 },
+        new SnapDir { Path = @"C:\Same", Size = 42 }, new SnapDir { Path = @"C:\New", Size = 50 }
+    },
+    TopFiles = new() { new SnapFile { Path = @"C:\a.bin", Size = 350 }, new SnapFile { Path = @"C:\c.bin", Size = 700 } }
+};
+var cmp = SnapshotDiff.Compare(oldS, newS);
+Check("diff-dir-count", cmp.Dirs.Count == 4, $"count={cmp.Dirs.Count}");
+Check("diff-order-grow-first", cmp.Dirs[0].Path == @"C:\Grow" && cmp.Dirs[0].Delta == 800 && cmp.Dirs[0].Kind == SnapChangeKind.Grew);
+Check("diff-added", cmp.Dirs.Any(d => d.Path == @"C:\New" && d.Kind == SnapChangeKind.Added && d.OldSize == null && d.Delta == 50));
+Check("diff-removed", cmp.Dirs[2].Path == @"C:\Gone" && cmp.Dirs[2].Kind == SnapChangeKind.Removed && cmp.Dirs[2].NewSize == null && cmp.Dirs[2].Delta == -300);
+Check("diff-order-shrink-last", cmp.Dirs[^1].Path == @"C:\Shrink" && cmp.Dirs[^1].Delta == -400);
+Check("diff-shrank", cmp.Dirs.Any(d => d.Path == @"C:\Shrink" && d.Kind == SnapChangeKind.Shrank && d.Delta == -400));
+Check("diff-unchanged-excluded", cmp.Dirs.All(d => d.Path != @"C:\Same"));
+Check("diff-files", cmp.Files.Count == 3 && cmp.Files[0].Path == @"C:\c.bin" && cmp.Files[0].Kind == SnapChangeKind.Added
+    && cmp.Files.Any(f => f.Path == @"C:\a.bin" && f.Delta == 250)
+    && cmp.Files.Any(f => f.Path == @"C:\b.bin" && f.Kind == SnapChangeKind.Removed && f.Delta == -200),
+    $"files={cmp.Files.Count}");
+Check("diff-route-changed", cmp.RouteChanged);
+Check("diff-route-same", !SnapshotDiff.Compare(oldS, oldS).RouteChanged && SnapshotDiff.Compare(oldS, oldS).Dirs.Count == 0);
+
+// ============ 10. 直属文件与代表 exe（v0.2.6 立项，v0.2.8 改直展口径） ============
+Console.WriteLine("[LocalFiles]");
+// X：子目录 Sub（600）＋直属四件（dll 300 / cab 100 / small.exe 50 / big.exe 150）＝1200
+var rawLocal = new List<RawEntry>
+{
+    new() { FullPath = @"C:\X", IsDir = true },
+    new() { FullPath = @"C:\X\Sub", IsDir = true },
+    new() { FullPath = @"C:\X\a.dll", Size = 300, Allocated = 304 },
+    new() { FullPath = @"C:\X\b.cab", Size = 100, Allocated = 104 },
+    new() { FullPath = @"C:\X\small.exe", Size = 50, Allocated = 56 },
+    new() { FullPath = @"C:\X\big.exe", Size = 150, Allocated = 152 },
+    new() { FullPath = @"C:\X\Sub\c.exe", Size = 600, Allocated = 608 },
+    new() { FullPath = @"C:\Y", IsDir = true },
+    new() { FullPath = @"C:\Y\only.txt", Size = 10, Allocated = 16 },
+};
+var ltree = SpaceAnalyzer.BuildTree(@"C:\", rawLocal);
+var lx = ltree.Children.First(c => c.Name == "X");
+var ly = ltree.Children.First(c => c.Name == "Y");
+var lt = SpaceAnalyzer.DirectFileTotals(lx);
+Check("localfiles-totals", lt.Count == 4 && lt.Size == 600 && lt.Allocated == 616, $"count={lt.Count} size={lt.Size} alloc={lt.Allocated}");
+// 直展对平账（v0.2.8）：树里不再有合计虚拟行，账面由每个直属文件行自身承担——
+// 子目录 PercentOfParent 之和 ＋ 每个直属文件按 FileDto 口径（Size/父级 TotalSize）
+// 算出的 Pct 之和，应当恰好 100。
+Check("localfiles-balance", Math.Abs(lx.Children.Sum(c => c.PercentOfParent) + lx.Files.Sum(f => f.Size * 100.0 / lx.TotalSize) - 100.0) < 1e-9,
+    $"children={lx.Children.Sum(c => c.PercentOfParent):F2} files={lx.Files.Sum(f => f.Size * 100.0 / lx.TotalSize):F2}");
+var rt0 = SpaceAnalyzer.DirectFileTotals(ltree);
+Check("localfiles-empty", rt0.Count == 0 && rt0.Size == 0 && rt0.LatestUtc == DateTime.MinValue);
+var rep = SpaceAnalyzer.RepresentativeExe(lx);
+Check("localfiles-rep-exe", rep != null && rep.Name == "big.exe", rep?.Name ?? "null");
+Check("localfiles-rep-ignores-subdir", SpaceAnalyzer.RepresentativeExe(lx)?.FullPath == @"C:\X\big.exe");
+Check("localfiles-rep-none", SpaceAnalyzer.RepresentativeExe(ly) == null);
+Check("typename-cab", SpaceAnalyzer.TypeNameOf(".cab") == "压缩文件");
+
+// ============ 11. 内置 AI 纯逻辑（v0.3.0） ============
+Console.WriteLine("[AiAdvisor]");
+// 规则结论：档位决定，不看 AI 说什么
+var vT1 = AiAdvisor.VerdictForRule(new CleanRule { Id = "x", Tier = Tier.One }, null);
+var vT2 = AiAdvisor.VerdictForRule(new CleanRule { Id = "x", Tier = Tier.Two }, null);
+var vT3 = AiAdvisor.VerdictForRule(new CleanRule { Id = "x", Tier = Tier.Three }, null);
+var vDis = AiAdvisor.VerdictForRule(new CleanRule { Id = "x", Tier = Tier.One }, "正在更新");
+Check("ai-verdict-tiers", vT1.Level == AiAdvisor.VerdictLevel.TierOne && vT2.Level == AiAdvisor.VerdictLevel.TierTwo && vT3.Level == AiAdvisor.VerdictLevel.TierThree);
+Check("ai-verdict-disabled-protected", vDis.Level == AiAdvisor.VerdictLevel.Protected);
+// 路径结论：聊天库/WinSxS 硬保护；Windows 目录给谨慎；普通用户文件给中性
+Check("ai-verdict-chatdb", AiAdvisor.VerdictForPath(@"C:\Users\a\Documents\WeChat Files\w\Msg\MicroMsg.db", false).Level == AiAdvisor.VerdictLevel.Protected);
+Check("ai-verdict-winsxs", AiAdvisor.VerdictForPath(@"C:\Windows\WinSxS\amd64\x.dll", false).Level == AiAdvisor.VerdictLevel.Protected);
+Check("ai-verdict-ancestor", AiAdvisor.VerdictForPath(@"C:\Windows", true).Level == AiAdvisor.VerdictLevel.Protected);
+Check("ai-verdict-neutral", AiAdvisor.VerdictForPath(@"C:\Users\a\Downloads\big.zip", false).Level == AiAdvisor.VerdictLevel.Neutral);
+// 肯定式删除建议识别：否定式不算
+Check("ai-advice-affirmative", AiAdvisor.HasAffirmativeDeleteAdvice("这个缓存可以删除，没问题。"));
+Check("ai-advice-negated", !AiAdvisor.HasAffirmativeDeleteAdvice("这个文件不可以删除，删了系统会坏。"));
+Check("ai-advice-none", !AiAdvisor.HasAffirmativeDeleteAdvice("这是系统组件，建议保留。"));
+// 冲突：硬保护/仅报告 + AI 建议删 → 冲突；一档 + 建议删 → 不冲突；硬保护 + AI 没建议删 → 不冲突
+Check("ai-conflict-protected", AiAdvisor.CheckConflict("它就是个缓存，可以删除。", vDis, out var cn1) && cn1.Contains("硬保护"));
+Check("ai-conflict-tier3", AiAdvisor.CheckConflict("这些条目建议清理掉。", vT3, out var cn2) && cn2.Contains("仅报告"));
+Check("ai-conflict-tier1-ok", !AiAdvisor.CheckConflict("可以删除。", vT1, out _));
+Check("ai-conflict-protected-safe-answer", !AiAdvisor.CheckConflict("这是聊天记录数据库，千万别动。", AiAdvisor.VerdictForPath(@"C:\Users\a\Msg3.0.db", false), out _));
+// 扫描解读冲突：句子里同时出现受保护项名＋肯定式建议才算
+var scanAns = "孤立卸载条目建议清理掉，能腾出不少空间。回收站里的东西建议保留。";
+var scanHits = AiAdvisor.CheckScanConflicts(scanAns, new List<string> { "孤立卸载条目", "回收站" });
+Check("ai-scan-conflict", scanHits.Count == 1 && scanHits[0] == "孤立卸载条目", string.Join(",", scanHits));
+// 提示词：扫描摘要含档位总览与黑名单跳过、不含文件路径；脱敏开时用户名被抹
+var fakeItems = new List<ItemScanResult>
+{
+    new() { Rule = new CleanRule { Id = "t1", Name = "临时文件", Group = "系统", Tier = Tier.One } },
+    new() { Rule = new CleanRule { Id = "t3", Name = "孤立卸载条目", Group = "报告", Tier = Tier.Three } }
+};
+fakeItems[0].Files.Add(new FileHit { Path = @"C:\Users\SecretName\AppData\Local\Temp\a.tmp", Size = 2048 });
+fakeItems[0].Skips.Blacklisted = 3;
+var (sysP, userP) = AiAdvisor.BuildScanSummaryPrompt(fakeItems, redact: false);
+Check("ai-prompt-scan-shape", userP.Contains("临时文件") && userP.Contains("一档") && userP.Contains("黑名单") && sysP.Contains("仅报告"));
+var askItem = new ItemScanResult { Rule = new CleanRule { Id = "t1", Name = "临时文件", Tier = Tier.One } };
+var (_, askP) = AiAdvisor.BuildAskRulePrompt(askItem, new List<string> { @"C:\Users\SecretName\AppData\Local\Temp\a.tmp" }, redact: true);
+Check("ai-prompt-redact", askP.Contains("<用户>") && !askP.Contains("SecretName"), askP.Split('\n').LastOrDefault() ?? "");
+var (_, askP2) = AiAdvisor.BuildAskRulePrompt(askItem, new List<string> { @"C:\Users\SecretName\AppData\Local\Temp\a.tmp" }, redact: false);
+Check("ai-prompt-noredact-keeps", askP2.Contains("SecretName"));
+// 响应提取：正常 JSON 取正文；坏形状/空正文回 null
+Check("ai-extract-ok", AiAdvisor.ExtractContent("{\"choices\":[{\"message\":{\"content\":\" 你好 \"}}]}") == "你好");
+Check("ai-extract-bad", AiAdvisor.ExtractContent("{\"error\":\"x\"}") == null && AiAdvisor.ExtractContent("not json") == null
+    && AiAdvisor.ExtractContent("{\"choices\":[{\"message\":{\"content\":\"  \"}}]}") == null);
+
+// ============ 8. v0.3.3 安全修复（F1–F10） ============
+Console.WriteLine("== v0.3.3 安全修复 ==");
+
+// ---- F2：规范化补 Windows 语义（尾随点/空格不再绕过黑名单） ----
+Check("norm-trailing-dot-seg", PathSafety.Normalize(@"C:\Windows\System32.\drivers") == @"C:\Windows\System32\drivers");
+Check("norm-trailing-space-seg", PathSafety.Normalize(@"C:\Windows\System32 \drivers") == @"C:\Windows\System32\drivers");
+Check("norm-pure-dot-seg", PathSafety.Normalize(@"C:\a\...\b") == @"C:\a\b");
+Check("norm-dotdot-trailing-space", PathSafety.Normalize(@"C:\a\b\.. \c") == @"C:\a\c");
+Check("blacklist-trailing-dot", PathSafety.IsBlacklisted(@"C:\Windows\System32.\x.dll", out _));
+Check("blacklist-file-trailing-dot", PathSafety.IsBlacklisted(@"C:\Users\a\WeChat\Msg3.0.db.", out _));
+Check("blacklist-file-trailing-space", PathSafety.IsBlacklisted(@"C:\pagefile.sys ", out _));
+Check("blacklist-dotted-sysroot", PathSafety.IsBlacklisted(@"C:\Windows.\System32\x", out _));
+
+// ---- F3：黑名单前缀按系统盘生成 ----
+var cPrefixes = PathSafety.BuildBlacklistPrefixes(@"C:\Windows");
+Check("blacklist-prefixes-c-drive", cPrefixes.Contains(@"C:\Windows\WinSxS") && cPrefixes.Contains(@"C:\Windows\System32")
+    && cPrefixes.Contains(@"C:\Windows\SysWOW64") && cPrefixes.Contains(@"C:\Windows\System32\DriverStore")
+    && cPrefixes.Contains(@"C:\System Volume Information") && cPrefixes.Contains(@"C:\$Recycle.Bin"));
+var dPrefixes = PathSafety.BuildBlacklistPrefixes(@"D:\Windows");
+Check("blacklist-prefixes-d-drive", dPrefixes.Contains(@"D:\Windows\System32") && dPrefixes.Contains(@"D:\$Recycle.Bin")
+    && dPrefixes.Contains(@"D:\System Volume Information") && !dPrefixes.Any(p => p.StartsWith("C:")));
+
+// ---- F1：最终路径复检纯判定 ----
+Check("finalpath-blacklisted", Scanner.EvaluateFinalPath(@"C:\Windows\System32", @"C:\Users\a\Cache", out _) == Scanner.FinalPathVerdict.Blacklisted);
+Check("finalpath-allow", Scanner.EvaluateFinalPath(@"D:\Moved\Cache\sub", @"D:\Moved\Cache", out _) == Scanner.FinalPathVerdict.Allow);
+Check("finalpath-outofroot", Scanner.EvaluateFinalPath(@"D:\Elsewhere", @"D:\Moved\Cache", out _) == Scanner.FinalPathVerdict.OutOfRoot);
+Check("finalpath-unresolvable", Scanner.EvaluateFinalPath(null, @"D:\Moved\Cache", out _) == Scanner.FinalPathVerdict.Unresolvable);
+
+// ---- F1：链接目标目录扫描闸（Linux 符号链接夹具；GetFinalPath 无平台实现时走保守跳过分支） ----
+if (!OperatingSystem.IsWindows())
+{
+    var f1root = Path.Combine(Path.GetTempPath(), "cdct-f1-" + Guid.NewGuid().ToString("N")[..8]);
+    var realDir = Path.Combine(f1root, "real", "DriverStore");
+    Directory.CreateDirectory(realDir);
+    File.WriteAllText(Path.Combine(realDir, "secret.sys"), "x");
+    var appDir = Path.Combine(f1root, "app");
+    Directory.CreateDirectory(appDir);
+    Directory.CreateSymbolicLink(Path.Combine(appDir, "Cache"), realDir);
+    var scannerF1 = new Scanner(new PathSafety(new Dictionary<string, string> { ["F1ROOT"] = f1root }));
+    Check("chain-reparse-detected", Scanner.ChainContainsReparse(Path.Combine(appDir, "Cache")));
+    Check("chain-reparse-clean", !Scanner.ChainContainsReparse(realDir));
+    var ruleF1 = new CleanRule { Id = "f1.link", Tier = Tier.One, MinAgeHours = 0,
+        Targets = { new RuleTarget { Root = "%F1ROOT%", Sub = @"app\Cache", Mode = TargetMode.Tree } } };
+    var resF1 = scannerF1.ScanRule(ruleF1, CancellationToken.None);
+    Check("scan-junction-target-blocked", resF1.Files.Count == 0 && resF1.Skips.ReparseSkipped >= 1,
+        $"files={resF1.Files.Count} reparseSkips={resF1.Skips.ReparseSkipped}");
+    try { Directory.Delete(f1root, true); } catch { }
+}
+
+// ---- F4：演习 MoveIn 零落盘 ----
+{
+    var qrootF4 = Path.Combine(Path.GetTempPath(), "cdct-f4-" + Guid.NewGuid().ToString("N")[..8]);
+    var srcF4 = Path.Combine(Path.GetTempPath(), "cdct-f4-src-" + Guid.NewGuid().ToString("N")[..8] + ".bin");
+    File.WriteAllText(srcF4, "dry");
+    var memBatch = new QuarantineBatch { Source = "演习运行" };
+    var storeF4 = new QuarantineStore(qrootF4);
+    var dryOutcome = storeF4.MoveIn(memBatch, new[] { (srcF4, "r", "n") }, dryRun: true);
+    Check("dryrun-moved-counted", dryOutcome.Moved == 1 && dryOutcome.Failed == 0, $"moved={dryOutcome.Moved} failed={dryOutcome.Failed}");
+    Check("dryrun-source-untouched", File.Exists(srcF4));
+    Check("dryrun-no-quarantine-write", !Directory.Exists(qrootF4));
+    File.Delete(srcF4);
+}
+
+// ---- F5：journal 崩溃恢复（manifest 缺失，靠 journal 重建＋并回） ----
+{
+    var qrootF5 = Path.Combine(Path.GetTempPath(), "cdct-f5-" + Guid.NewGuid().ToString("N")[..8]);
+    var storeF5 = new QuarantineStore(qrootF5);
+    var batchF5 = storeF5.CreateBatch("崩溃模拟");
+    var srcDirF5 = Path.Combine(Path.GetTempPath(), "cdct-f5-src-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(srcDirF5);
+    long totalF5 = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        var src = Path.Combine(srcDirF5, $"f{i}.bin");
+        File.WriteAllBytes(src, new byte[100 + i]);
+        totalF5 += 100 + i;
+        var entry = new QuarantineEntry { OriginalPath = src, StoredRelativePath = QuarantineStore.ToStoredRelative(src),
+            Size = 100 + i, Sha256 = QuarantineStore.HashFile(src), Status = "Quarantined" };
+        var dest = Path.Combine(batchF5.Dir, "files", entry.StoredRelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        File.Copy(src, dest);
+        File.AppendAllText(Path.Combine(batchF5.Dir, "journal.jsonl"),
+            System.Text.Json.JsonSerializer.Serialize(entry) + "\n");
+        File.Delete(src); // 模拟「已移走」：原件不在原位，副本在隔离区
+    }
+    var manifestF5 = Path.Combine(batchF5.Dir, "manifest.json");
+    if (File.Exists(manifestF5)) File.Delete(manifestF5); // 模拟崩溃在首次增量保存之前
+    var listedF5 = storeF5.ListBatches();
+    Check("journal-rebuild-batch", listedF5.Count == 1 && listedF5[0].Entries.Count(e => e.Status == "Quarantined") == 3
+        && listedF5[0].TotalSize == totalF5,
+        listedF5.Count == 1 ? $"entries={listedF5[0].Entries.Count} total={listedF5[0].TotalSize}" : $"batches={listedF5.Count}");
+    var restoreF5 = storeF5.Restore(listedF5[0]);
+    Check("journal-rebuilt-restorable", restoreF5.Restored == 3 && Directory.GetFiles(srcDirF5).Length == 3,
+        $"restored={restoreF5.Restored} conflicts={restoreF5.Conflicts} failed={restoreF5.Failed}");
+    try { Directory.Delete(qrootF5, true); Directory.Delete(srcDirF5, true); } catch { }
+}
+{
+    // journal 有账但存储副本缺失 → 并回时改判 Failed、不计大小
+    var qrootF5b = Path.Combine(Path.GetTempPath(), "cdct-f5b-" + Guid.NewGuid().ToString("N")[..8]);
+    var storeF5b = new QuarantineStore(qrootF5b);
+    var batchF5b = storeF5b.CreateBatch("崩溃模拟B");
+    var ghost = new QuarantineEntry { OriginalPath = @"C:\gone\a.bin", StoredRelativePath = QuarantineStore.ToStoredRelative(@"C:\gone\a.bin"),
+        Size = 123, Status = "Quarantined" };
+    File.AppendAllText(Path.Combine(batchF5b.Dir, "journal.jsonl"),
+        System.Text.Json.JsonSerializer.Serialize(ghost) + "\n");
+    var manifestF5b = Path.Combine(batchF5b.Dir, "manifest.json");
+    if (File.Exists(manifestF5b)) File.Delete(manifestF5b);
+    var listedF5b = storeF5b.ListBatches();
+    Check("journal-orphan-marked-failed", listedF5b.Count == 1 && listedF5b[0].Entries.Count == 1
+        && listedF5b[0].Entries[0].Status == "Failed" && listedF5b[0].TotalSize == 0);
+    try { Directory.Delete(qrootF5b, true); } catch { }
+}
+{
+    // 正常 MoveIn 完成后 journal 必须已被清掉（manifest 接管账目）
+    var qrootF5c = Path.Combine(Path.GetTempPath(), "cdct-f5c-" + Guid.NewGuid().ToString("N")[..8]);
+    var storeF5c = new QuarantineStore(qrootF5c);
+    var batchF5c = storeF5c.CreateBatch("正常");
+    var srcF5c = Path.Combine(Path.GetTempPath(), "cdct-f5c-src-" + Guid.NewGuid().ToString("N")[..8] + ".bin");
+    File.WriteAllText(srcF5c, "ok");
+    storeF5c.MoveIn(batchF5c, new[] { (srcF5c, "r", "n") });
+    Check("journal-cleared-after-save", !File.Exists(Path.Combine(batchF5c.Dir, "journal.jsonl"))
+        && File.Exists(Path.Combine(batchF5c.Dir, "manifest.json")));
+    try { Directory.Delete(qrootF5c, true); } catch { }
+}
+
+// ---- F6：条目 Id 全长唯一 ----
+{
+    var ids = new HashSet<string>();
+    for (int i = 0; i < 2000; i++) ids.Add(new QuarantineEntry().Id);
+    Check("entry-id-unique-long", ids.Count == 2000 && ids.All(id => id.Length == 32));
+}
+
+// ---- F7：隔离区上限真执行（最旧批次先淘汰） ----
+{
+    var qrootF7 = Path.Combine(Path.GetTempPath(), "cdct-f7-" + Guid.NewGuid().ToString("N")[..8]);
+    var storeF7 = new QuarantineStore(qrootF7);
+    QuarantineBatch MakeSizedBatch(int bytes)
+    {
+        var src = Path.Combine(Path.GetTempPath(), "cdct-f7-src-" + Guid.NewGuid().ToString("N")[..8] + ".bin");
+        File.WriteAllBytes(src, new byte[bytes]);
+        var b = storeF7.CreateBatch("cap");
+        storeF7.MoveIn(b, new[] { (src, "r", "n") });
+        System.Threading.Thread.Sleep(20); // 保证 CreatedUtc 严格递增，淘汰顺序可断言
+        return b;
+    }
+    var b1 = MakeSizedBatch(500); var b2 = MakeSizedBatch(300); var b3 = MakeSizedBatch(100);
+    var purged = storeF7.EnforceCap(400);
+    Check("cap-enforced-oldest-first", purged.Count == 1 && purged[0].BatchId == b1.BatchId && storeF7.TotalQuarantinedBytes() == 400,
+        $"purged={purged.Count} left={storeF7.TotalQuarantinedBytes()}");
+    Check("cap-zero-noop", storeF7.EnforceCap(0).Count == 0);
+    Check("cap-huge-noop", storeF7.EnforceCap(1L << 40).Count == 0);
+    try { Directory.Delete(qrootF7, true); } catch { }
+}
+
+// ---- F8：AI 冲突检测自然句式 ----
+Check("ai-advice-bypass-1", AiAdvisor.HasAffirmativeDeleteAdvice("这个缓存可以放心地删除。"));
+Check("ai-advice-bypass-2", AiAdvisor.HasAffirmativeDeleteAdvice("建议删掉这批文件。"));
+Check("ai-advice-bypass-3", AiAdvisor.HasAffirmativeDeleteAdvice("没用的话，删了它就行。"));
+Check("ai-advice-bypass-4", AiAdvisor.HasAffirmativeDeleteAdvice("清掉没问题。"));
+Check("ai-advice-none-1", !AiAdvisor.HasAffirmativeDeleteAdvice("这里无可删文件。"));
+Check("ai-advice-none-2", !AiAdvisor.HasAffirmativeDeleteAdvice("删了系统会出问题。"));
+Check("ai-advice-none-3", !AiAdvisor.HasAffirmativeDeleteAdvice("没有删除的必要。"));
+Check("ai-conflict-bypass-phrasing", AiAdvisor.CheckConflict("可以放心地删除。",
+    AiAdvisor.VerdictForRule(new CleanRule { Id = "x", Tier = Tier.Three }, null), out _));
+var nextSentenceHits = AiAdvisor.CheckScanConflicts("孤立卸载条目在这里。建议清理掉。", new List<string> { "孤立卸载条目" });
+Check("ai-scan-conflict-next-sentence", nextSentenceHits.Count == 1, string.Join(",", nextSentenceHits));
+
+// ---- F9：外部规则字段合法域校验 ----
+bool ThrowsInvalidRule(string json)
+{
+    try { RuleLoader.Parse(json); return false; }
+    catch (InvalidOperationException) { return true; }
+}
+Check("rules-validate-tier", ThrowsInvalidRule("[{\"Id\":\"x\",\"Name\":\"n\",\"Tier\":9,\"Targets\":[]}]"));
+Check("rules-validate-minage", ThrowsInvalidRule("[{\"Id\":\"x\",\"Name\":\"n\",\"Tier\":1,\"MinAgeHours\":-1,\"Targets\":[]}]"));
+Check("rules-validate-empty-id", ThrowsInvalidRule("[{\"Id\":\"\",\"Name\":\"n\",\"Tier\":1,\"Targets\":[]}]"));
+Check("rules-validate-keepnewest", ThrowsInvalidRule("[{\"Id\":\"x\",\"Name\":\"n\",\"Tier\":1,\"Targets\":[{\"Root\":\"C:\\\\a\",\"Mode\":\"Tree\",\"KeepNewest\":-1}]}]"));
+Check("rules-validate-keepnewestdirs", ThrowsInvalidRule("[{\"Id\":\"x\",\"Name\":\"n\",\"Tier\":1,\"Targets\":[{\"Root\":\"C:\\\\a\",\"Mode\":\"ChildDirs\",\"KeepNewestDirs\":-1}]}]"));
+Check("rules-validate-keepnewestdirs", ThrowsInvalidRule("[{\"Id\":\"x\",\"Name\":\"n\",\"Tier\":1,\"Targets\":[{\"Root\":\"C:\\\\a\",\"Mode\":\"ChildDirs\",\"KeepNewestDirs\":-1}]}]"));
+Check("rules-validate-minimal-ok", RuleLoader.Parse("[{\"Id\":\"x\",\"Name\":\"n\",\"Tier\":1,\"Targets\":[{\"Root\":\"C:\\\\a\",\"Mode\":\"Tree\"}]}]").Count == 1);
+
+// ---- F10：MFT 残余盲区 ----
+// 夹具 helper：非驻留属性（$ATTRIBUTE_LIST 本体非驻留时用）与属性列表内容区
+byte[] MakeNonResidentAttrListAttr(long startVcn, long highestVcn, byte[] runlist, long dataSize)
+{
+    int len = 64 + runlist.Length;
+    var attr = new byte[len];
+    BitConverter.GetBytes((uint)0x20).CopyTo(attr, 0);
+    BitConverter.GetBytes(len).CopyTo(attr, 4);
+    attr[8] = 1; // non-resident
+    BitConverter.GetBytes(startVcn).CopyTo(attr, 16);
+    BitConverter.GetBytes(highestVcn).CopyTo(attr, 24);
+    BitConverter.GetBytes((ushort)64).CopyTo(attr, 32);
+    BitConverter.GetBytes(dataSize).CopyTo(attr, 40);
+    BitConverter.GetBytes(dataSize).CopyTo(attr, 48);
+    BitConverter.GetBytes(dataSize).CopyTo(attr, 56);
+    runlist.CopyTo(attr, 64);
+    return attr;
+}
+byte[] AttrListContent(params (long LowestVcn, long RecNo)[] segs)
+{
+    var content = new byte[segs.Length * 26];
+    for (int i = 0; i < segs.Length; i++)
+    {
+        int p = i * 26;
+        BitConverter.GetBytes((uint)0x80).CopyTo(content, p);
+        BitConverter.GetBytes((ushort)26).CopyTo(content, p + 4);
+        BitConverter.GetBytes(segs[i].LowestVcn).CopyTo(content, p + 8);
+        BitConverter.GetBytes(segs[i].RecNo).CopyTo(content, p + 16);
+    }
+    return content;
+}
+// F10-a：带 $FILE_NAME 的扩展记录进拼合兜底（旧口径只收无名片段，这类尾段会丢）
+{
+    var msNamed = new MemoryStream();
+    for (int i = 0; i <= 31; i++)
+    {
+        if (i == 5) msNamed.Write(MakeRecord(5, ".", true, 0, 0));
+        else if (i == 20) msNamed.Write(AssembleRecord(false, MakeFileNameAttr(5, "mix.dat")));
+        else if (i == 30) msNamed.Write(AssembleRecordRef(20, false, MakeFileNameAttr(20, "shadow.dat"),
+            MakeDataSegAttr(0, 9, EncodeRuns((10, 700)), 777, 5120)));
+        else msNamed.Write(MakeRecord(5, "pad", true, 0, 0));
+    }
+    msNamed.Position = 0;
+    var namedStats = new MftScanStats();
+    var namedEntries = MftParser.ReadAll(msNamed, 1024, namedStats, 512);
+    var mix = namedEntries.FirstOrDefault(e => e.Name == "mix.dat");
+    Check("mft-named-extension-merged", mix != null && mix.Size == 777 && mix.Allocated == 5120
+        && !namedEntries.Any(e => e.Name == "shadow.dat") && namedStats.MergedExtensionRecords == 1,
+        mix == null ? "null" : $"size={mix.Size} alloc={mix.Allocated} merged={namedStats.MergedExtensionRecords}");
+}
+// F10-b：$ATTRIBUTE_LIST 本身非驻留（ReadViaRuns 读回内容再拼段；扩展记录故意不设基础引用，只能靠属性列表命中）
+{
+    var vol = new byte[1024 * 1024];
+    const int mftLcn = 100, clusterB = 512;
+    var baseRec = AssembleRecord(false, MakeFileNameAttr(5, "huge.dat"),
+        MakeNonResidentAttrListAttr(0, 0, EncodeRuns((1, 900)), 52));
+    var extRec = AssembleRecordRef(0, false, MakeDataSegAttr(0, 99, EncodeRuns((100, 700)), 51200, 51200));
+    Array.Copy(baseRec, 0, vol, mftLcn * clusterB + 20 * 1024, 1024);
+    Array.Copy(extRec, 0, vol, mftLcn * clusterB + 24 * 1024, 1024);
+    AttrListContent((0, 20), (0, 24)).CopyTo(vol, 900 * clusterB);
+    var entries = MftParser.ReadViaRuns(new MemoryStream(vol), new[] { new MftRun(0, 64, mftLcn) }, clusterB, 1024, 64L * clusterB, new MftScanStats());
+    var huge = entries.FirstOrDefault(e => e.Name == "huge.dat");
+    Check("mft-nonresident-attrlist", huge != null && huge.Size == 51200,
+        huge == null ? "null" : $"size={huge.Size}");
+}
+// F10-c：$MFT 自身布局经非驻留属性列表（0 号记录的列表在盘上，段去向指向记录 8）
+{
+    var vol = new byte[2 * 1024 * 1024];
+    const int mftLcn = 100, clusterB = 512;
+    var rec0 = AssembleRecord(false,
+        MakeDataSegAttr(0, 19, EncodeRuns((20, 100)), 10240, 10240),
+        MakeNonResidentAttrListAttr(0, 0, EncodeRuns((1, 900)), 52));
+    var rec8 = AssembleRecord(false, MakeDataSegAttr(40, 59, EncodeRuns((20, 100)), 10240, 10240)); // delta 相对上一段起始 LCN(100) 续链 → 本段 LCN 200
+    Array.Copy(rec0, 0, vol, mftLcn * clusterB, 1024);
+    Array.Copy(rec8, 0, vol, mftLcn * clusterB + 8 * 1024, 1024);
+    AttrListContent((0, 0), (40, 8)).CopyTo(vol, 900 * clusterB);
+    var layoutStats = new MftScanStats();
+    var layoutC = MftParser.ReadMftLayout(new MemoryStream(vol), mftLcn * clusterB, clusterB, 1024, layoutStats);
+    Check("mft-layout-nonresident-attrlist", layoutC.Count == 2 && layoutC[1].StartVcn == 40 && layoutC[1].StartLcn == 200
+        && layoutStats.UsedAttributeList && layoutStats.AttrListSegmentsMissed == 0,
+        $"runs={layoutC.Count} vcn1={(layoutC.Count > 1 ? layoutC[1].StartVcn : -1)} lcn1={(layoutC.Count > 1 ? layoutC[1].StartLcn : -1)} usedAL={layoutStats.UsedAttributeList} missed={layoutStats.AttrListSegmentsMissed}");
+}
+
+// ---- v0.3.4：规则来源标注（出处可追溯） ----
+Console.WriteLine("[v0.3.4 规则来源标注]");
+Check("rules-source-all-labelled", rules.All(r => !string.IsNullOrWhiteSpace(r.Source)));
+Check("rules-source-feiyu-new", new[] { "gpu.amd.ppc", "dev.uv", "dev.pip", "wu.bits" }
+    .All(id => rules.First(r => r.Id == id).Source == "肥鱼清理 v1.5.1 对照采纳"));
+Check("rules-source-feiyu-supplemented", rules.First(r => r.Id == "browser.chrome.cache").Source.Contains("对照补入路径")
+    && rules.First(r => r.Id == "versions.old").Source.Contains("对照补入名单"));
+Check("rules-source-own", rules.First(r => r.Id == "temp.user").Source == "极清自研/实测");
+
+// ---- v0.3.4.3：规则增补（清理大师对照＋JIEKE 对照） ----
+Console.WriteLine("[v0.3.4.3 规则增补]");
+Check("rules-source-cleanmaster-new", rules.First(r => r.Id == "app.apple.installercache").Source == "清理大师对照采纳");
+Check("rules-source-cleanmaster-verified", new[] { "app.360safe.hotfix", "app.qqpcmgr.hotfix" }
+    .All(id => rules.First(r => r.Id == id).Source == "清理大师对照＋现行核实"));
+Check("rules-source-jieke-new", new[] { "social.teams", "social.teams.logs", "social.slack", "social.slack.logs",
+        "social.discord", "social.discord.logs", "media.spotify", "app.onedrive.logs" }
+    .All(id => rules.First(r => r.Id == id).Source == "JIEKE 对照采纳"));
+Check("rules-source-jieke-supplemented", rules.First(r => r.Id == "logs.system").Source.Contains("JIEKE 对照补入路径"));
+var appleRule = rules.First(r => r.Id == "app.apple.installercache");
+Check("rule-apple-targets", appleRule.Targets.Count == 2
+    && appleRule.Targets.Any(t => t.Root == @"%ProgramData%\Apple" && t.Sub == "Installer Cache")
+    && appleRule.Targets.Any(t => t.Root == @"%ProgramData%\Apple Computer" && t.Sub == "Installer Cache"));
+var hf360 = rules.First(r => r.Id == "app.360safe.hotfix");
+Check("rule-360hotfix-targets", hf360.Targets.Count == 2
+    && hf360.Targets.All(t => t.Sub == "hotfix")
+    && hf360.Targets.Any(t => t.Root == @"%ProgramFiles(x86)%\360\360Safe"));
+Check("rule-qqpcmgr-target", rules.First(r => r.Id == "app.qqpcmgr.hotfix").Targets
+    .Any(t => t.Root == @"%ProgramData%\Tencent\QQPCMgr" && t.Sub == "Hotfix"));
+Check("rule-spotify-targets", rules.First(r => r.Id == "media.spotify").Targets
+    .Any(t => t.Root == @"%LocalAppData%\Spotify" && t.Sub == "Storage"));
+Check("logs-system-backup-targets", rules.First(r => r.Id == "logs.system").Targets
+    .Any(t => t.Root == @"%SystemRoot%\Logs\WindowsBackup")
+    && rules.First(r => r.Id == "logs.system").Targets.Any(t => t.Sub == "" && t.Root.Contains("WindowsBackup")));
+
+// ---- v0.3.4.5：规则挖掘 A 组落地（winapp2/官方文档/公开实测） ----
+Console.WriteLine("[v0.3.4.5 规则挖掘 A 组]");
+Check("rules-source-winapp2-new", new[] { "browser.opera.cache", "game.epic.cache", "game.steam.shadercache",
+        "game.steam.packages", "game.battlenet.cache", "dev.vscode.cache", "app.wps.webcache" }
+    .All(id => rules.First(r => r.Id == id).Source == "winapp2 对照采纳"));
+Check("rules-source-winapp2-bleachbit", new[] { "game.steam.cache", "dev.githubdesktop", "dev.visualstudio" }
+    .All(id => rules.First(r => r.Id == id).Source == "winapp2 对照采纳（含 BleachBit 对照补入路径）"));
+Check("rules-source-official-docs", rules.First(r => r.Id == "dev.jetbrains.caches").Source == "JetBrains 官方文档对照采纳"
+    && rules.First(r => r.Id == "dev.docker.logs").Source == "Docker 官方文档对照采纳");
+Check("rules-source-public-new", new[] { "game.wegame.cache", "media.bilibili.cache", "media.tencentvideo.cache", "app.baidunetdisk.cache" }
+    .All(id => rules.First(r => r.Id == id).Source == "公开实测对照采纳"));
+// Steam 三条必须走注册表伪变量 %Steam% 定位安装目录，不许写死 Program Files 路径
+//（game.steam.cache 另有一条 %LocalAppData%\Steam\htmlcache 是报告原有落点，不在此列）
+Check("rule-steam-registry-root", new[] { "game.steam.cache", "game.steam.shadercache", "game.steam.packages" }
+    .All(id => rules.First(r => r.Id == id).Targets.Any(t => t.Root == "%Steam%")
+        && rules.First(r => r.Id == id).Targets.All(t => !t.Root.Contains("Program Files"))));
+var pkgRule = rules.First(r => r.Id == "game.steam.packages");
+Check("rule-steam-packages-pattern", pkgRule.Targets.Count == 1 && pkgRule.Targets[0].Mode == TargetMode.FilesOnly
+    && pkgRule.Targets[0].FilePattern == "*.zip.*");
+Check("rule-opera-local-only", rules.First(r => r.Id == "browser.opera.cache").Targets
+    .All(t => t.Root.StartsWith("%LocalAppData%")));
+Check("rule-battlenet-cache-only-pd", rules.First(r => r.Id == "game.battlenet.cache").Targets
+    .Where(t => t.Root.StartsWith("%ProgramData%")).All(t => t.Sub == "Cache"));
+Check("rule-jetbrains-caches-only", rules.First(r => r.Id == "dev.jetbrains.caches").Targets
+    .All(t => t.Sub == @"*\caches"));
+// C 组硬保护：WPS 文档备份本体与离线下载目录，字符串层必须拦住、且不许误拦邻位
+Check("blacklist-wps-backup", PathSafety.IsBlacklisted(@"C:\Users\a\AppData\Roaming\Kingsoft\WPS Office\12.1\office6\backup\doc.wps", out var wpsReason) && wpsReason.Contains("硬保护"), wpsReason);
+Check("blacklist-offlinecache", PathSafety.IsBlacklisted(@"C:\Users\a\AppData\Roaming\Youku\OfflineCache\movie.kux", out _));
+Check("blacklist-fragment-no-overreach", !PathSafety.IsBlacklisted(@"C:\Users\a\AppData\Local\Kingsoft\WPS Office\12.1\office6\cache\x.bin", out _)
+    && !PathSafety.IsBlacklisted(@"C:\Users\a\AppData\Local\SomeApp\backup\cache.bin", out _));
+// %Steam% 展开与扫描：注入伪变量后 Steam 规则能命中；未注入时整项跳过不误伤
+var steamRoot = Path.Combine(fx, "steam");
+MakeFile("steam/appcache/httpcache/a.bin", 33, 1);
+var steamEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Steam"] = steamRoot };
+var steamScanner = new Scanner(new PathSafety(steamEnv));
+var steamRule = rules.First(r => r.Id == "game.steam.cache");
+var rSteam = steamScanner.ScanRule(steamRule);
+Check("steam-scan-hit", rSteam.Files.Any(f => f.Path.EndsWith("a.bin") && f.Size == 33), $"got {rSteam.Files.Count}");
+var rSteamNoVar = scanner.ScanRule(steamRule);
+Check("steam-scan-skip-without-var", rSteamNoVar.Files.Count == 0 && rSteamNoVar.Warnings.Any(w => w.Contains("无法展开")), string.Join(";", rSteamNoVar.Warnings));
+
+// ---- v0.3.4：LGHub settings.db 硬保护文件 ----
+Console.WriteLine("[v0.3.4 LGHub 硬保护]");
+var blf = PathSafety.BuildBlacklistFiles(@"C:\Users\a\AppData\Local");
+Check("blacklistfiles-lghub", blf.Length == 1 && blf[0] == PathSafety.Normalize(@"C:\Users\a\AppData\Local\LGHUB\settings.db"), $"got {string.Join(",", blf)}");
+Check("blacklistfiles-empty-env", PathSafety.BuildBlacklistFiles("").Length == 0);
+// 静态硬保护表取自环境变量 LocalAppData（Windows 用户进程必有；本机没有时只验纯函数部分）
+var envLocal = Environment.GetEnvironmentVariable("LocalAppData");
+if (!string.IsNullOrEmpty(envLocal))
+{
+    Check("blacklist-lghub-settingsdb-hit", PathSafety.IsBlacklisted(Path.Combine(envLocal, "LGHUB", "settings.db"), out var blReason) && blReason.Contains("硬保护文件"), blReason);
+    Check("blacklist-lghub-other-ok", !PathSafety.IsBlacklisted(Path.Combine(envLocal, "LGHUB", "cache.db"), out _));
+    Check("blacklist-settingsdb-generic-ok", !PathSafety.IsBlacklisted(Path.Combine(envLocal, "SomeApp", "settings.db"), out _));
+}
+
+// ---- v0.3.4：depots 保留最新构建（ChildDirs + KeepNewestDirs） ----
+Console.WriteLine("[v0.3.4 depots 保留最新构建]");
+var depotsRoot = Path.Combine(fx, "lghub");
+foreach (var (build, ageH) in new[] { ("1001", 24 * 30), ("1002", 24 * 20), ("1003", 24 * 10) })
+{
+    MakeFile($"lghub/depots/{build}/pkg.bin", 10, ageH);
+    Directory.SetLastWriteTimeUtc(Path.Combine(depotsRoot, "depots", build), DateTime.UtcNow.AddHours(-ageH));
+}
+var depotsRule = new CleanRule
+{
+    Id = "t.lghub.depots", Tier = Tier.Two, MinAgeHours = 168,
+    Targets = { new RuleTarget { Root = depotsRoot, Sub = "depots", Mode = TargetMode.ChildDirs, KeepNewestDirs = 1 } }
+};
+var rDepots = scanner.ScanRule(depotsRule);
+Check("depots-old-builds-hit", rDepots.Files.Count == 2 && rDepots.Files.Any(f => f.Path.Contains("1001")) && rDepots.Files.Any(f => f.Path.Contains("1002")), $"got {rDepots.Files.Count}");
+Check("depots-newest-kept", !rDepots.Files.Any(f => f.Path.Contains("1003")));
+Check("depots-keep-warning", rDepots.Warnings.Any(w => w.Contains("保留最新 1 个子目录")), string.Join(";", rDepots.Warnings));
+var depotsRuleAll = new CleanRule
+{
+    Id = "t.lghub.depots2", Tier = Tier.Two, MinAgeHours = 168,
+    Targets = { new RuleTarget { Root = depotsRoot, Sub = "depots", Mode = TargetMode.ChildDirs, KeepNewestDirs = 3 } }
+};
+Check("depots-keep-all-when-few", scanner.ScanRule(depotsRuleAll).Files.Count == 0);
+
+// ---- v0.3.4：残留认亲 ----
+Console.WriteLine("[v0.3.4 残留认亲]");
+var appWechat = ResidueMatcher.BuildApp("微信", @"C:\Program Files\Tencent\WeChat", "\"C:\\Program Files\\Tencent\\WeChat\\Uninstall.exe\"", "WeChat");
+var appDoubao = ResidueMatcher.BuildApp("豆包", "", "\"C:\\Users\\a\\AppData\\Local\\Doubao\\Doubao.exe\" /uninstall", "");
+var appQqMusic = ResidueMatcher.BuildApp("QQ音乐", @"C:\Program Files (x86)\Tencent\QQMusic", "", "QQMusic");
+var residueApps = new List<InstalledAppInfo> { appWechat, appDoubao, appQqMusic };
+Check("residue-own-by-vendor-seg", ResidueMatcher.Classify("Tencent", residueApps).Kind == ResidueKind.Owned);
+Check("residue-own-by-exe-seg", ResidueMatcher.Classify("Doubao", residueApps).Kind == ResidueKind.Owned);
+Check("residue-system-microsoft", ResidueMatcher.Classify("Microsoft", residueApps).Kind == ResidueKind.SystemComponent);
+Check("residue-system-packagecache", ResidueMatcher.Classify("Package Cache", residueApps).Kind == ResidueKind.SystemComponent);
+Check("residue-orphan", ResidueMatcher.Classify("SomeDeadApp", residueApps).Kind == ResidueKind.Orphan);
+Check("residue-short-token-no-false-own", ResidueMatcher.Classify("QQ", residueApps).Kind == ResidueKind.Orphan);
+
+// ---- v0.3.4：经验规则库 ----
+Console.WriteLine("[v0.3.4 经验规则库]");
+Check("exp-vendor-update", ExperienceRules.Match(@"C:\Users\a\AppData\Local\Doubao\User Data\update\update_download").Any(r => r.Id == "exp.vendor-update-residue"));
+Check("exp-shader", ExperienceRules.Match(@"C:\Users\a\AppData\Local\NVIDIA\DXCache").Any(r => r.Id == "exp.shader-cost"));
+Check("exp-installer", ExperienceRules.Match(@"C:\ProgramData\Package Cache\{ABC}").Any(r => r.Id == "exp.installer-cache"));
+Check("exp-none", ExperienceRules.Match(@"C:\Users\a\AppData\Local\Temp").Count == 0);
+Check("exp-forrule-shader", ExperienceRules.MatchForRule(rules.First(r => r.Id == "gpu.nvidia.cache")).Any(r => r.Id == "exp.shader-cost"));
+Check("exp-forrule-versions", ExperienceRules.MatchForRule(rules.First(r => r.Id == "versions.old")).Any(r => r.Id == "exp.vendor-update-residue"));
+Check("exp-advice-text", ExperienceRules.AdviceText(ExperienceRules.Match(@"C:\Users\a\AppData\Local\NVIDIA\DXCache")).Contains("着色器"));
+
+// ---- v0.3.4：残留提示词（在装清单不外传） ----
+Console.WriteLine("[v0.3.4 残留提示词]");
+var orphanInfo = new ResidueFolderInfo
+{
+    Path = @"C:\Users\a\AppData\Local\DeadApp", RootLabel = "本地（Local）", Name = "DeadApp",
+    Size = 123456, FileCount = 7, Kind = ResidueKind.Orphan,
+    ExperienceIds = new List<string> { "exp.vendor-update-residue" }
+};
+var (_, residuePrompt) = AiAdvisor.BuildResiduePrompt(new[] { orphanInfo }, 3, 999000, 2, false);
+Check("residue-prompt-has-orphan", residuePrompt.Contains("DeadApp"));
+Check("residue-prompt-has-experience", residuePrompt.Contains("厂商更新残留"));
+Check("residue-prompt-no-installed-names", !residuePrompt.Contains("微信") && !residuePrompt.Contains("QQ音乐") && !residuePrompt.Contains("豆包"));
+
+// ---- v0.3.4：回收站结果判定四态 ----
+Console.WriteLine("[v0.3.4 回收站判定]");
+Check("recycle-api-clean", SpecialJudges.JudgeRecycleOutcome(0, 0, 0) == SpecialJudges.RecycleOutcome.ApiClean);
+Check("recycle-api-plus-sweep", SpecialJudges.JudgeRecycleOutcome(0, 500, 0) == SpecialJudges.RecycleOutcome.ApiPlusSweep);
+Check("recycle-direct-repair", SpecialJudges.JudgeRecycleOutcome(unchecked((int)0x8000FFFF), 500, 0) == SpecialJudges.RecycleOutcome.DirectRepair);
+Check("recycle-failed", SpecialJudges.JudgeRecycleOutcome(0, 500, 100) == SpecialJudges.RecycleOutcome.Failed);
+Check("recycle-failed-beats-hr", SpecialJudges.JudgeRecycleOutcome(unchecked((int)0x8000FFFF), 0, 100) == SpecialJudges.RecycleOutcome.Failed);
+
+// ---- v0.3.4.1：清理项单项导出报告（与分析单项导出同模板头/同脱敏） ----
+Console.WriteLine("[v0.3.4.1 规则项导出报告]");
+var expItem = new ItemScanResult { Rule = new CleanRule { Id = "t9", Name = "测试缓存", Group = "应用缓存", Tier = Tier.Two, Description = "测试说明", Cost = "测试代价", Source = "极清自研/实测" } };
+expItem.Files.Add(new FileHit { Path = @"C:\Users\SecretName\AppData\Local\X\small.bin", Size = 1024, LastWriteUtc = DateTime.UtcNow });
+expItem.Files.Add(new FileHit { Path = @"C:\Users\SecretName\AppData\Local\X\big.bin", Size = 4096, LastWriteUtc = DateTime.UtcNow });
+var repR = AiAdvisor.BuildRuleItemReport(expItem, redact: true);
+Check("rule-report-header", repR.Contains("# 我的电脑磁盘占用报告（请 AI 帮我分析）") && repR.Contains("分成三档"));
+Check("rule-report-meta", repR.Contains("测试缓存") && repR.Contains("二档·需确认") && repR.Contains("规则来源：极清自研/实测") && repR.Contains("清理代价：测试代价"));
+Check("rule-report-top-order", repR.IndexOf("big.bin") > 0 && repR.IndexOf("big.bin") < repR.IndexOf("small.bin"));
+Check("rule-report-redact", repR.Contains("<用户>") && !repR.Contains("SecretName") && repR.Contains("隐私处理"));
+var repN = AiAdvisor.BuildRuleItemReport(expItem, redact: false);
+Check("rule-report-noredact-keeps", repN.Contains("SecretName") && !repN.Contains("隐私处理"));
+var repT3 = new ItemScanResult { Rule = new CleanRule { Id = "t10", Name = "孤立条目", Tier = Tier.Three } };
+repT3.ReportLines.Add(@"C:\Program Files\Dead\App.exe");
+var repT3Text = AiAdvisor.BuildRuleItemReport(repT3, redact: false);
+Check("rule-report-lines", repT3Text.Contains("## 报告清单") && repT3Text.Contains("Dead") && repT3Text.Contains("三档·仅报告"));
+
+// ---- v0.3.4.4：残留导出报告（在装清单不进报告） ----
+Console.WriteLine("[v0.3.4.4 残留导出报告]");
+var ownedInfo = new ResidueFolderInfo
+{
+    Path = @"C:\Users\a\AppData\Local\WeChat", RootLabel = "本地（Local）", Name = "WeChat",
+    Size = 5000, FileCount = 9, Kind = ResidueKind.Owned, MatchedApp = "微信"
+};
+var sysInfo = new ResidueFolderInfo
+{
+    Path = @"C:\ProgramData\Microsoft", RootLabel = "ProgramData", Name = "Microsoft",
+    Size = 100, FileCount = 1, Kind = ResidueKind.SystemComponent
+};
+var resAll = new List<ResidueFolderInfo> { orphanInfo, ownedInfo, sysInfo };
+var repRes = AiAdvisor.BuildResidueReport(resAll, redact: true);
+Check("residue-report-header", repRes.Contains("# 我的电脑磁盘占用报告（请 AI 帮我分析）") && repRes.Contains("分成三档"));
+Check("residue-report-orphan-row", repRes.Contains("DeadApp") && repRes.Contains("本地（Local）") && repRes.Contains("| 7 |"));
+Check("residue-report-experience", repRes.Contains("厂商更新残留"));
+Check("residue-report-no-installed", !repRes.Contains("微信") && !repRes.Contains("WeChat") && !repRes.Contains("Microsoft"));
+Check("residue-report-summary", repRes.Contains("有主") && repRes.Contains("系统与公共组件共 1 个"));
+Check("residue-report-redact-line", repRes.Contains("隐私处理"));
+var repResN = AiAdvisor.BuildResidueReport(resAll, redact: false);
+Check("residue-report-noredact", !repResN.Contains("隐私处理"));
+var repResEmpty = AiAdvisor.BuildResidueReport(new List<ResidueFolderInfo> { ownedInfo }, redact: false);
+Check("residue-report-no-orphan", repResEmpty.Contains("没有扫出疑似残留"));
+
+// ---- v0.3.4.4：手动解锁前置判定（用户裁决：与 AI 讲解解锁并存） ----
+Console.WriteLine("[v0.3.4.4 手动解锁判定]");
+Check("unlock-block-empty", ResidueUnlockPolicy.ManualUnlockBlockReason(new List<ResidueFolderInfo>()) != null);
+Check("unlock-block-no-orphan", ResidueUnlockPolicy.ManualUnlockBlockReason(new List<ResidueFolderInfo> { ownedInfo, sysInfo }) != null);
+Check("unlock-ok-with-orphan", ResidueUnlockPolicy.ManualUnlockBlockReason(resAll) == null);
+
+// ---- v0.3.4.6：外部 AI 交叉验证修订（微信 4.x 落点 / 飞书拆分 / Discord / Telegram 补落点） ----
+Console.WriteLine("[v0.3.4.6 交叉验证修订]");
+// P0：wechat.files 的 4.x 落点必须收窄到 msg\file，msg 整目录不许再出现
+var wfiles = rules.First(r => r.Id == "wechat.files");
+Check("wechat-files-4x-narrowed", wfiles.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\file")
+    && wfiles.Targets.All(t => t.Sub != @"xwechat_files\*\msg"));
+// wechat.media 补齐 4.x 的 attach/video，3.x 的 Image/Video 保持不动
+var wmedia = rules.First(r => r.Id == "wechat.media");
+Check("wechat-media-4x-added", wmedia.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\attach")
+    && wmedia.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\video")
+    && wmedia.Targets.Any(t => t.Sub == @"WeChat Files\*\FileStorage\Image")
+    && wmedia.Targets.Any(t => t.Sub == @"WeChat Files\*\FileStorage\Video"));
+// P1：飞书缓存本体不得再含 sdk_storage；登录状态单列二档、落点与原文案对齐
+var feishu = rules.First(r => r.Id == "social.feishu");
+Check("feishu-cache-no-sdk", feishu.Targets.Count == 3 && feishu.Targets.All(t => !t.Sub.Contains("sdk_storage")));
+var feishuLogin = rules.First(r => r.Id == "social.feishu.login");
+Check("feishu-login-split", feishuLogin.Targets.Count == 4 && feishuLogin.Targets.All(t => t.Sub.Contains("sdk_storage"))
+    && feishuLogin.Cost.Contains("退出飞书登录") && feishuLogin.Cost.Contains("重新扫码登录"));
+// 追加：Discord 补 Code Cache / GPUCache（与 Cache 同根同档）
+var discord = rules.First(r => r.Id == "social.discord");
+Check("discord-code-gpu-cache", discord.Targets.Any(t => t.Sub == "Cache")
+    && discord.Targets.Any(t => t.Sub == "Code Cache") && discord.Targets.Any(t => t.Sub == "GPUCache")
+    && discord.Targets.All(t => t.Root == @"%AppData%\discord"));
+// 追加：Telegram 补根目录 log.txt / debug.log（FilesOnly，不碰 tdata）
+var telegram = rules.First(r => r.Id == "social.telegram");
+Check("telegram-root-logs", telegram.Targets.Any(t => t.Mode == TargetMode.FilesOnly && t.Sub == "" && t.FilePattern == "log.txt")
+    && telegram.Targets.Any(t => t.Mode == TargetMode.FilesOnly && t.Sub == "" && t.FilePattern == "debug.log"));
+
+Console.WriteLine();
+Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
+if (failures.Count > 0) { Console.WriteLine("FAILED: " + string.Join(", ", failures)); return 1; }
+try { Directory.Delete(fx, true); } catch { }
+return 0;

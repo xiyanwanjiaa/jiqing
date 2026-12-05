@@ -1,0 +1,71 @@
+<UserControl x:Class="CleanerApp.HomeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="24">
+      <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+        <Image Source="{StaticResource IconBrand}" Width="40" Height="40" Margin="0,0,10,0" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <TextBlock Text="首页" Style="{StaticResource H1}" VerticalAlignment="Center"/>
+      </StackPanel>
+
+      <!-- 顶部总览卡：环形图 + 可释放大数字 + 范围承诺 + 主操作 -->
+      <Border Style="{StaticResource Card}" Margin="0,4,0,12">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <Grid Grid.Column="0" Width="132" Height="132" Margin="4,0,18,0">
+            <Canvas x:Name="DonutCanvas" Width="132" Height="132"/>
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+              <TextBlock x:Name="DonutPct" Text="—" FontSize="27" FontWeight="Bold" FontFamily="{StaticResource NumFont}" HorizontalAlignment="Center"/>
+              <TextBlock Text="已用" Style="{StaticResource Caption}" HorizontalAlignment="Center" Margin="0,1,0,0"/>
+              <TextBlock x:Name="DonutTotal" Style="{StaticResource Caption}" FontFamily="{StaticResource NumFont}" HorizontalAlignment="Center"/>
+            </StackPanel>
+          </Grid>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <TextBlock x:Name="DriveText" Style="{StaticResource Muted}"/>
+            <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+              <TextBlock x:Name="BigNum" Style="{StaticResource HeroNum}" Text="—"/>
+              <TextBlock Text="可释放" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom" Margin="8,0,0,10"/>
+            </StackPanel>
+            <TextBlock Text="只清缓存、临时文件和卸载残留——你的照片、文档、下载与聊天记录，一律不碰。" TextWrapping="Wrap" Margin="0,2,0,0"/>
+            <TextBlock x:Name="SelectedText" Style="{StaticResource Muted}" Margin="0,6,0,0"/>
+            <TextBlock x:Name="DriveDetail" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
+            <TextBlock x:Name="ScanStatus" Style="{StaticResource Muted}" Margin="0,4,0,0"/>
+            <ProgressBar x:Name="ScanProgress" Height="6" IsIndeterminate="True" Margin="0,6,0,0" Visibility="Collapsed"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="18,0,4,0">
+            <Button x:Name="CleanButton" Content="一键清理" Style="{StaticResource PrimaryButton}" MinWidth="150" Padding="24,13" FontSize="16" Click="Clean_Click"/>
+            <Button x:Name="ScanButton" Content="开始扫描" Style="{StaticResource PlainButton}" MinWidth="150" Margin="0,10,0,0" Click="Scan_Click"/>
+            <Button Content="空间排行" Style="{StaticResource PlainButton}" MinWidth="150" Margin="0,8,0,0" Click="GoAnalysis_Click"/>
+            <Button x:Name="CancelButton" Content="取消扫描" Style="{StaticResource PlainButton}" MinWidth="150" Margin="0,8,0,0" Visibility="Collapsed" Click="Cancel_Click"/>
+            <TextBlock x:Name="CleanStatus" Style="{StaticResource Muted}" Margin="0,8,0,0" MaxWidth="170" TextAlignment="Center"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <Border x:Name="WarnCard" Style="{StaticResource Card}" Margin="0,0,0,12" Visibility="Collapsed">
+        <TextBlock x:Name="WarnText" TextWrapping="Wrap"/>
+      </Border>
+
+      <!-- 清理项卡片网格 -->
+      <Grid Margin="0,2,0,6">
+        <TextBlock Text="清理项" Style="{StaticResource H2}" Margin="0"/>
+        <TextBlock x:Name="TotalsText" Style="{StaticResource Muted}" HorizontalAlignment="Right"/>
+      </Grid>
+      <TextBlock x:Name="EmptyText" Style="{StaticResource Muted}" Text="点「开始扫描」，扫完这里会按类别列出能清的东西。"/>
+      <WrapPanel x:Name="CardsPanel"/>
+
+      <TextBlock Text="上次清理" Style="{StaticResource H2}" Margin="0,20,0,6"/>
+      <TextBlock x:Name="LastCleanText" Style="{StaticResource Muted}"/>
+      <WrapPanel Margin="0,12,0,0">
+        <Button Content="隔离区" Style="{StaticResource PlainButton}" Margin="0,0,8,8" Click="GoQuarantine_Click"/>
+        <Button Content="历史记录" Style="{StaticResource PlainButton}" Margin="0,0,8,8" Click="GoHistory_Click"/>
+      </WrapPanel>
+      <TextBlock x:Name="QuarantineText" Style="{StaticResource Muted}" Margin="0,6,0,0"/>
+      <TextBlock Text="戏言玩家 与 Muse 好大儿 共同制作" Style="{StaticResource Muted}" Margin="0,18,0,0"/>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

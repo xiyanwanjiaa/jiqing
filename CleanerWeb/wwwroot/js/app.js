@@ -1,0 +1,1409 @@
+// 极清前端外壳 + 首页/隔离区/历史/设置。分析页在 analysis.js。
+// 所有系统能力只走 B.call 白名单桥接；确认语义与 WPF 版逐项一致（见 doClean）。
+'use strict';
+
+// ---------------- 工具 ----------------
+const $ = (sel, root) => (root || document).querySelector(sel);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function icon(name, cls) { return `<svg class="${cls || 'ic'}"><use href="#i-${name}"/></svg>`; }
+function badge(tier) {
+  const t = tier === 1 ? ['t1', '放心清'] : tier === 2 ? ['t2', '需确认'] : ['t3', '仅报告'];
+  return `<span class="badge ${t[0]}">${t[1]}</span>`;
+}
+function toast(msg) {
+  // 同文案去重（v0.2.0.4）：同一句提示正在显示时只续期、不再叠一条——旧行为下
+  // 反复点同一个按钮能叠满屏同文案胶囊（明细弹窗「先点选一行。」叠罗汉即此）。
+  const root = $('#toastRoot');
+  const dup = Array.from(root.children).find((el) => el.textContent === msg);
+  if (dup) {
+    clearTimeout(dup._toastTimer);
+    dup._toastTimer = setTimeout(() => dup.remove(), 3600);
+    return;
+  }
+  const t = document.createElement('div');
+  t.className = 'toast'; t.textContent = msg;
+  root.appendChild(t);
+  t._toastTimer = setTimeout(() => t.remove(), 3600);
+}
+
+// 对话框：confirmDlg → Promise<boolean>；choiceDlg 已并入 confirm 语义（确定/取消）
+function showModal({ title, body, okText, cancelText, danger, wide, iconName, plain }) {
+  return new Promise((resolve) => {
+    const root = $('#modalRoot');
+    root.innerHTML = `
+      <div class="modal-mask">
+        <div class="modal${wide ? ' wide' : ''}">
+          <div class="modal-h">${iconName ? icon(iconName) : ''}${esc(title)}</div>
+          <div class="modal-b${plain ? ' plain' : ''}">${plain ? body : esc(body)}</div>
+          <div class="modal-f">
+            <button class="btn" data-act="cancel">${esc(cancelText || '取消')}</button>
+            <button class="btn ${danger ? 'danger' : 'primary'}" data-act="ok">${esc(okText || '确定')}</button>
+          </div>
+        </div>
+      </div>`;
+    const close = (v) => { root.innerHTML = ''; resolve(v); };
+    $('[data-act="cancel"]', root).onclick = () => close(false);
+    $('[data-act="ok"]', root).onclick = () => close(true);
+    $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(false); });
+  });
+}
+function alertDlg(title, body) {
+  return showModal({ title, body, okText: '知道了', cancelText: '关闭' }).then(() => {});
+}
+function promptDlg(title, label, initial) {
+  return new Promise((resolve) => {
+    const root = $('#modalRoot');
+    root.innerHTML = `
+      <div class="modal-mask">
+        <div class="modal">
+          <div class="modal-h">${esc(title)}</div>
+          <div class="modal-b plain"><div style="color:var(--muted);margin-bottom:7px">${esc(label)}</div>
+            <input type="text" id="promptInput"></div>
+          <div class="modal-f">
+            <button class="btn" data-act="cancel">取消</button>
+            <button class="btn primary" data-act="ok">确定</button>
+          </div>
+        </div>
+      </div>`;
+    const input = $('#promptInput', root);
+    input.value = initial || '';
+    input.focus();
+    const dot = (initial || '').lastIndexOf('.');
+    if (dot > 0) input.setSelectionRange(0, dot); else input.select();
+    const close = (v) => { root.innerHTML = ''; resolve(v); };
+    $('[data-act="cancel"]', root).onclick = () => close(null);
+    $('[data-act="ok"]', root).onclick = () => close(input.value);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(input.value); if (e.key === 'Escape') close(null); });
+  });
+}
+// 右键菜单：items = [{label, icon, danger, action} | {sep:true}]
+function showMenu(x, y, items) {
+  const root = $('#menuRoot');
+  root.innerHTML = `<div class="ctx-menu">${items.map((it, i) =>
+    it.sep ? '<div class="sep"></div>' : `<button data-i="${i}" class="${it.danger ? 'danger' : ''}">${it.icon ? icon(it.icon) : ''}${esc(it.label)}</button>`).join('')}</div>`;
+  const menu = $('.ctx-menu', root);
+  menu.style.left = Math.min(x, innerWidth - 230) + 'px';
+  menu.style.top = Math.min(y, innerHeight - items.length * 34 - 30) + 'px';
+  $$('button', menu).forEach((b) => {
+    b.onclick = () => { const it = items[+b.dataset.i]; root.innerHTML = ''; if (it && it.action) it.action(); };
+  });
+  const dismiss = (e) => { if (!menu.contains(e.target)) { root.innerHTML = ''; document.removeEventListener('mousedown', dismiss); } };
+  setTimeout(() => document.addEventListener('mousedown', dismiss), 0);
+}
+
+// ---------------- 全局状态 ----------------
+const S = {
+  init: null, home: null, cards: [], checked: new Set(),
+  scanning: false, cleaning: false, view: 'home', report: null,
+  theme: { family: 'navy', mode: 'dark', systemDark: false },
+  // 内置 AI（v0.3.0）：ai＝配置状态；uf＝用户文件区数据，ufChecked＝本次勾选，
+  // ufText＝AI 讲解原文（解锁后保留展示，看着讲解挑文件）
+  ai: null, uf: null, ufChecked: new Set(), ufText: '',
+  // 残留识别（v0.3.4）：res＝最近一次扫描结果，resChecked＝本次勾选，
+  // resText＝AI 讲解原文；解锁口径与用户文件区一致（讲解成功才解锁、关软件失效）
+  res: null, resChecked: new Set(), resText: '', resScanning: false
+};
+
+// ---------------- 多主题（v0.2.4） ----------------
+// 两维：配色家族 family（navy 藏青/ink 墨绿/graphite 石墨/wine 酒红，只换底色系
+// 与中性色）× 明暗模式 mode（dark/light/system 跟随系统）。html 的 data-theme
+// 永远写「实际生效」的明暗、data-family 写家族——CSS 变量按这两维拆分，品牌
+// 青绿与语义色（放心清绿/需确认橙/危险红/跳过蓝）只随明暗走、绝不随家族变。
+// 家族名单与宿主 WebState.ThemeFamilies 对应；样本色只用于设置页预览块。
+const THEME_FAMILIES = [
+  { id: 'navy', name: '藏青', darkSf: '#162A47', lightBg: '#F2F5F9' },
+  { id: 'ink', name: '墨绿', darkSf: '#183626', lightBg: '#EFF5F0' },
+  { id: 'graphite', name: '石墨', darkSf: '#28292E', lightBg: '#F3F3F4' },
+  { id: 'wine', name: '酒红', darkSf: '#37222D', lightBg: '#F8F1F3' }
+];
+function themeDark() {
+  const t = S.theme;
+  return t.mode === 'system' ? t.systemDark : t.mode !== 'light';
+}
+function applyTheme() {
+  const dark = themeDark();
+  const root = document.documentElement;
+  root.dataset.family = S.theme.family;
+  root.dataset.theme = dark ? 'dark' : 'light';
+  // 宿主窗口边带底色同步：把当前 --bg 原色传过去，宿主不认识配色也能跟上；
+  // bg 传空时宿主回落深/浅藏青（SetTheme 的兜底口径）。
+  const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
+  B.call('window.setTheme', { dark, bg }).catch(() => {});
+  // 分析页在场时树图按新底色重绘（画布读 CSS 变量，见 analysis.js）
+  if (window.AnalysisView && window.AnalysisView.onThemeChanged) window.AnalysisView.onThemeChanged();
+}
+// 系统外观变更（宿主监听 Windows 个性化设置后推送）：只在跟随模式下重应用。
+B.on('theme.system', (d) => {
+  if (!S.theme) return;
+  S.theme.systemDark = !!d.systemDark;
+  if (S.theme.mode === 'system') applyTheme();
+});
+
+// ---------------- 窗口外壳 ----------------
+function initShell() {
+  const tb = $('#titlebar');
+  // 拖拽自 v0.2.0.2 起主走 WebView2 官方 app-region：标题栏 CSS 已标 drag、按钮区
+  // no-drag（见 app.css），宿主开 NonClientRegionSupport 后拖动/双击全由运行时＋系统
+  // 接管，事件到不了页面。宿主开启失败降级时回到 v0.2.0.1 的宿主 NCHITTEST 方案，
+  // 靠 reportDragRect 上报的几何判定；那条路下未最大化时标题栏事件同样被非客户区
+  // 消费，最大化时宿主回 HTCLIENT、事件照常进页面，下面的 dblclick 负责还原。
+  tb.addEventListener('dblclick', (e) => { if (!e.target.closest('.tb-btns')) toggleMax(); });
+  $('#btnMin').onclick = () => B.call('window.minimize');
+  $('#btnMax').onclick = () => toggleMax();
+  $('#btnClose').onclick = () => B.call('window.close');
+  reportDragRect();
+  window.addEventListener('resize', reportDragRect);
+  B.on('window.state', (d) => setMaxIcon(d.isMaximized));
+  $$('#nav .nav-item').forEach((b) => b.onclick = () => switchView(b.dataset.view));
+}
+// 把标题栏矩形与窗口按钮区左界（CSS px，相对 viewport）报给宿主：
+// 仅降级路径（宿主 NCHITTEST）的命中测试消费——宿主据此在标题栏区回 HTCAPTION、
+// 按钮区回 HTCLIENT（按钮可点）；官方 app-region 路径下宿主存而不用，无副作用。
+function reportDragRect() {
+  const tb = $('#titlebar');
+  if (!tb) return;
+  const r = tb.getBoundingClientRect();
+  const b = $('.tb-btns').getBoundingClientRect();
+  B.call('window.setDragRect', { y: r.y, h: r.height, btnX: b.x }).catch(() => {});
+}
+function toggleMax() {
+  B.call('window.toggleMaximize').then((r) => setMaxIcon(r.isMaximized)).catch(() => {});
+}
+function setMaxIcon(max) { $('#btnMax').innerHTML = icon(max ? 'restore-win' : 'max'); $('#btnMax').title = max ? '还原' : '最大化'; }
+function renderAdmin() {
+  const el = $('#sbAdmin');
+  if (!S.init) { el.innerHTML = ''; return; }
+  if (S.init.isAdmin) {
+    el.innerHTML = `<div class="adm-line">${icon('shield')}已以管理员身份运行</div>`;
+  } else {
+    el.innerHTML = `<div class="adm-line">${icon('shield')}当前为普通权限</div>
+      <button class="btn small" id="btnElevate">以管理员身份重启</button>`;
+    $('#btnElevate').onclick = async () => {
+      try { await B.call('app.relaunchAdmin'); } catch (e) { toast(e.message); }
+    };
+  }
+}
+// 给 Promise 加超时：桥接请求「永不落定」是最危险的哑火形态（v0.2.0 的根因就是
+// app.init 挂死、初始化代码一行不跑、整页空白还没日志）。快速的本地调用统一套
+// 超时，超时按失败处理、落到错误态，不许无限干等。
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error(`${label}超时（${Math.round(ms / 1000)} 秒没等到回应）`)), ms))
+  ]);
+}
+// 统一的页面级错误态：人话说明＋错误信息＋「重试」按钮，永不许整页空白无提示。
+// 异常同时经 B.logError 写进宿主启动日志（[前端异常] 行）。
+function viewErrorState(title, err, retry) {
+  const view = $('#view');
+  if (!view) return;
+  if (window.B && B.logError) B.logError('view', err);
+  view.innerHTML = `<div class="empty"><div class="big">${esc(title)}</div>${esc((err && err.message) || err || '')}
+    <div style="margin-top:14px"><button class="btn primary" id="btnViewRetry">重试</button></div></div>`;
+  const b = $('#btnViewRetry', view);
+  if (b) b.onclick = retry;
+}
+function switchView(v) {
+  S.view = v;
+  const viewEl = $('#view');
+  if (viewEl) viewEl.classList.remove('fill');   // 分析页的整高填充模式由它自己进页时加，离页必撤
+  $$('#nav .nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  const run = () => {
+    if (v === 'home') return renderHome();
+    if (v === 'analysis') return window.AnalysisView.render();
+    if (v === 'sysspace') return renderSysSpace();
+    if (v === 'residue') return renderResidue();
+    if (v === 'quarantine') return renderQuarantine();
+    if (v === 'history') return renderHistory();
+    if (v === 'settings') return renderSettings();
+  };
+  // 各页内部已有自己的数据错误态；这里兜住渲染期未预期的抛错，统一落错误态＋上报，
+  // 不许任何一页因为数据形态意外而静默空白。
+  Promise.resolve().then(run).catch((e) => { if (S.view === v) viewErrorState('这一页没能打开', e, () => switchView(v)); });
+}
+
+// ---------------- 首页 ----------------
+async function loadHomeData() {
+  S.home = await B.call('app.getHome');
+  const last = await B.call('scan.getLast');
+  if (last.hasScan) setCards(last.cards);
+  if (!S.report) { const r = await B.call('report.get'); if (r) S.report = r; }
+  // AI 配置状态顺手取一份（本地调用，失败就当未配置，AI 区不出现、不拖累首页）
+  try { S.ai = await B.call('ai.status'); } catch (_) { S.ai = null; }
+}
+function setCards(cards) {
+  S.cards = cards || [];
+  S.checked = new Set();
+  S.cards.forEach((c) => c.rows.forEach((r) => { if (r.checked && r.canCheck) S.checked.add(r.ruleId); }));
+}
+function allRows() { return S.cards.flatMap((c) => c.rows.map((r) => ({ card: c, row: r }))); }
+function selectedRows() { return allRows().filter((x) => x.row.canCheck && S.checked.has(x.row.ruleId)).map((x) => x.row); }
+
+async function renderHome() {
+  const view = $('#view');
+  if (!S.home) {
+    try { await withTimeout(loadHomeData(), 15000, '读取首页数据'); }
+    catch (e) { viewErrorState('首页加载失败', e, () => renderHome()); return; }
+  }
+  const h = S.home;
+  const R = 52, CIRC = 2 * Math.PI * R;
+  const usedPct = h.totalBytes > 0 ? (h.usedBytes / h.totalBytes) : 0;
+  let html = `
+  <div class="hero">
+    <div class="donut">
+      <svg width="118" height="118" viewBox="0 0 118 118">
+        <circle cx="59" cy="59" r="${R}" fill="none" stroke="var(--border-soft)" stroke-width="10"/>
+        <circle cx="59" cy="59" r="${R}" fill="none" stroke="url(#donutGrad)" stroke-width="10" stroke-linecap="round"
+          stroke-dasharray="${(CIRC * usedPct).toFixed(1)} ${CIRC.toFixed(1)}"/>
+        <defs><linearGradient id="donutGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--accent2)"/></linearGradient></defs>
+      </svg>
+      <div class="d-center"><div class="d-pct">${esc(h.usedPctText)}</div><div class="d-cap">已用</div></div>
+    </div>
+    <div class="hero-main">
+      <div class="hero-drive">${esc(h.driveText)}</div>
+      <div class="hero-detail">${esc(h.driveDetail)}</div>
+      ${S.cards.length ? `<div class="hero-total">${esc(totalCleanableText())}</div><div class="hero-totals">${esc(h.totalText2 || '')}</div>`
+        : `<div class="hero-total">还没扫描过<span class="unit-note">　点右边「开始扫描」，先看看能清出多少</span></div>`}
+      <div class="hero-promise">${icon('shield')}<span>只清缓存、临时文件和卸载残留——你的照片、文档、下载与聊天记录，一律不碰。</span></div>
+      <div class="meta-line">${esc(h.lastCleanText)} · ${esc(h.quarantineText)}</div>
+    </div>
+    <div class="hero-actions">
+      <button class="btn primary" id="btnScan">${icon('scan')}${S.scanning ? '扫描中…' : '开始扫描'}</button>
+      ${S.scanning ? '<button class="btn" id="btnScanCancel">取消扫描</button>' : ''}
+      <div class="progress-line" id="scanProg"></div>
+    </div>
+  </div>`;
+  if (h.warnings && h.warnings.length)
+    html += `<div class="warn-list">${h.warnings.map((w) => `<div class="warn-item">${icon('warn')}${esc(w)}</div>`).join('')}</div>`;
+  if (S.report) html += reportHtml(S.report);
+  if (S.cards.length) html += aiPanelHtml();
+  html += '<div id="cardsWrap">' + cardsHtml() + '</div>';
+  html += selbarHtml();
+  // 用户文件区只在 AI 已配置时存在（用户定版：无 AI 时该区在产品里不存在）
+  if (S.ai && S.ai.configured) html += userFilesHtml();
+  // 残留识别自 v0.3.4.4 起是独立页（左侧导航），首页只管扫描清理，不再拼它
+  view.innerHTML = html;
+  $('#btnScan').onclick = doScan;
+  const bc = $('#btnScanCancel'); if (bc) bc.onclick = () => B.call('scan.cancel');
+  bindCards(view);
+  bindSelbar(view);
+  hydrateAppIcons(view);
+  const bai = $('#btnAiInterpret'); if (bai) bai.onclick = () => {
+    if (!(S.ai && S.ai.configured)) { switchView('settings'); return; }
+    doAiInterpret();
+  };
+  const bul = $('#btnUfLoad'); if (bul) bul.onclick = loadUserFiles;
+}
+function totalCleanableText() {
+  let t = 0;
+  S.cards.forEach((c) => { if (c.visible) t += c.totalSize; });
+  return t > 0 ? fmtBytes(t) : '干干净净';
+}
+function fmtBytes(n) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let v = n || 0, i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(2) + ' ' + u[i];
+}
+function reportHtml(r) {
+  return `<div class="report-box">
+    <div class="r-sum">${r.dryRun ? '演习清理报告' : '清理报告'}：${esc(r.summary)}</div>
+    ${(r.lines || []).map((l) => `<div class="r-line">${esc(l)}</div>`).join('')}
+    ${(r.skipLines || []).map((l) => `<div class="r-line">${esc(l)}</div>`).join('')}
+    ${(r.failures && r.failures.length) ? r.failures.map((f) => `<div class="r-fail">失败：${esc(f)}</div>`).join('') : '<div class="r-line">没有失败项。</div>'}
+  </div>`;
+}
+// ---------------- 内置 AI（v0.3.0） ----------------
+// 红线：AI 只出文字建议，界面上没有任何「按 AI 说的删」的通道；verdict（规则
+// 结论）与 AI 回答分开展示，冲突时以 verdict 为准并红字标注（宿主已判定）。
+function aiPanelHtml() {
+  const cfg = S.ai && S.ai.configured;
+  return `<div class="ai-panel">
+    <div class="ai-head">${icon('chat')}<div class="ai-titles"><div class="ai-title">AI 解读</div>
+      <div class="ai-sub">${cfg ? '让 AI 讲讲这次扫描：能清什么、哪些别动、预计腾多少' : '在设置里填好 AI 的接口和 Key 后，扫描完可以让 AI 帮你解读一次'}</div></div>
+      <button class="btn small" id="btnAiInterpret">${cfg ? 'AI 解读本次扫描' : '去配置 AI'}</button>
+    </div>
+    <div class="ai-body" id="aiBody" style="display:none"></div>
+  </div>`;
+}
+async function doAiInterpret() {
+  const body = $('#aiBody'); const btn = $('#btnAiInterpret');
+  if (!body) return;
+  body.style.display = '';
+  body.innerHTML = '<div class="ai-note">正在问 AI…（只发这次扫描的名称和大小，不发任何文件内容）</div>';
+  if (btn) btn.disabled = true;
+  try {
+    const ip = await B.call('ai.interpretScan');
+    if (!ip.ok) { body.innerHTML = `<div class="ai-err">${esc(ip.error)}</div>`; return; }
+    let h = `<div class="ai-text">${esc(ip.text)}</div>`;
+    (ip.conflicts || []).forEach((n) => {
+      h += `<div class="ai-conflict">${icon('warn')}注意：AI 提到了可以清理「${esc(n)}」，但它在极清规则里是「仅报告」项——以规则为准，不要删。</div>`;
+    });
+    h += '<div class="ai-note">AI 只提供建议，不会替你删任何东西；清理仍按上面的勾选与确认流程走。</div>';
+    body.innerHTML = h;
+  } catch (e) {
+    body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+  } finally { if (btn) btn.disabled = false; }
+}
+// verdict 等级 → 语义色类（与全站徽标同一套语义色，家族配色不许改语义）
+function verdictCls(level) {
+  return { TierOne: 'v-ok', TierTwo: 'v-warn', TierThree: 'v-info', Protected: 'v-bad', Caution: 'v-warn', Neutral: 'v-neutral' }[level] || 'v-neutral';
+}
+// 选中行提问的回答块（首页明细与分析页共用）：冲突标注在最前，然后是规则
+// 结论条，最后才是 AI 原文——顺序即口径：规则在前、AI 在后。
+function aiAnswerHtml(ai) {
+  if (!ai.configured) return '<div class="ai-err">还没配置 AI：先去「设置 → AI 分析」填上接口地址和你的 API Key，填好回来就能问。</div>';
+  if (!ai.ok) return `<div class="ai-err">${esc(ai.error)}</div>`;
+  return `${ai.conflict ? `<div class="ai-conflict">${icon('warn')}${esc(ai.conflictNote)}</div>` : ''}
+    <div class="ai-verdict ${verdictCls(ai.verdictLevel)}">${esc(ai.verdictText)}</div>
+    <div class="ai-text">${esc(ai.text)}</div>
+    <div class="ai-note">AI 只提供建议，不会替你删任何东西。</div>`;
+}
+
+// ---------------- 用户文件区（v0.3.0） ----------------
+// 用户定版逻辑：无 AI 不出现；有 AI 时先讲解、看完才解锁本次勾选（关软件
+// 失效）；勾选后也只是送进普通清理列表，照常确认＋隔离区。
+function userFilesHtml() {
+  return `<div class="ai-panel">
+    <div class="ai-head">${icon('folder')}<div class="ai-titles"><div class="ai-title">用户文件 · 照片 / 文档 / 下载</div>
+      <div class="ai-sub">这些是你的个人文件，极清永远不会自动清，也没有一键清理。要动它们，先让 AI 讲清是什么，你看完再亲手挑。</div></div>
+      <button class="btn small" id="btnUfLoad">看看里面有什么</button>
+    </div>
+    <div class="ai-body" id="ufBody" style="display:none"></div>
+  </div>`;
+}
+async function loadUserFiles() {
+  const body = $('#ufBody');
+  if (!body) return;
+  body.style.display = '';
+  body.innerHTML = '<div class="ai-note">正在盘点照片 / 文档 / 下载…</div>';
+  try {
+    const uf = await B.call('userfiles.get');
+    S.uf = uf;
+    S.ufChecked = new Set();
+    paintUserFiles();
+  } catch (e) { body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`; }
+}
+function paintUserFiles() {
+  const body = $('#ufBody');
+  if (!body || !S.uf) return;
+  const unlocked = !!S.uf.unlocked;
+  let h = '';
+  S.uf.folders.forEach((fo) => {
+    h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">${esc(fo.label)}</span><span class="uf-root" title="${esc(fo.rootPath)}">${esc(fo.rootPath)}</span><span class="uf-total">${esc(fo.totalText)}</span></div>`;
+    h += fo.items.length ? fo.items.map((it) => `
+      <label class="uf-row"><input type="checkbox" data-ufpath="${esc(it.path)}" ${unlocked ? '' : 'disabled'} ${S.ufChecked.has(it.path) ? 'checked' : ''}>
+        <span class="uf-name" title="${esc(it.path)}">${icon(it.isDir ? 'folder' : 'other')}${esc(it.name)}</span>
+        <span class="uf-size">${esc(it.sizeText)}</span><span class="uf-time">${esc(it.timeText)}</span></label>`).join('')
+      : '<div class="uf-row"><span class="uf-name">（空的）</span></div>';
+    h += '</div>';
+  });
+  if (!unlocked) {
+    h += `<div class="ai-note">先让 AI 把这些都是什么讲一遍——听完讲解，在这次打开软件期间你才能勾选。</div>
+      <div class="ai-actions"><button class="btn primary" id="btnUfExplain">让 AI 先讲一遍</button><span class="ai-note" id="ufExplainState"></span></div>
+      ${S.ufText ? `<div class="ai-text">${esc(S.ufText)}</div>` : ''}`;
+  } else {
+    h += `${S.ufText ? `<div class="ai-text">${esc(S.ufText)}</div>` : ''}
+      <div class="ai-note">已解锁（关掉软件就失效，下次要重新听讲解）：勾选后点下面按钮送去清理，之后在上面的列表里勾选「手动选择（来自用户文件）」按普通流程清理——文件先进隔离区，可还原。</div>
+      <div class="ai-actions"><button class="btn primary" id="btnUfSend">把勾选的送去清理</button></div>`;
+  }
+  body.innerHTML = h;
+  $$('input[data-ufpath]', body).forEach((cb) => cb.onchange = () => {
+    if (cb.checked) S.ufChecked.add(cb.dataset.ufpath); else S.ufChecked.delete(cb.dataset.ufpath);
+  });
+  const ex = $('#btnUfExplain', body); if (ex) ex.onclick = doUfExplain;
+  const sd = $('#btnUfSend', body); if (sd) sd.onclick = doUfSend;
+}
+async function doUfExplain() {
+  const st = $('#ufExplainState');
+  if (st) st.textContent = '正在问 AI…';
+  try {
+    const ex = await B.call('userfiles.explain');
+    if (!ex.ok) { toast(ex.error); if (st) st.textContent = ''; return; }
+    S.ufText = ex.text;
+    if (S.uf) S.uf.unlocked = ex.unlocked;
+    paintUserFiles();
+  } catch (e) { toast(e.message); if (st) st.textContent = ''; }
+}
+// ---------------- 残留识别（v0.3.4；v0.3.4.4 起独立成页） ----------------
+// 引擎先认亲（文件夹 × 在装清单，清单只在本地匹配、绝不外传），分三堆：
+// 有主只报大户、系统组件不碰、没主的才是疑似残留。疑似残留先「仅报告」，
+// 解锁后才可勾选，送去清理照常走确认＋隔离区。解锁两条路并存（v0.3.4.4
+// 用户裁决）：AI 照经验规则库讲清后解锁，或手动解锁（平话确认认下风险）；
+// 都是按次的，重新扫描/关软件后回到锁定。看不懂清单时还有「导出给 AI
+// 分析」：把残留清单存成文件丢给任意 AI 讲（在装清单不进报告）。
+// v0.3.4.4 起整块从首页搬到左侧导航的独立页「残留识别」，首页只管扫描清理。
+function renderResidue() {
+  const view = $('#view');
+  view.innerHTML = residueHtml();
+  const brs = $('#btnResScan'); if (brs) brs.onclick = doResidueScan;
+  if (S.res) paintResidue();
+  // AI 配置状态供讲解入口与导出脱敏口径用；首页一般已经取过，直奔本页时补取
+  // 一次（失败就当未配置，手动解锁与导出报告照样能用），回来后按新状态重绘。
+  if (!S.ai) {
+    B.call('ai.status').then((ai) => { S.ai = ai; if (S.view === 'residue' && S.res) paintResidue(); }).catch(() => {});
+  }
+}
+function residueHtml() {
+  return `<div class="ai-panel">
+    <div class="ai-head">${icon('search')}<div class="ai-titles"><div class="ai-title">残留识别 · AppData 与 ProgramData</div>
+      <div class="ai-sub">把数据文件夹逐个跟在装软件对一遍：认得出的只报大户、系统组件不碰；认不出的就是疑似卸载残留，先报告、AI 讲清了你再决定。</div></div>
+      <button class="btn small" id="btnResScan">${S.resScanning ? '扫描中…' : '扫描残留'}</button>
+    </div>
+    <div class="ai-body" id="resBody" style="display:none"></div>
+  </div>`;
+}
+async function doResidueScan() {
+  const body = $('#resBody');
+  if (!body || S.resScanning) return;
+  S.resScanning = true;
+  const btn = $('#btnResScan'); if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
+  body.style.display = '';
+  body.innerHTML = '<div class="ai-note" id="resProg">正在逐个认亲…</div>';
+  try {
+    const res = await B.call('residue.scan');
+    S.res = res;
+    S.resChecked = new Set();
+    S.resText = '';
+    paintResidue();
+  } catch (e) {
+    body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+  } finally {
+    S.resScanning = false;
+    if (btn) { btn.disabled = false; btn.textContent = '重新扫描残留'; }
+  }
+}
+B.on('residue.progress', (d) => { const p = $('#resProg'); if (p) p.textContent = d.text || ''; });
+function paintResidue() {
+  const body = $('#resBody');
+  if (!body || !S.res) return;
+  body.style.display = '';
+  const r = S.res;
+  const unlocked = !!r.unlocked;
+  const cfg = S.ai && S.ai.configured;
+  let h = '';
+  h += `<div class="ai-actions"><button class="btn" id="btnResExport">${icon('export')}导出给 AI 分析</button><span class="ai-note">看不懂这些文件夹名？把残留清单存成文件，丢给任意 AI 逐个讲清——你装了哪些软件不会写进报告。</span></div>`;
+  h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">疑似残留</span><span class="uf-root">没认出在装软件还占着地方的文件夹</span><span class="uf-total">${esc(r.orphanTotalText)}</span></div>`;
+  h += r.orphans.length ? r.orphans.map((it) => `
+    <label class="uf-row"><input type="checkbox" data-respath="${esc(it.path)}" ${unlocked ? '' : 'disabled'} ${S.resChecked.has(it.path) ? 'checked' : ''}>
+      <span class="uf-name" title="${esc(it.path)}">${icon('folder')}<span class="uf-nm">${esc(it.name)}</span><span class="uf-sub"> · ${esc(it.rootLabel)}</span></span>
+      <span class="uf-size">${esc(it.sizeText)}</span><span class="uf-time">${it.fileCount} 个文件</span></label>`).join('')
+    : '<div class="uf-row"><span class="uf-name">（没有——每个文件夹都认出了主人）</span></div>';
+  h += '</div>';
+  if (r.ownedBig && r.ownedBig.length) {
+    h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">有主的大户</span><span class="uf-root">在装软件的数据，只报告、不动</span><span class="uf-total">${esc(r.ownedTotalText)}</span></div>`;
+    h += r.ownedBig.map((it) => `
+      <div class="uf-row"><span class="uf-name" title="${esc(it.path)}">${icon('folder')}<span class="uf-nm">${esc(it.name)}</span><span class="uf-sub"> · ${esc(it.rootLabel)}${it.matchedApp ? ' · ' + esc(it.matchedApp) : ''}</span></span>
+        <span class="uf-size">${esc(it.sizeText)}</span></div>`).join('');
+    h += '</div>';
+  }
+  h += `<div class="ai-note">这次共认亲：有主 ${r.ownedCount} 个文件夹、系统与公共组件 ${r.systemCount} 个（不显示、不会动）。在装清单只在这台电脑本地匹配，没有发给任何人。</div>`;
+  if (r.orphans.length) {
+    if (!unlocked) {
+      h += cfg
+        ? `<div class="ai-note">先让 AI 把这些疑似残留讲一遍——听完讲解，在这次打开软件期间你才能勾选；不想用 AI，也可以手动解锁，自己确认风险。</div>
+          <div class="ai-actions"><button class="btn primary" id="btnResExplain">让 AI 先讲一遍</button><button class="btn" id="btnResManualUnlock">手动解锁（不用 AI）</button><span class="ai-note" id="resExplainState"></span></div>
+          ${S.resText ? `<div class="ai-text">${esc(S.resText)}</div>` : ''}`
+        : `<div class="ai-note">没配 AI 也能动这些残留：点「手动解锁」、确认一次风险就能勾选。想先听人讲一遍，就去「设置 → AI 分析」配好 AI，回来用「让 AI 先讲一遍」。</div>
+          <div class="ai-actions"><button class="btn primary" id="btnResManualUnlock">手动解锁（不用 AI）</button></div>`;
+    } else {
+      const viaNote = r.unlockVia === 'manual'
+        ? '已手动解锁（关掉软件或重新扫描就失效，下次要重新解锁）'
+        : '已解锁（关掉软件就失效，下次要重新听讲解）';
+      h += `${S.resText ? `<div class="ai-text">${esc(S.resText)}</div>` : ''}
+        <div class="ai-note">${viaNote}：勾选后送去清理，之后回首页在列表里勾选「手动选择（来自残留识别）」按普通流程清理——文件先进隔离区，可还原。</div>
+        <div class="ai-actions"><button class="btn primary" id="btnResSend">把勾选的送去清理</button></div>`;
+    }
+  }
+  body.innerHTML = h;
+  $$('input[data-respath]', body).forEach((cb) => cb.onchange = () => {
+    if (cb.checked) S.resChecked.add(cb.dataset.respath); else S.resChecked.delete(cb.dataset.respath);
+  });
+  const ex = $('#btnResExplain', body); if (ex) ex.onclick = doResidueExplain;
+  const sd = $('#btnResSend', body); if (sd) sd.onclick = doResidueSend;
+  const eb = $('#btnResExport', body); if (eb) eb.onclick = doResidueExport;
+  const mu = $('#btnResManualUnlock', body); if (mu) mu.onclick = doResidueManualUnlock;
+}
+async function doResidueExplain() {
+  const st = $('#resExplainState');
+  if (st) st.textContent = '正在问 AI…（只发疑似残留的名称和大小，在装清单不外传）';
+  try {
+    const ex = await B.call('residue.explain');
+    if (!ex.ok) { toast(ex.error); if (st) st.textContent = ''; return; }
+    S.resText = ex.text;
+    if (S.res) S.res.unlocked = ex.unlocked;
+    paintResidue();
+  } catch (e) { toast(e.message); if (st) st.textContent = ''; }
+}
+// 手动解锁（v0.3.4.4，用户裁决）：不用 AI——先弹一次平话确认把风险说清
+// （认错可能、丢设置/存档、先进隔离区可还原），确认了才调宿主解锁；解锁后
+// 的勾选与送清流程与 AI 讲解解锁完全一致。
+async function doResidueManualUnlock() {
+  const days = (S.home && S.home.retentionDays) || 7;
+  const ok = await showModal({
+    title: '手动解锁', iconName: 'warn', okText: '确认解锁', cancelText: '再想想',
+    body: `这些文件夹是极清认不出主人的：可能是卸载残留，也可能是在装软件的数据——极清认错了也有可能。\n\n解锁后你就能勾选它们、送去清理。删错了，可能让某个软件丢设置、丢存档。\n\n清理时文件会先进隔离区，保留 ${days} 天，期间随时能还原。确认要手动解锁吗？`
+  });
+  if (!ok) return;
+  try {
+    const res = await B.call('residue.manualUnlock');
+    S.res = res;
+    paintResidue();
+    toast('已解锁，勾选后就能送去清理。');
+  } catch (e) { toast(e.message); }
+}
+// 残留清单导出给 AI（v0.3.4.4，与分析页导出口径一致）：同一脱敏开关（跟
+// 设置里 AI 的脱敏走，默认开）、导出前说清内容与隐私边界、导出后弹三步用法。
+async function doResidueExport() {
+  const redact = !(S.ai && S.ai.redact === false);
+  const ok = await showModal({
+    title: '导出残留识别报告', iconName: 'export', okText: '选保存位置',
+    body: `将把这次的残留清单生成一份报告：疑似残留逐个列出（名称、在哪个数据区、大小、文件数），有主和系统组件只写总数。\n\n你装了哪些软件不会写进报告——在装清单只在这台电脑本地认亲用。发给 AI 之前，请自己先检查一遍内容。\n\n用户名脱敏：${redact ? '开着——路径里的用户名会换成 <用户>' : '已关——路径里会带你的真实用户名'}。`
+  });
+  if (!ok) return;
+  try {
+    const exp = await B.call('residue.export', { redact });
+    if (exp.saved) await showModal({
+      title: '报告已导出，拿去问 AI', iconName: 'export', okText: '知道了', cancelText: '关闭',
+      body: `报告已存到：\n${exp.path}\n\n怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会逐个告诉你：这些文件夹是什么、原来是哪个软件的、删了有什么代价。`
+    });
+  } catch (e) { toast(e.message); }
+}
+async function doResidueSend() {
+  const paths = [...S.resChecked];
+  if (!paths.length) { toast('先勾选要清理的残留。'); return; }
+  const ok = await showModal({
+    title: '送去清理', iconName: 'warn', okText: '送去清理',
+    body: `将把勾选的 ${paths.length} 个疑似残留送到首页的清理列表里（这一步还不会删任何东西）。\n\n送完会自动跳到首页，之后勾选「手动选择（来自残留识别）」并点清理，照常确认、先进隔离区。继续吗？`
+  });
+  if (!ok) return;
+  try {
+    const sd = await B.call('residue.sendToClean', { paths });
+    const last = await B.call('scan.getLast');
+    if (last.hasScan) setCards(last.cards);
+    S.resChecked.clear();
+    toast(`已送到首页清理列表（共 ${sd.count} 个文件），勾选后点清理。`);
+    switchView('home');
+  } catch (e) { toast(e.message); }
+}
+
+async function doUfSend() {
+  const paths = [...S.ufChecked];
+  if (!paths.length) { toast('先勾选要清理的文件。'); return; }
+  const ok = await showModal({
+    title: '送去清理', iconName: 'warn', okText: '送去清理',
+    body: `将把勾选的 ${paths.length} 项送到上面的清理列表里（这一步还不会删任何东西）。\n\n之后勾选「手动选择（来自用户文件）」并点清理，照常确认、先进隔离区。继续吗？`
+  });
+  if (!ok) return;
+  try {
+    const sd = await B.call('userfiles.sendToClean', { paths });
+    toast(`已送去清理（共 ${sd.count} 个文件），在上面的列表里勾选后清理。`);
+    const last = await B.call('scan.getLast');
+    if (last.hasScan) setCards(last.cards);
+    S.ufChecked.clear();
+    refreshCardsAndBar();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (e) { toast(e.message); }
+}
+
+function cardsHtml() {
+  if (!S.cards.length)
+    return `<div class="empty"><div class="big">还没有扫描结果</div>点「开始扫描」后，这里会按类别列出能清的东西，每项都写清大小和代价。</div>`;
+  const visible = S.cards.filter((c) => c.visible);
+  const normal = visible.filter((c) => !c.foldClean);
+  const clean = visible.filter((c) => c.foldClean);
+  let html = '<div class="cards">' + normal.map(cardHtml).join('') + '</div>';
+  if (clean.length) {
+    html += `<div class="fold-head" id="foldHead">${icon('chev')}<span>已干净 · ${clean.length} 项（点开看看）</span></div>
+      <div class="cards" id="foldCards" style="display:none">${clean.map(cardHtml).join('')}</div>`;
+  }
+  return html;
+}
+function cardHtml(c) {
+  const checkable = c.rows.some((r) => r.canCheck);
+  const allChecked = checkable && c.rows.filter((r) => r.canCheck).every((r) => S.checked.has(r.ruleId));
+  const rowsHtml = c.rows.filter((r) => r.hasContent).map((r) => `
+    <div class="crow wrap">
+      <span class="r-name">${esc(r.name)}</span>${r.skipped ? `<span class="badge skip">${esc(r.skipText || '已跳过')}</span>` : badge(r.tier)}
+      <span class="r-size">${r.skipped ? '' : esc(r.sizeText)}</span>
+      <button class="link-btn" data-detail="${esc(r.ruleId)}">${icon('detail')}明细</button>
+      ${r.note ? `<span class="r-note">${esc(r.note)}</span>` : ''}
+      ${(r.warnings || []).map((w) => `<span class="r-note">注意：${esc(w)}</span>`).join('')}
+    </div>`).join('');
+  return `<div class="card${allChecked ? ' checked' : ''}${checkable ? '' : ' notcheck'}" data-card="${c.id}">
+    <div class="card-top">
+      <span class="c-ic"${c.appKey ? ` data-appkey="${esc(c.appKey)}"` : ''}>${icon(c.icon)}</span>
+      <span class="card-title" title="${esc(c.title)}">${esc(c.title)}</span>
+      ${badge(c.worstTier)}
+      ${checkable ? `<span class="card-check">${icon('check')}</span>` : ''}
+    </div>
+    ${c.skipText
+      ? `<div class="card-size skip">${esc(c.skipText)}</div>`
+      : `<div class="card-size${c.totalSize === 0 ? ' clean' : ''}">${esc(c.sizeText)}</div>`}
+    <div class="card-rows">${rowsHtml}</div>
+    <div class="card-foot"><span class="card-desc" title="${esc(c.desc)}">${esc(c.desc)}</span></div>
+  </div>`;
+}
+// 应用品牌图标（v0.2.2）：卡片渲染后懒取——向宿主 app.icons 批量要本机已装程序的
+// 真图标（微信/QQ/网易云等），取到换 <img>；没装/取不到用品牌色字母块兜底；
+// 再不行保留卡上原有的对位语义图标。全程在首屏渲染之后异步进行，失败静默。
+const BRAND_TILES = {
+  wechat: ['#07C160', '微'], qq: ['#12B7F5', 'Q'], cloudmusic: ['#E60012', '云'], qqmusic: ['#31C27C', 'Q'],
+  telegram: ['#229ED9', 'T'], whatsapp: ['#25D366', 'W'], dingtalk: ['#3296FA', '钉'], feishu: ['#3370FF', '飞'],
+  wxwork: ['#2F7DE1', '企'], line: ['#06C755', 'L'], chrome: ['#4285F4', 'C'], edge: ['#0C88CE', 'e'],
+  firefox: ['#FF7139', 'F'], brave: ['#FB542B', 'B'], vivaldi: ['#EF3939', 'V'], chromium: ['#5B8DEF', 'C'],
+  jianying: ['#161823', '剪'], capcut: ['#161823', 'C'], vscode: ['#007ACC', 'V']
+};
+const appIconCache = new Map();
+async function hydrateAppIcons(root) {
+  const els = $$('.c-ic[data-appkey]', root || document).filter((el) => !el.dataset.done);
+  if (!els.length) return;
+  const keys = [...new Set(els.map((el) => el.dataset.appkey))];
+  const missing = keys.filter((k) => !appIconCache.has(k));
+  if (missing.length) {
+    try {
+      const r = await B.call('app.icons', { keys: missing });
+      (r.items || []).forEach((it) => appIconCache.set(it.key, it.data || null));
+    } catch (_) { /* 取图标失败静默走兜底 */ }
+    missing.forEach((k) => { if (!appIconCache.has(k)) appIconCache.set(k, null); });
+  }
+  els.forEach((el) => {
+    el.dataset.done = '1';
+    const data = appIconCache.get(el.dataset.appkey);
+    if (data) { el.innerHTML = `<img class="app-ic" src="${data}" alt="">`; el.classList.add('has-app'); return; }
+    const b = BRAND_TILES[el.dataset.appkey];
+    if (b) el.innerHTML = `<span class="brand-tile" style="background:${b[0]}">${b[1]}</span>`;
+  });
+}
+// 文件真图标（v0.2.6，对标 WizTree）：文件行先用通用符号占位，渲染后向宿主
+// file.icons 懒批量取 Windows 真图标（dll/cab/zip 各归各的，exe 用自身图标），
+// 取到换 <img>；取不到保留符号。键：自身图标类（exe/ico/lnk）按路径、其余按扩展名。
+// 全程渲染后异步进行、分块请求、进程内缓存，失败静默，不拖树的展开与滚动。
+const fileIconCache = new Map();
+async function hydrateFileIcons(root) {
+  const els = $$('.f-ic[data-fext]', root || document).filter((el) => !el.dataset.done);
+  if (!els.length) return;
+  const want = new Map();
+  els.forEach((el) => {
+    const ext = el.dataset.fext || '';
+    const path = el.dataset.fpath || '';
+    const key = (ext === '.exe' || ext === '.ico' || ext === '.lnk') && path ? 'p:' + path : 'e:' + ext;
+    el.dataset.fkey = key;
+    if (!fileIconCache.has(key) && !want.has(key)) want.set(key, { key, ext, path });
+  });
+  const pending = [...want.values()];
+  for (let i = 0; i < pending.length; i += 60) {
+    const chunk = pending.slice(i, i + 60);
+    try {
+      const res = await B.call('file.icons', { items: chunk });
+      (res.items || []).forEach((ic) => fileIconCache.set(ic.key, ic.data || null));
+    } catch (_) { /* 取图标失败静默走兜底 */ }
+    chunk.forEach((c) => { if (!fileIconCache.has(c.key)) fileIconCache.set(c.key, null); });
+  }
+  els.forEach((el) => {
+    el.dataset.done = '1';
+    const data = fileIconCache.get(el.dataset.fkey);
+    if (data) el.innerHTML = `<img class="f-img" src="${data}" alt="">`;
+  });
+}
+// 文件夹代表图标（v0.2.6）：文件夹行角标槽——直属有 exe 的目录，向宿主
+// folder.icons 懒取直属最大 exe 的真图标作角标（文件夹打底＋程序角标），
+// 一眼认出这是哪个程序的目录；取不到角标不显示，文件夹图标照旧。
+const folderIconCache = new Map();
+async function hydrateFolderIcons(root) {
+  const els = $$('.badge-ic[data-fexe]', root || document).filter((el) => !el.dataset.done);
+  if (!els.length) return;
+  const want = new Map();
+  els.forEach((el) => {
+    const exePath = el.dataset.fexe;
+    const key = 'd:' + exePath.toLowerCase();
+    el.dataset.fkey = key;
+    if (!folderIconCache.has(key) && !want.has(key)) want.set(key, { key, exePath });
+  });
+  const pending = [...want.values()];
+  for (let i = 0; i < pending.length; i += 60) {
+    const chunk = pending.slice(i, i + 60);
+    try {
+      const res = await B.call('folder.icons', { items: chunk });
+      (res.items || []).forEach((ic) => folderIconCache.set(ic.key, ic.data || null));
+    } catch (_) { /* 静默走兜底 */ }
+    chunk.forEach((c) => { if (!folderIconCache.has(c.key)) folderIconCache.set(c.key, null); });
+  }
+  els.forEach((el) => {
+    el.dataset.done = '1';
+    const data = folderIconCache.get(el.dataset.fkey);
+    if (data) el.innerHTML = `<img class="f-img" src="${data}" alt="">`;
+  });
+}
+function bindCards(view) {
+  $$('.card', view).forEach((cardEl) => {
+    cardEl.addEventListener('click', (e) => {
+      if (e.target.closest('[data-detail]')) return;
+      const c = S.cards.find((x) => x.id === +cardEl.dataset.card);
+      if (!c) return;
+      const checkable = c.rows.filter((r) => r.canCheck);
+      if (!checkable.length) return;
+      const all = checkable.every((r) => S.checked.has(r.ruleId));
+      checkable.forEach((r) => all ? S.checked.delete(r.ruleId) : S.checked.add(r.ruleId));
+      refreshCardsAndBar();
+    });
+  });
+  $$('[data-detail]', view).forEach((b) => b.onclick = (e) => { e.stopPropagation(); showDetail(b.dataset.detail); });
+  const fh = $('#foldHead', view);
+  if (fh) fh.onclick = () => {
+    const fc = $('#foldCards', view);
+    const open = fc.style.display !== 'none';
+    fc.style.display = open ? 'none' : '';
+    fh.classList.toggle('open', !open);
+  };
+}
+function refreshCardsAndBar() {
+  const wrap = $('#cardsWrap');
+  if (wrap) { wrap.innerHTML = cardsHtml(); bindCards(wrap); hydrateAppIcons(wrap); }
+  const bar = $('#selbar');
+  if (bar) { bar.outerHTML = selbarHtml(); bindSelbar($('#view')); }
+}
+function selbarHtml() {
+  const sel = selectedRows();
+  const total = sel.reduce((a, r) => a + r.totalSize, 0);
+  return `<div class="selbar" id="selbar">
+    <span class="s-info">已选 <b>${sel.length}</b> 项 · 合计 <b>${fmtBytes(total)}</b></span>
+    <button class="btn small" id="btnSelAll">全选可清</button>
+    <button class="btn small" id="btnSelNone">清空选择</button>
+    <button class="btn primary" id="btnClean" ${S.cleaning ? 'disabled' : ''}>${icon('trash')}${S.home && S.home.dryRun ? '演习清理选中项' : '清理选中项'}</button>
+    <span class="progress-line" id="cleanProg"></span>
+  </div>`;
+}
+function bindSelbar(view) {
+  const all = $('#btnSelAll', view); if (all) all.onclick = () => { allRows().forEach((x) => { if (x.row.canCheck) S.checked.add(x.row.ruleId); }); refreshCardsAndBar(); };
+  const none = $('#btnSelNone', view); if (none) none.onclick = () => { S.checked.clear(); refreshCardsAndBar(); };
+  const clean = $('#btnClean', view); if (clean) clean.onclick = doClean;
+}
+
+async function doScan() {
+  if (S.scanning) return;
+  S.scanning = true;
+  const btn = $('#btnScan'); if (btn) { btn.disabled = true; btn.innerHTML = icon('scan') + '扫描中…'; }
+  const prog = $('#scanProg');
+  try {
+    const r = await B.call('scan.start');
+    setCards(r.cards);
+    S.home = await B.call('app.getHome');
+    toast('扫描完成。');
+  } catch (e) {
+    if (e.message !== '已取消。') toast('扫描出错：' + e.message);
+  } finally {
+    S.scanning = false;
+    if (S.view === 'home') renderHome();
+  }
+}
+B.on('scan.progress', (d) => { const p = $('#scanProg'); if (p) p.textContent = d.text || ''; });
+B.on('clean.progress', (d) => { const p = $('#cleanProg'); if (p) p.textContent = d.text || ''; });
+
+// 明细对话框：成员说明 + 文件清单（前 200）+ 定位/复制 + 勾选本卡
+async function showDetail(ruleId) {
+  let row;
+  try { row = await B.call('card.detail', { ruleId }); } catch (e) { toast(e.message); return; }
+  const root = $('#modalRoot');
+  const files = row.files || [];
+  const lines = row.reportLines || [];
+  const listHtml = files.length
+    ? files.map((f, i) => `<div class="df" data-i="${i}"><span class="f-ic" data-fext="${esc(f.ext)}" data-fpath="${esc(f.path)}">${icon(f.icon)}</span><span class="p" title="${esc(f.path)}">${esc(f.path)}</span><span class="s">${esc(f.sizeText)}</span></div>`).join('')
+    : lines.map((l, i) => `<div class="df" data-i="${i}"><span class="p" title="${esc(l)}">${esc(l)}</span></div>`).join('');
+  root.innerHTML = `
+    <div class="modal-mask"><div class="modal wide">
+      <div class="modal-h">${esc(row.name)} ${badge(row.tier)}</div>
+      <div class="modal-b plain">
+        <div>${esc(row.desc)}</div>
+        ${row.cost ? `<div style="margin-top:6px;color:var(--warn)">代价：${esc(row.cost)}</div>` : ''}
+        ${row.note ? `<div style="margin-top:6px;color:var(--muted)">${esc(row.note)}</div>` : ''}
+        ${(row.warnings || []).map((w) => `<div style="margin-top:4px;color:var(--warn)">注意：${esc(w)}</div>`).join('')}
+        <div style="margin-top:8px;color:var(--muted)">${files.length ? `文件清单（前 ${files.length} 个，共 ${row.fileCount} 个）：` : lines.length ? `报告清单（前 ${lines.length} 条）：` : '没有文件清单。'}</div>
+        ${listHtml ? `<div class="detail-files">${listHtml}</div>` : ''}
+        <div id="aiAnswer"></div>
+      </div>
+      <div class="modal-f">
+        <button class="btn" data-act="ai">${icon('chat')}问 AI 这是什么</button>
+        <button class="btn" data-act="search">${icon('search')}联网搜索</button>
+        <button class="btn" data-act="export">${icon('export')}导出给 AI 分析</button>
+        <button class="btn" data-act="openDir">打开文件路径</button>
+        <button class="btn" data-act="locate" disabled>定位选中文件</button>
+        <button class="btn" data-act="copy" disabled>复制路径</button>
+        ${row.canCheck ? '<button class="btn" data-act="check">勾选本项</button>' : ''}
+        <button class="btn primary" data-act="close">关闭</button>
+      </div>
+    </div></div>`;
+  // 定位/复制与选中行联动（v0.2.0.4）：未选中行时按钮禁用——旧行为是可点但只弹
+  // 「先点选一行。」toast，反复点叠满屏；现在状态在按钮上直接可见，点不动。
+  // 「打开文件路径」不依赖选中行：打开这一项的目标目录（无清单/被跳过时也能用）。
+  let selPath = null;
+  const locateBtn = $('[data-act="locate"]', root);
+  const copyBtn = $('[data-act="copy"]', root);
+  $$('.df', root).forEach((d) => {
+    d.onclick = () => {
+      $$('.df', root).forEach((x) => x.classList.remove('sel'));
+      d.classList.add('sel');
+      selPath = files.length ? files[+d.dataset.i].path : lines[+d.dataset.i];
+      locateBtn.disabled = false;
+      copyBtn.disabled = false;
+    };
+    // 文件行右键（v0.2.3）：不认识的文件可以直接联网搜它是什么——只搜文件名，
+    // 不带完整路径。只挂文件清单行；报告行（一行里混着路径与说明）不挂。
+    if (files.length) d.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      d.onclick();
+      const p = files[+d.dataset.i].path;
+      const name = p.slice(Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')) + 1);
+      showMenu(e.clientX, e.clientY, [
+        { label: '定位选中文件', icon: 'detail', action: () => locateBtn.onclick() },
+        { label: '复制路径', icon: 'copy', action: () => copyBtn.onclick() },
+        { sep: true },
+        { label: '百度搜索这个文件（联网）', icon: 'search', action: async () => { try { await B.call('web.search', { engine: 'baidu', name }); } catch (err) { toast(err.message); } } },
+        { label: '必应搜索这个文件（联网）', icon: 'search', action: async () => { try { await B.call('web.search', { engine: 'bing', name }); } catch (err) { toast(err.message); } } }
+      ]);
+    });
+  });
+  hydrateFileIcons(root);
+  // 问 AI（v0.3.0 落点 B）：回答就地展示在明细里，规则结论条在 AI 原文之前
+  const aiBtn = $('[data-act="ai"]', root);
+  if (aiBtn) aiBtn.onclick = async () => {
+    const box = $('#aiAnswer', root);
+    aiBtn.disabled = true;
+    if (box) box.innerHTML = '<div class="ai-note">正在问 AI…</div>';
+    try {
+      const ai = await B.call('ai.ask', { kind: 'rule', ruleId });
+      if (box) box.innerHTML = aiAnswerHtml(ai);
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    } finally { aiBtn.disabled = false; }
+  };
+  // 联网搜索（v0.3.4.1，与分析树右键搜索拉齐）：选中了文件行就搜那个文件名，
+  // 没选中就搜本项的规则名——只把名字发给宿主，完整路径与用户名绝不出去。
+  const searchBtn = $('[data-act="search"]', root);
+  if (searchBtn) searchBtn.onclick = (e) => {
+    const name = (files.length && selPath)
+      ? selPath.slice(Math.max(selPath.lastIndexOf('\\'), selPath.lastIndexOf('/')) + 1)
+      : row.name;
+    const go = async (engine) => {
+      try { await B.call('web.search', { engine, name }); toast('已在浏览器打开搜索。'); }
+      catch (err) { toast(err.message); }
+    };
+    showMenu(e.clientX, e.clientY, [
+      { label: '百度搜索（联网）', icon: 'search', action: () => go('baidu') },
+      { label: '必应搜索（联网）', icon: 'search', action: () => go('bing') }
+    ]);
+  };
+  // 单项导出给 AI（v0.3.4.1，与分析页单项导出口径一致）：同一模板头、同一
+  // 脱敏（跟设置里 AI 的脱敏开关走，默认开）、导出后同样弹三步用法说明。
+  const exportBtn = $('[data-act="export"]', root);
+  if (exportBtn) exportBtn.onclick = async () => {
+    const redact = !(S.ai && S.ai.redact === false);
+    const ok = await showModal({
+      title: '导出单项 AI 分析报告', iconName: 'export', okText: '选保存位置',
+      body: `将为这一项生成一份小报告：\n${row.name}\n\n报告是给 AI 看的：含这一项的说明、代价、文件构成和最大的文件。发给 AI 之前，请自己先检查一遍内容。\n\n用户名脱敏：${redact ? '开着——路径里的用户名会换成 <用户>' : '已关——路径里会带你的真实用户名'}。`
+    });
+    if (!ok) return;
+    try {
+      const exp = await B.call('card.exportItem', { ruleId, redact });
+      if (exp.saved) await showModal({
+        title: '报告已导出，拿去问 AI', iconName: 'export', okText: '知道了', cancelText: '关闭',
+        body: `报告已存到：\n${exp.path}\n\n怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会告诉你：这一项是什么、占这么多是否正常、能不能安全清理、该怎么清。`
+      });
+    } catch (err) { toast(err.message); }
+  };
+  const close = () => { root.innerHTML = ''; };
+  $('[data-act="close"]', root).onclick = close;
+  $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(); });
+  $('[data-act="openDir"]', root).onclick = async () => {
+    try { const od = await B.call('card.openTargetDir', { ruleId }); toast('已打开：' + od.path); }
+    catch (e) { toast(e.message); }
+  };
+  copyBtn.onclick = async () => { if (selPath) { await B.call('clipboard.setText', { text: selPath }); toast('路径已复制。'); } };
+  locateBtn.onclick = async () => { if (selPath) { await B.call('node.locateInExplorer', { path: selPath }); } };
+  const chk = $('[data-act="check"]', root);
+  if (chk) chk.onclick = () => { S.checked.add(ruleId); close(); refreshCardsAndBar(); };
+}
+
+// 清理确认流：与 WPF 版 HomeView.Clean_Click 逐项一致
+async function doClean() {
+  const sel = selectedRows();
+  if (!sel.length) { await alertDlg('极清', '还没有勾选任何可清理项。'); return; }
+  const h = S.home;
+  // ① 旧系统目录（SeparateConfirm）永远单独确认，只问第一个（与 WPF 一致）
+  const m1 = sel.find((r) => r.separateConfirm);
+  if (m1) {
+    const ok = await showModal({
+      title: '单独确认：旧系统目录', iconName: 'warn',
+      body: `即将清理「${m1.name}」（约 ${fmtBytes(m1.totalSize)}）。\n\n删除旧系统目录等于放弃回滚到上一个 Windows 版本，这个操作不可恢复。确认要清理这一项吗？`,
+      okText: '确认清理', cancelText: '取消'
+    });
+    if (!ok) return;
+  }
+  // ② 二档再逐项确认一次（文案去掉「二档」说法，代价逐项列明）
+  const tier2 = sel.filter((r) => r.tier === 2 && !r.separateConfirm);
+  if (tier2.length) {
+    const list = tier2.map((r) => `· ${r.name}（${fmtBytes(r.totalSize)}）——${r.cost}`).join('\n');
+    const ok = await showModal({
+      title: '请再确认一次', iconName: 'warn',
+      body: `以下项目将被清理，请逐项看清代价：\n\n${list}\n\n文件先进隔离区保留 ${h.retentionDays} 天（回收站与官方通道项除外），期间可还原。继续吗？`,
+      okText: '继续', cancelText: '取消'
+    });
+    if (!ok) return;
+  }
+  // ③ 需管理员但未提权：按设置里的提权策略走（ask 每次先问 / auto 自动重启 / never 跳过）
+  const needAdmin = sel.filter((r) => r.needsAdmin);
+  if (needAdmin.length && !(S.init && S.init.isAdmin)) {
+    const policy = (S.init && S.init.elevationPolicy) || 'ask';
+    if (policy === 'auto') {
+      try { await B.call('app.relaunchAdmin'); } catch (e) { toast(e.message); }
+      return;
+    }
+    if (policy !== 'never') {
+      const names = needAdmin.map((r) => r.name).join('、');
+      const ok = await showModal({
+        title: '需要管理员权限', iconName: 'info',
+        body: `以下项目需要管理员权限：${names}。\n\n点「确定」以管理员身份重启程序后再清理；点「取消」则本次跳过这些项、其余照常。`,
+        okText: '确定', cancelText: '取消'
+      });
+      if (ok) {
+        try { await B.call('app.relaunchAdmin'); } catch (e) { toast(e.message); }
+        return;
+      }
+    }
+    // never 或问过选了取消：这些项本次跳过、其余照常（引擎侧会计入「权限不足已跳过」）
+  }
+  // ④ 总确认
+  const total = sel.reduce((a, r) => a + r.totalSize, 0);
+  const ok = await showModal({
+    title: h.dryRun ? '确认演习清理' : '确认清理', iconName: 'info',
+    body: `将清理 ${sel.length} 项，约 ${fmtBytes(total)}。\n删除先进隔离区（${h.quarantineRoot}），保留 ${h.retentionDays} 天可还原。\n\n确认开始清理吗？`,
+    okText: '开始', cancelText: '取消'
+  });
+  if (!ok) return;
+  S.cleaning = true;
+  const btn = $('#btnClean'); if (btn) btn.disabled = true;
+  try {
+    const report = await B.call('clean.execute', { ruleIds: sel.map((r) => r.ruleId) });
+    S.report = report;
+    S.checked.clear();
+    S.home = await B.call('app.getHome');
+    toast(h.dryRun ? '演习清理完成。' : '清理完成。');
+  } catch (e) {
+    await alertDlg('极清', '清理出错：' + e.message);
+  } finally {
+    S.cleaning = false;
+    if (S.view === 'home') renderHome();
+  }
+}
+
+// ---------------- 隔离区 ----------------
+async function renderQuarantine() {
+  const view = $('#view');
+  view.innerHTML = `<div class="view-head"><h1>隔离区</h1><span class="sub">删错了随时还原；到期自动清掉</span></div><div id="qWrap"><div class="empty">正在读取…</div></div>`;
+  try {
+    const data = await withTimeout(B.call('quarantine.list'), 15000, '读取隔离区');
+    renderQuarantineData(data);
+  } catch (e) {
+    if (B.logError) B.logError('quarantine', e);
+    const w = $('#qWrap');
+    if (w) {
+      w.innerHTML = `<div class="empty"><div class="big">读取失败</div>${esc(e.message)}<div style="margin-top:14px"><button class="btn primary" id="qRetry">重试</button></div></div>`;
+      const rb = $('#qRetry', w); if (rb) rb.onclick = () => renderQuarantine();
+    }
+  }
+}
+function renderQuarantineData(data) {
+  const wrap = $('#qWrap');
+  if (!wrap) return;
+  let html = `<div style="color:var(--muted);margin-bottom:12px">${esc(data.summary)}
+    <button class="link-btn" id="qOpenDir" style="margin-left:10px">${icon('open')}打开隔离区目录</button></div>`;
+  if (!data.batches.length)
+    html += `<div class="empty"><div class="big">隔离区是空的</div>清理的文件会先进这里，保留期内随时能还原。</div>`;
+  html += data.batches.map((b) => `
+    <div class="batch" data-batch="${esc(b.id)}">
+      <div class="batch-top">
+        <span class="batch-time">${esc(b.humanTime)}</span>
+        <span class="batch-src">${esc(b.source)} · ${b.count} 个文件</span>
+        <span class="badge neutral">${esc(b.daysLeftText)}</span>
+        <span class="batch-size">${esc(b.sizeText)}</span>
+      </div>
+      <div class="batch-sub"><span>批次 ${esc(b.id)}</span><span>到期 ${esc(b.expiresText)}</span></div>
+      <div class="batch-actions">
+        <button class="btn small" data-act="entries">${icon('detail')}文件清单</button>
+        <button class="btn small" data-act="restoreAll">${icon('restore')}还原整批</button>
+        <button class="btn small danger" data-act="purge">${icon('trash')}彻底删除</button>
+      </div>
+      <div class="entry-list">
+        ${b.entries.map((e) => `<div class="entry"><span class="e-path" title="${esc(e.path)}">${esc(e.path)}</span><span class="chip">${esc(e.ruleName)}</span><span class="e-size">${esc(e.sizeText)}</span><button class="btn small" data-restore="${esc(e.id)}">还原</button></div>`).join('') || '<div class="entry">没有可还原的文件。</div>'}
+      </div>
+    </div>`).join('');
+  wrap.innerHTML = html;
+  const od = $('#qOpenDir'); if (od) od.onclick = () => B.call('quarantine.openDir');
+  $$('.batch', wrap).forEach((bel) => {
+    const id = bel.dataset.batch;
+    $('[data-act="entries"]', bel).onclick = () => $('.entry-list', bel).classList.toggle('open');
+    // 还原整批 / 彻底删除 / 单文件还原：全部二次确认（v0.2.3 追加，与分析页
+    // 危险操作同一防误删口径）——点错按钮不许直接生效。
+    $('[data-act="restoreAll"]', bel).onclick = async () => {
+      const b = data.batches.find((x) => x.id === id);
+      const ok = await showModal({
+        title: '还原整批', iconName: 'warn', okText: '还原整批',
+        body: `将把批次 ${id} 的 ${b ? b.count : ''} 个文件（${b ? b.sizeText : ''}）还原到它们原来的路径。\n\n如果原位置已经有同名文件，那个文件不会被覆盖——冲突的文件会跳过并在结果里告诉你。确认还原吗？`
+      });
+      if (!ok) return;
+      try { const r = await B.call('quarantine.restoreAll', { batchId: id }); toast(r.message.split('\n')[0]); renderQuarantineData(r.list); }
+      catch (e) { toast(e.message); }
+    };
+    $('[data-act="purge"]', bel).onclick = async () => {
+      const b = data.batches.find((x) => x.id === id);
+      const ok = await showModal({
+        title: '彻底删除', iconName: 'warn', danger: true, okText: '彻底删除',
+        body: `将彻底删除批次 ${id}：共 ${b ? b.count : ''} 个文件、${b ? b.sizeText : ''}。\n\n删了就真没了、不可恢复，也不再有任何办法找回。确认要彻底删除吗？`
+      });
+      if (!ok) return;
+      try { const r = await B.call('quarantine.purge', { batchId: id }); toast(r.message); renderQuarantineData(r.list); }
+      catch (e) { toast(e.message); }
+    };
+    $$('[data-restore]', bel).forEach((btn) => btn.onclick = async () => {
+      const b = data.batches.find((x) => x.id === id);
+      const entry = b ? b.entries.find((x) => x.id === btn.dataset.restore) : null;
+      const ok = await showModal({
+        title: '还原文件', iconName: 'warn', okText: '还原',
+        body: `将把这个文件还原到它原来的路径：\n${entry ? entry.path : ''}\n\n如果原位置已经有同名文件，那个文件不会被覆盖、这个文件会留在隔离区里。确认还原吗？`
+      });
+      if (!ok) return;
+      try { const r = await B.call('quarantine.restoreEntry', { batchId: id, entryId: btn.dataset.restore }); toast(r.message); renderQuarantineData(r.list); }
+      catch (e) { toast(e.message); }
+    });
+  });
+}
+
+// ---------------- 历史 ----------------
+async function renderHistory() {
+  const view = $('#view');
+  let data;
+  try { data = await withTimeout(B.call('history.list'), 15000, '读取历史'); }
+  catch (e) { viewErrorState('历史读取失败', e, () => renderHistory()); return; }
+  const kindBadge = { 'scan': '扫描', 'clean': '清理', 'clean-dryrun': '演习清理', 'restore': '还原', 'purge': '彻底删除', 'rename': '重命名', 'analyze': '空间分析', 'pagefile': '虚拟内存', 'hibernate': '休眠开关', 'dism': '组件清理' };
+  view.innerHTML = `<div class="view-head"><h1>历史</h1><span class="sub">每一次扫描、清理、还原都有账</span>
+      <span style="flex:1"></span><button class="btn small" id="hOpenDir">${icon('open')}打开数据目录</button></div>
+    ${data.rows.length ? data.rows.map((r, i) => `
+      <div class="hist-row">
+        <span class="h-time">${esc(r.humanTime)}</span>
+        <span class="badge ${r.kind.startsWith('clean') ? 't1' : r.kind === 'purge' ? 't2' : 'neutral'}">${esc(kindBadge[r.kind] || r.kindText || r.kind)}</span>
+        <div class="h-main">
+          <div class="h-sum">${esc(r.summary)} ${r.batchId ? `<span class="chip">${esc(r.batchId)}</span>` : ''}</div>
+          ${(r.details && r.details.length) ? `<button class="link-btn" data-det="${i}">详情（${r.details.length}）</button><div class="h-det" id="hdet${i}">${esc(r.details.join('\n'))}</div>` : ''}
+        </div>
+      </div>`).join('') : '<div class="empty"><div class="big">还没有记录</div>扫描或清理之后，这里会留下完整的账。</div>'}`;
+  $('#hOpenDir').onclick = () => B.call('history.openDataDir');
+  $$('[data-det]', view).forEach((b) => b.onclick = () => { const d = $('#hdet' + b.dataset.det); if (d) d.classList.toggle('open'); });
+}
+
+// ---------------- 设置 ----------------
+async function renderSettings() {
+  const view = $('#view');
+  let s;
+  try { s = await withTimeout(B.call('settings.get'), 15000, '读取设置'); }
+  catch (e) { viewErrorState('设置读取失败', e, () => renderSettings()); return; }
+  view.innerHTML = `
+  <div class="view-head"><h1>设置</h1><span class="sub">与老版本共用同一份设置，改哪边都认</span></div>
+  <div class="set-grid">
+  <div class="set-group"><h2>隔离区</h2>
+    <div class="set-row"><label>隔离区位置</label><div class="grow"><input type="text" id="sRoot" value="${esc(s.quarantineRoot)}"><button class="btn small" id="sPick">选择目录</button></div></div>
+    ${s.quarantineOnSystemDrive ? '<div class="set-row"><label></label><span class="hint" style="color:var(--warn)">隔离区在系统盘：移入不会立即释放空间，要等保留期满删除后才真正腾出。</span></div>' : ''}
+    <div class="set-row"><label>保留天数（1–30）</label><input type="number" id="sDays" min="1" max="30" value="${s.retentionDays}"><span class="hint">到期批次在下次启动时自动删除</span></div>
+    <div class="set-row"><label>隔离区上限（GB）</label><input type="number" id="sCap" min="1" step="1" value="${s.capGB}"></div>
+  </div>
+  <div class="set-group"><h2>扫描门槛</h2>
+    <div class="set-row"><label>临时文件年龄（小时）</label><input type="number" id="sTempAge" min="0" value="${s.tempAgeHours}"><span class="hint">比这新的临时文件不动</span></div>
+    <div class="set-row"><label>日志年龄（天）</label><input type="number" id="sLogAge" min="0" value="${s.logAgeDays}"></div>
+    <div class="set-row"><label>大文件阈值（MB）</label><input type="number" id="sBigFile" min="1" value="${s.bigFileThresholdMB}"><span class="hint">空间分析「只看大文件」的门槛</span></div>
+  </div>
+  <div class="set-group"><h2>外观</h2>
+    <div class="set-row" style="align-items:flex-start"><label>配色</label><div class="theme-fams" id="sFams">${THEME_FAMILIES.map((f) => `<button class="theme-fam${s.themeFamily === f.id ? ' sel' : ''}" data-fam="${f.id}"><span class="tf-prev"><i style="background:${f.darkSf}"></i><i style="background:${f.lightBg}"></i></span><span class="tf-name">${f.name}</span></button>`).join('')}</div></div>
+    <div class="set-row"><label>明暗</label><div class="theme-seg" id="sMode"><button data-mode="dark" class="${s.themeMode === 'dark' ? 'sel' : ''}">深色</button><button data-mode="light" class="${s.themeMode === 'light' ? 'sel' : ''}">浅色</button><button data-mode="system" class="${s.themeMode === 'system' ? 'sel' : ''}">跟随系统</button></div></div>
+    <div class="set-row"><label></label><span class="hint" id="sThemeHint"></span></div>
+  </div>
+  <div class="set-group"><h2>行为</h2>
+    <div class="set-row"><label>演习模式</label><label class="switch"><input type="checkbox" id="sDry" ${s.dryRun ? 'checked' : ''}><span class="tr"></span></label><span class="hint sw-state">${s.dryRun ? '开' : '关'}</span><span class="hint">开着时只扫描和报告，不会真删任何文件</span></div>
+    <div class="set-row"><label>遇到需要管理员权限的清理时</label><select id="sPolicy">
+      <option value="ask" ${s.elevationPolicy === 'ask' ? 'selected' : ''}>每次先问我</option>
+      <option value="auto" ${s.elevationPolicy === 'auto' ? 'selected' : ''}>自动用管理员身份重启</option>
+      <option value="never" ${s.elevationPolicy === 'never' ? 'selected' : ''}>不用管理员权限，能清多少算多少</option>
+    </select></div>
+    <div class="set-row"><label></label><button class="btn primary" id="sSave">保存设置</button><span class="hint" id="sMsg"></span></div>
+  </div>
+  <div class="set-group"><h2>AI 分析</h2>
+    <div class="set-row"><label>接口地址</label><div class="grow"><input type="text" id="sAiUrl" value="${esc(s.aiBaseUrl)}" placeholder="https://api.deepseek.com"></div></div>
+    <div class="set-row"><label>模型名</label><input type="text" id="sAiModel" value="${esc(s.aiModel)}" placeholder="deepseek-chat"><span class="hint">DeepSeek 兼容 / OpenAI 格式的接口都行</span></div>
+    <div class="set-row"><label>API Key</label><div class="grow"><input type="password" id="sAiKey" placeholder="${s.aiHasKey ? '已保存（留空表示不改）' : '粘贴你的 API Key'}"><button class="btn small" id="sAiClear">清除 Key</button></div></div>
+    <div class="set-row"><label>发送前隐藏用户名</label><label class="switch"><input type="checkbox" id="sAiRedact" ${s.aiRedact ? 'checked' : ''}><span class="tr"></span></label><span class="hint sw-state">${s.aiRedact ? '开' : '关'}</span><span class="hint">开着时，发给 AI 的路径里你的 Windows 用户名会先换成「&lt;用户&gt;」。AI 只收到名称、大小这些元数据，永远收不到文件内容</span></div>
+    <div class="set-row"><label></label><span class="hint">Key 由你自己填、只保存在这台电脑上（加密存储），程序不预置、也不会把它发到你填的接口以外的地方。没填 Key 时 AI 入口会提示来这里配置，本体功能不受影响。AI 永远只给建议，不替你删东西。</span></div>
+  </div>
+  <div class="set-group"><h2>关于</h2>
+    <div class="set-row"><label>版本</label><span>极清 ${esc(S.init ? S.init.version : '')}</span></div>
+    <div class="set-row"><label>规则来源</label><span class="mono">${esc(s.rulesSource)}</span></div>
+    <div class="set-row"><label>数据目录</label><span class="mono">${esc(s.dataDir)}</span><button class="btn small" id="sOpenData">打开</button></div>
+    <div class="set-row"><label>界面字体</label><span class="hint">苹方（系统自带）→ 鸿蒙黑体 HarmonyOS Sans SC（华为终端有限公司授权使用）→ 微软雅黑 UI</span></div>
+    <div class="set-row"><label>制作</label><span>戏言玩家 与 Muse 好大儿 共同制作</span></div>
+    <div class="set-row"><label>致谢</label><span class="hint">（预留致谢位：部分清理路径参考肥鱼清理——正式措辞待定稿确认后替换本行。）</span></div>
+  </div>
+  </div>`;
+  // 进设置页先以宿主回读刷新主题状态（老版本/WPF 版可能刚改过同一份设置）
+  S.theme = { family: s.themeFamily || 'navy', mode: s.themeMode || 'dark', systemDark: !!s.systemDark };
+  // 开关旁的开/关状态字随拨动即时同步（v0.2.2）：状态一眼可见，不靠猜滑块位置。
+  $$('.switch input', view).forEach((inp) => {
+    const st = inp.closest('.set-row') ? inp.closest('.set-row').querySelector('.sw-state') : null;
+    if (st) inp.addEventListener('change', () => { st.textContent = inp.checked ? '开' : '关'; });
+  });
+  $('#sPick').onclick = async () => {
+    const r = await B.call('settings.pickQuarantineDir');
+    if (r.path) $('#sRoot').value = r.path;
+  };
+  $('#sOpenData').onclick = () => B.call('history.openDataDir');
+  // 设置整表保存（保存按钮与主题即时保存共用同一入口一份口径）：主题两维从
+  // S.theme 读（控件点选时先落 S.theme 再走这里），darkTheme 冗余带上「实际
+  // 生效明暗」，供宿主把老字段同步成用户正看到的样子。
+  // AI 字段（v0.3.0）同表带上：Key 输入框留空＝不改，只有「清除 Key」按钮
+  // 置起 aiClearPending 时才真清除；主题即时保存也会走这里，AI 字段从 DOM
+  // 现读、原样带回，不会把已存的 Key 冲掉。
+  let aiClearPending = false;
+  const saveSettingsNow = async () => {
+    const payload = {
+      quarantineRoot: $('#sRoot').value,
+      retentionDays: parseInt($('#sDays').value, 10) || s.retentionDays,
+      capGB: parseFloat($('#sCap').value) || s.capGB,
+      tempAgeHours: parseFloat($('#sTempAge').value),
+      logAgeDays: parseFloat($('#sLogAge').value),
+      bigFileThresholdMB: parseInt($('#sBigFile').value, 10) || s.bigFileThresholdMB,
+      dryRun: $('#sDry').checked,
+      darkTheme: themeDark(),
+      themeFamily: S.theme.family,
+      themeMode: S.theme.mode,
+      elevationPolicy: $('#sPolicy').value,
+      aiBaseUrl: $('#sAiUrl').value,
+      aiModel: $('#sAiModel').value,
+      aiApiKey: $('#sAiKey').value,
+      aiClearKey: aiClearPending,
+      aiRedact: $('#sAiRedact').checked
+    };
+    return B.call('settings.save', payload);
+  };
+  $('#sAiClear').onclick = async () => {
+    if (!s.aiHasKey && !$('#sAiKey').value) { toast('还没有保存过 Key。'); return; }
+    const ok = await showModal({
+      title: '清除 API Key', iconName: 'warn', okText: '清除',
+      body: '清除后 AI 功能回到未配置状态（首页的「用户文件」区也会消失），重新填 Key 才能再用。确认清除吗？'
+    });
+    if (!ok) return;
+    aiClearPending = true;
+    try {
+      await saveSettingsNow();
+      s.aiHasKey = false;
+      S.ai = null;
+      $('#sAiKey').value = '';
+      $('#sAiKey').placeholder = '粘贴你的 API Key';
+      toast('Key 已清除。');
+    } catch (e) { toast('清除失败：' + e.message); }
+    finally { aiClearPending = false; }
+  };
+  const syncFromSaved = (r) => {
+    S.theme = { family: r.settings.themeFamily, mode: r.settings.themeMode, systemDark: !!r.settings.systemDark };
+    if (S.init) {
+      S.init.themeFamily = r.settings.themeFamily; S.init.themeMode = r.settings.themeMode;
+      S.init.darkTheme = r.settings.darkTheme; S.init.elevationPolicy = r.settings.elevationPolicy;
+    }
+  };
+  // 主题选择（v0.2.4）：点选即时生效（先 applyTheme 给眼睛看）＋即时持久化
+  // （整表保存，与保存按钮同一口径，不等用户再点保存）；保存失败才出声。
+  const themeHint = () => S.theme.mode === 'system'
+    ? `正在跟随 Windows 外观：当前系统是${S.theme.systemDark ? '深色' : '浅色'}，在系统设置里切换这边会跟着变。配色只换底色，品牌青绿与提醒色不变。`
+    : '配色只换底色和中性色，品牌青绿与放心清绿、需确认橙、危险红这些提醒色不变。';
+  $('#sThemeHint').textContent = themeHint();
+  const saveThemeNow = async () => {
+    try { syncFromSaved(await saveSettingsNow()); }
+    catch (e) { toast('主题保存失败：' + e.message); }
+  };
+  $$('#sFams .theme-fam', view).forEach((b) => b.onclick = () => {
+    if (S.theme.family === b.dataset.fam) return;
+    S.theme.family = b.dataset.fam;
+    $$('#sFams .theme-fam', view).forEach((x) => x.classList.toggle('sel', x === b));
+    applyTheme();
+    saveThemeNow();
+  });
+  $$('#sMode button', view).forEach((b) => b.onclick = () => {
+    if (S.theme.mode === b.dataset.mode) return;
+    S.theme.mode = b.dataset.mode;
+    $$('#sMode button', view).forEach((x) => x.classList.toggle('sel', x === b));
+    applyTheme();
+    $('#sThemeHint').textContent = themeHint();
+    saveThemeNow();
+  });
+  $('#sSave').onclick = async () => {
+    try {
+      const r = await saveSettingsNow();
+      // 保存后同步前端缓存（v0.2.0.4 口径，多主题版沿用）：主题以宿主回读为准
+      // 重新应用（边带底色随 applyTheme 同步）、提权策略刷进 S.init（清理流程
+      // 直接读它）、首页数据作废下次进首页重读（保留天数等已变）
+      syncFromSaved(r);
+      applyTheme();
+      S.home = null;
+      // AI 状态顺手刷新：刚填的 Key 立刻生效（回首页 AI 区与用户文件区就出现）；
+      // Key 输入框清空并换上「已保存」占位，不把明文留在页面上
+      try { S.ai = await B.call('ai.status'); } catch (_) { }
+      const keyInput = $('#sAiKey');
+      if (keyInput && keyInput.value) { keyInput.value = ''; keyInput.placeholder = '已保存（留空表示不改）'; s.aiHasKey = true; }
+      $('#sMsg').textContent = r.message;
+      toast(r.message);
+    } catch (e) { toast('保存失败：' + e.message); }
+  };
+}
+
+// ---------------- 系统空间（v0.2.3） ----------------
+// 虚拟内存 / 休眠 / 组件存储：全走系统官方接口（宿主 SystemSpace），改动要管理员、
+// 进操作历史、页面文件要重启生效。彻底关闭页面文件只给说明、不给按钮（用户定版口径）。
+async function renderSysSpace() {
+  const view = $('#view');
+  view.innerHTML = `<div class="view-head"><h1>系统空间</h1><span class="sub">页面文件、休眠文件、组件存储——系统自己占的大头，在这里管</span></div><div class="empty">正在读取…</div>`;
+  let st;
+  try { st = await withTimeout(B.call('sys.getState'), 15000, '读取系统空间'); }
+  catch (e) { viewErrorState('系统空间读取失败', e, () => renderSysSpace()); return; }
+  const noAdmin = !st.isAdmin;
+  const pfRows = st.entries.map((e) => {
+    const cur = e.mode === 'managed' ? '系统托管' : e.mode === 'custom' ? `自定义 · 初始 ${e.initialMB} MB / 最大 ${e.maxMB} MB` : '没有页面文件';
+    return `<div class="pf-row"><span class="pf-drive">${esc(e.drive)}</span><span class="pf-cur">${cur}</span><span class="pf-size">${e.fileSizeText ? '当前文件 ' + esc(e.fileSizeText) : ''}</span></div>`;
+  }).join('');
+  view.innerHTML = `
+  <div class="view-head"><h1>系统空间</h1><span class="sub">页面文件、休眠文件、组件存储——系统自己占的大头，在这里管</span></div>
+  ${noAdmin ? `<div class="warn-list"><div class="warn-item">${icon('warn')}这一页的修改需要管理员权限。<button class="link-btn" id="ssElevate">以管理员身份重启</button></div></div>` : ''}
+  <div class="ss-grid">
+  <div class="set-group ss-wide"><h2>虚拟内存（页面文件）</h2>
+    <div class="hint" style="margin-bottom:8px">物理内存共 ${esc(st.totalRamText)}。现在的设置：</div>
+    ${pfRows}
+    <div class="set-row"><label>改哪个盘</label><select id="pfDrive">${st.drives.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}</select>
+      <select id="pfMode">
+        <option value="managed">系统托管</option>
+        <option value="custom">自定义大小</option>
+        <option value="none">不在这个盘放</option>
+      </select></div>
+    <div class="set-row" id="pfSizeRow" style="display:none"><label>大小（MB）</label>
+      <span class="hint">初始</span><input type="number" id="pfInit" min="1" value="1024" style="width:110px">
+      <span class="hint">最大</span><input type="number" id="pfMax" min="1" value="4096" style="width:110px"></div>
+    <div class="set-row"><label></label><button class="btn primary" id="pfApply" ${noAdmin ? 'disabled' : ''}>应用设置</button>
+      <span class="hint">改完要重启 Windows 才生效；原设置会记入「历史」，照着能改回来。想腾空间：把页面文件移到别的盘（先在新盘设好，再把旧盘改成「不在这个盘放」）。</span></div>
+    <div class="pf-warn">${icon('warn')}<span>关于彻底关掉页面文件：极清不提供这个按钮。内存再大，全关也会让部分程序出错、蓝屏时生成不了转储文件，省下的几个 GB 不值得冒这个险。</span></div>
+  </div>
+  <div class="set-group"><h2>休眠文件（hiberfil.sys）</h2>
+    <div class="set-row"><label>当前状态</label><span>${st.hibernateEnabled ? '休眠开着' : '休眠已关闭'}${st.hiberfilText ? ` · 休眠文件占 ${esc(st.hiberfilText)}` : ''} · 快速启动${st.fastStartup ? '开着' : '已关'}</span></div>
+    <div class="set-row"><label></label><button class="btn ${st.hibernateEnabled ? 'danger' : 'primary'}" id="hibBtn" ${noAdmin ? 'disabled' : ''}>${st.hibernateEnabled ? '关闭休眠' : '开启休眠'}</button>
+      <span class="hint">关掉休眠会立刻删掉休眠文件腾出空间，但「快速启动」也会跟着关（它靠休眠文件加速开机）；平时用睡眠/关机不受影响。</span></div>
+  </div>
+  <div class="set-group"><h2>组件存储（WinSxS）</h2>
+    <div class="hint" style="margin-bottom:8px">Windows 更新留下的组件备份。先分析看看能回收多少——分析只读不删。</div>
+    <div class="set-row"><label></label><button class="btn" id="dismBtn" ${noAdmin ? 'disabled' : ''}>分析组件存储</button><span class="progress-line" id="dismProg"></span></div>
+    <div id="dismResult"></div>
+    <div class="set-row"><label>深度清理</label><label class="check-line"><input type="checkbox" id="dismResetBase"> 使用 ResetBase（默认不勾）</label></div>
+    <div class="pf-warn">${icon('warn')}<span>ResetBase 的代价写在明处：它会把所有已安装更新固化——之后<b>无法卸载任何已安装的 Windows 更新</b>；并且与「系统重置」有冲突（用了 ResetBase 后某些重置方式会失效）。普通清理不勾它就够了，回收量差别通常不大。</span></div>
+    <div class="set-row"><label></label><button class="btn primary" id="dismCleanBtn" ${noAdmin ? 'disabled' : ''}>清理组件存储</button><span class="progress-line" id="dismCleanProg"></span></div>
+  </div>
+  </div>`;
+  const elev = $('#ssElevate');
+  if (elev) elev.onclick = async () => { try { await B.call('app.relaunchAdmin'); } catch (e) { toast(e.message); } };
+  const modeSel = $('#pfMode'), sizeRow = $('#pfSizeRow');
+  modeSel.onchange = () => { sizeRow.style.display = modeSel.value === 'custom' ? '' : 'none'; };
+  $('#pfApply').onclick = async () => {
+    const pfPayload = {
+      drive: $('#pfDrive').value, mode: modeSel.value,
+      initialMB: parseInt($('#pfInit').value, 10) || 0, maxMB: parseInt($('#pfMax').value, 10) || 0
+    };
+    if (pfPayload.mode === 'none') {
+      const ok = await showModal({
+        title: '确认移走页面文件', iconName: 'warn', okText: '确认',
+        body: `将把 ${pfPayload.drive} 盘的页面文件去掉。\n\n如果这是唯一一个页面文件，操作会被拒绝（Windows 至少要留一个）。重启后生效。确认吗？`
+      });
+      if (!ok) return;
+    }
+    try { const r = await B.call('sys.setPageFile', pfPayload); toast(r.message); renderSysSpace(); }
+    catch (e) { await alertDlg('虚拟内存', e.message); }
+  };
+  $('#hibBtn').onclick = async () => {
+    const turningOff = st.hibernateEnabled;
+    if (turningOff) {
+      const ok = await showModal({
+        title: '关闭休眠', iconName: 'warn', okText: '关闭休眠',
+        body: `休眠文件现在占 ${st.hiberfilText || '若干空间'}，关掉后立刻删除、空间马上腾出来。\n\n代价：「休眠」功能没了，「快速启动」也会跟着关（开机可能略慢一点）；睡眠和正常关机不受影响。确认关闭吗？`
+      });
+      if (!ok) return;
+    }
+    try { const r = await B.call('sys.setHibernate', { on: !turningOff }); toast(r.message); renderSysSpace(); }
+    catch (e) { await alertDlg('休眠', e.message); }
+  };
+  $('#dismBtn').onclick = async () => {
+    const prog = $('#dismProg'); prog.textContent = '正在分析（DISM 要跑一会儿）…';
+    $('#dismBtn').disabled = true;
+    try {
+      const r = await B.call('sys.dismAnalyze');
+      const box = $('#dismResult');
+      if (r.hasResult) {
+        box.innerHTML = `<div class="pf-rows">
+          <div class="pf-row"><span class="pf-drive">实际大小</span><span class="pf-cur">${esc(r.actualSizeText || '—')}</span></div>
+          <div class="pf-row"><span class="pf-drive">可回收</span><span class="pf-cur">${r.reclaimablePackages == null ? '没读到' : r.reclaimablePackages + ' 个旧程序包'}${r.cleanupRecommended ? ' · 系统建议清理' : ''}</span></div>
+          ${r.backupText ? `<div class="pf-row"><span class="pf-drive">其中备份</span><span class="pf-cur">${esc(r.backupText)}（更新备份与禁用的功能）</span></div>` : ''}
+        </div>
+        <button class="link-btn" data-raw="1">看 DISM 原始输出</button><div class="raw-out" style="display:none">${esc(r.rawTail)}</div>`;
+        const rb = $('[data-raw]', box);
+        if (rb) rb.onclick = () => { const o = $('.raw-out', box); o.style.display = o.style.display === 'none' ? '' : 'none'; };
+      } else {
+        box.innerHTML = `<div class="hint">没能从系统输出里读到数字，原始输出如下：</div><div class="raw-out">${esc(r.rawTail)}</div>`;
+      }
+    } catch (e) { await alertDlg('组件存储分析', e.message); }
+    finally { prog.textContent = ''; const b = $('#dismBtn'); if (b) b.disabled = noAdmin; }
+  };
+  $('#dismCleanBtn').onclick = async () => {
+    const rb = $('#dismResetBase').checked;
+    const ok = await showModal({
+      title: rb ? '确认深度清理（ResetBase）' : '确认清理组件存储', iconName: 'warn', danger: rb, okText: '开始清理',
+      body: rb
+        ? '你勾了 ResetBase：清理后所有已安装更新都会被固化，之后无法卸载任何已安装的 Windows 更新；并且与「系统重置」有冲突。这个操作不可逆。真的要这样清吗？'
+        : '将用系统官方命令清理组件存储里已被取代的旧组件。过程可能要几分钟，期间别关程序。继续吗？'
+    });
+    if (!ok) return;
+    const prog = $('#dismCleanProg'); prog.textContent = '正在清理（可能要几分钟）…';
+    $('#dismCleanBtn').disabled = true;
+    try { const r = await B.call('sys.dismCleanup', { resetBase: rb }); toast(r.message); }
+    catch (e) { await alertDlg('组件存储清理', e.message); }
+    finally { prog.textContent = ''; const b = $('#dismCleanBtn'); if (b) b.disabled = noAdmin; }
+  };
+}
+
+// ---------------- 启动 ----------------
+// 初始化失败（包括桥接请求超时挂死）一律落到主区错误态＋重试，永不许再出现
+// 「外壳正常、主区空白、日志干净」的哑火——v0.2.0 的 app.init 永不落定就是这么
+// 把整个首页吞掉的（宿主侧根因已在 v0.2.0.3 修复，这里是前端侧的第二道防线）。
+let shellInited = false;
+async function boot() {
+  if (!shellInited) { shellInited = true; initShell(); }
+  try {
+    S.init = await withTimeout(B.call('app.init'), 15000, '连接程序后端');
+    S.theme = {
+      family: S.init.themeFamily || 'navy',
+      mode: S.init.themeMode || (S.init.darkTheme ? 'dark' : 'light'),
+      systemDark: !!S.init.systemDark
+    };
+    applyTheme();
+    $('#tbVer').textContent = 'v' + S.init.version;
+    $('#sbVer').textContent = '极清 v' + S.init.version;
+    setMaxIcon(S.init.isMaximized);
+    renderAdmin();
+    if (S.init.launchedElevated) toast('已以管理员身份启动。');
+  } catch (e) {
+    viewErrorState('界面没能连上程序后端', e, boot);
+    return;
+  }
+  renderHome();
+}
+window.addEventListener('DOMContentLoaded', boot);

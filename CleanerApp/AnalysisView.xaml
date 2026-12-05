@@ -1,0 +1,163 @@
+<UserControl x:Class="CleanerApp.AnalysisView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:CleanerApp">
+  <Grid Margin="16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="248"/>
+    </Grid.RowDefinitions>
+
+    <!-- 顶部：盘符 + 扫描 + 总量 + 路线/耗时 -->
+    <DockPanel Grid.Row="0" Margin="0,0,0,10">
+      <TextBlock Text="空间分析" Style="{StaticResource H1}" DockPanel.Dock="Left" Margin="0,0,14,0"/>
+      <ComboBox x:Name="DriveBox" Width="96" VerticalAlignment="Center"/>
+      <Button Content="扫描" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="Scan_Click" x:Name="ScanBtn"/>
+      <Button Content="取消" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="Cancel_Click" x:Name="CancelBtn" Visibility="Collapsed"/>
+      <TextBlock x:Name="TotalsText" VerticalAlignment="Center" Margin="16,0,0,0" FontWeight="SemiBold"/>
+      <TextBlock x:Name="RouteText" VerticalAlignment="Center" Margin="16,0,0,0" Foreground="{DynamicResource MutedBrush}"/>
+    </DockPanel>
+
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="336"/>
+      </Grid.ColumnDefinitions>
+
+      <TabControl Grid.Column="0" x:Name="MainTabs">
+        <TabItem Header="树查看">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel Grid.Row="0" Margin="0,6,0,6">
+              <Button Content="上级目录" Style="{StaticResource PlainButton}" Click="Up_Click"/>
+              <Button Content="在资源管理器中定位" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="LocateTree_Click"/>
+              <Button Content="送去清理（走隔离流程）" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="SendTreeToClean_Click"/>
+              <Button Content="导出报告" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="Export_Click"/>
+              <TextBlock x:Name="CrumbText" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource MutedBrush}"/>
+            </DockPanel>
+            <!-- 表头与树放进同一个横向滚动区：列宽恒定不压缩，窗口窄时横滚，数字永不粘连。
+                 表头单元格可点击排序（箭头指示当前列与方向），排序在每一层级内生效。 -->
+            <Border Grid.Row="1" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+              <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <Grid MinWidth="916">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                  </Grid.RowDefinitions>
+                  <Border Grid.Row="0" Background="{DynamicResource SubtleBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+                    <Grid Margin="19,0,0,0">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="270"/>
+                        <ColumnDefinition Width="110"/>
+                        <ColumnDefinition Width="105"/>
+                        <ColumnDefinition Width="105"/>
+                        <ColumnDefinition Width="120"/>
+                        <ColumnDefinition Width="135"/>
+                        <ColumnDefinition Width="45"/>
+                      </Grid.ColumnDefinitions>
+                      <Border Grid.Column="0" Tag="Name" MouseLeftButtonUp="TreeHeader_Click" Cursor="Hand" Background="Transparent" Padding="0,7">
+                        <TextBlock x:Name="HdrName" Text="文件夹" FontWeight="SemiBold" FontSize="12"/>
+                      </Border>
+                      <Border Grid.Column="1" Tag="Percent" MouseLeftButtonUp="TreeHeader_Click" Cursor="Hand" Background="Transparent" Padding="0,7">
+                        <TextBlock x:Name="HdrPercent" Text="父级百分比" FontWeight="SemiBold" FontSize="12"/>
+                      </Border>
+                      <Border Grid.Column="2" Tag="Size" MouseLeftButtonUp="TreeHeader_Click" Cursor="Hand" Background="Transparent" Padding="0,7">
+                        <TextBlock x:Name="HdrSize" Text="大小" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Right" Margin="0,0,10,0"/>
+                      </Border>
+                      <Border Grid.Column="3" Tag="Alloc" MouseLeftButtonUp="TreeHeader_Click" Cursor="Hand" Background="Transparent" Padding="0,7">
+                        <TextBlock x:Name="HdrAlloc" Text="分配" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Right" Margin="0,0,10,0"/>
+                      </Border>
+                      <Border Grid.Column="4" Tag="Count" MouseLeftButtonUp="TreeHeader_Click" Cursor="Hand" Background="Transparent" Padding="0,7">
+                        <TextBlock x:Name="HdrCount" Text="项目（文件/文件夹）" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Right" Margin="0,0,10,0"/>
+                      </Border>
+                      <Border Grid.Column="5" Tag="Time" MouseLeftButtonUp="TreeHeader_Click" Cursor="Hand" Background="Transparent" Padding="0,7">
+                        <TextBlock x:Name="HdrTime" Text="修改时间" FontWeight="SemiBold" FontSize="12"/>
+                      </Border>
+                      <TextBlock Grid.Column="6" Text="属性" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center"/>
+                    </Grid>
+                  </Border>
+                  <TreeView x:Name="FolderTree" Grid.Row="1" BorderThickness="0"
+                            ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                            PreviewMouseDoubleClick="FolderTree_PreviewDblClick" TreeViewItem.Expanded="FolderTree_Expanded"
+                            PreviewMouseRightButtonDown="FolderTree_PreviewRightDown" KeyDown="FolderTree_KeyDown"
+                            SelectedItemChanged="FolderTree_SelectedItemChanged"/>
+                </Grid>
+              </ScrollViewer>
+            </Border>
+          </Grid>
+        </TabItem>
+        <TabItem Header="文件查看">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel Grid.Row="0" Margin="0,6,0,6">
+              <CheckBox x:Name="BigOnlyBox" Content="仅看大于门槛的文件" IsChecked="True" VerticalAlignment="Center" Checked="FileFilter_Changed" Unchecked="FileFilter_Changed"/>
+              <Button Content="在资源管理器中定位" Style="{StaticResource PlainButton}" Margin="12,0,0,0" Click="LocateFile_Click"/>
+              <Button Content="送去清理（走隔离流程）" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="SendFileToClean_Click"/>
+              <TextBlock x:Name="FileViewNote" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource MutedBrush}"/>
+            </DockPanel>
+            <DataGrid x:Name="FileGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" Background="{DynamicResource PanelBrush}"
+                      PreviewMouseRightButtonDown="FileGrid_PreviewRightDown" KeyDown="FileGrid_KeyDown"
+                      SelectionChanged="FileGrid_SelectionChanged">
+              <DataGrid.Columns>
+                <DataGridTemplateColumn Header="" Width="36" CanUserSort="False">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate DataType="{x:Type local:FileRow}">
+                      <Image Source="{Binding Icon}" Width="17" Height="17" HorizontalAlignment="Center"/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="大小" Binding="{Binding SizeText}" Width="105" ElementStyle="{StaticResource GridNum}" SortMemberPath="SizeVal"/>
+                <DataGridTextColumn Header="分配" Binding="{Binding AllocText}" Width="105" ElementStyle="{StaticResource GridNum}" SortMemberPath="AllocVal"/>
+                <DataGridTextColumn Header="完整路径" Binding="{Binding FullPath}" Width="*" SortMemberPath="PathVal"/>
+                <DataGridTextColumn Header="修改时间" Binding="{Binding TimeText}" Width="135" SortMemberPath="TimeVal"/>
+              </DataGrid.Columns>
+            </DataGrid>
+          </Grid>
+        </TabItem>
+      </TabControl>
+
+      <!-- 右侧：扩展名统计（点一行按扩展名过滤文件查看，点空白处取消过滤） -->
+      <DockPanel Grid.Column="1" Margin="10,0,0,0">
+        <TextBlock Text="扩展名统计" FontWeight="SemiBold" FontSize="14" DockPanel.Dock="Top" Margin="0,2,0,6"/>
+        <DataGrid x:Name="ExtGrid" AutoGenerateColumns="False" IsReadOnly="True" Background="{DynamicResource PanelBrush}"
+                  SelectionChanged="ExtGrid_SelectionChanged" MouseLeftButtonUp="ExtGrid_MouseLeftButtonUp">
+          <DataGrid.Columns>
+            <DataGridTemplateColumn Header="" Width="20">
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate DataType="{x:Type local:ExtRow}">
+                  <Rectangle Width="12" Height="12" Fill="{Binding Brush}" RadiusX="3" RadiusY="3"/>
+                </DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+            <DataGridTextColumn Header="扩展名" Binding="{Binding Extension}" Width="60"/>
+            <DataGridTextColumn Header="类型" Binding="{Binding TypeName}" Width="66"/>
+            <DataGridTextColumn Header="%" Binding="{Binding PercentText}" Width="46" ElementStyle="{StaticResource GridNum}"/>
+            <DataGridTextColumn Header="大小" Binding="{Binding SizeText}" Width="80" ElementStyle="{StaticResource GridNum}"/>
+            <DataGridTextColumn Header="文件数" Binding="{Binding CountText}" Width="56" ElementStyle="{StaticResource GridNum}"/>
+          </DataGrid.Columns>
+        </DataGrid>
+      </DockPanel>
+    </Grid>
+
+    <!-- 底部：Treemap（单击目录块下钻、单击文件块选中；右键出菜单，右键空白处返回上级） -->
+    <DockPanel Grid.Row="2" Margin="0,10,0,0">
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+        <Button Content="返回上级" Style="{StaticResource PlainButton}" DockPanel.Dock="Right" Click="Up_Click" Padding="8,2"/>
+        <TextBlock Text="Treemap（按扩展名着色）" FontWeight="SemiBold" FontSize="14" DockPanel.Dock="Left"/>
+        <TextBlock x:Name="MapCrumb" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+        <TextBlock x:Name="HoverText" Margin="12,0,0,0" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
+      <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Background="{DynamicResource PanelBrush}">
+        <Canvas x:Name="TreemapCanvas" MouseMove="Treemap_MouseMove" MouseLeftButtonDown="Treemap_MouseDown" MouseLeftButtonUp="Treemap_Click"
+                MouseRightButtonDown="Treemap_RightDown" SizeChanged="Treemap_SizeChanged"/>
+      </Border>
+    </DockPanel>
+  </Grid>
+</UserControl>

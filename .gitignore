@@ -1,0 +1,18 @@
+# 构建产物
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+.vs/
+
+# 打包产物
+*.zip
+
+# 运行时数据（程序在本机生成，不进仓库）
+CDiskCleanerData/
+CDiskCleanerQuarantine/
+startup-crash.log
+
+# 字体本体不随源码分发（HarmonyOS Sans 授权原因）：
+# 界面字体从 exe 旁 fonts 文件夹运行时加载，缺失时自动回落系统字体，不影响功能。
+CleanerApp/Fonts/*.ttf

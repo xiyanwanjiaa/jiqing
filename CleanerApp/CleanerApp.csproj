@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CDiskCleaner</AssemblyName>
+    <RootNamespace>CleanerApp</RootNamespace>
+    <Version>0.1.5.1</Version>
+    <Title>极清</Title>
+    <Product>极清</Product>
+    <Description>极清 — C 盘清理（Windows 版）</Description>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- 单文件发布参数走 publish 命令行（见 hidden_files 构建记录），不要写死在本工程里：
+         写死 SelfContained/PublishSingleFile 会改变 restore 依赖图、离线本地源缺包。
+         红线：绝不开 EnableCompressionInSingleFile——压缩+原生库自解压组合在部分 Win10 机器上
+         会让宿主在托管代码跑起来之前就启动失败（双击无反应），v0.1 就栽在这。 -->
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 应用图标内嵌为资源：主窗口 Icon 与首页图共用这一份（pack URI 引用），不依赖外部文件 -->
+    <Resource Include="app.ico" />
+    <!-- 界面字体内嵌：HarmonyOS Sans SC（华为官方包，Regular/Medium/Bold 三字重），
+         依 HarmonyOS Sans Fonts License Agreement 嵌入未修改字体；字体栈见 App.xaml 的 AppFont 资源 -->
+    <Resource Include="Fonts\HarmonyOS_SansSC_Regular.ttf" />
+    <Resource Include="Fonts\HarmonyOS_SansSC_Medium.ttf" />
+    <Resource Include="Fonts\HarmonyOS_SansSC_Bold.ttf" />
+    <ProjectReference Include="..\CleanerEngine\CleanerEngine.csproj" />
+    <!-- 规则文件随 exe 发布一份，用户可打开审阅；缺失时引擎用内嵌副本 -->
+    <Content Include="..\CleanerEngine\rules.json" Link="rules.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

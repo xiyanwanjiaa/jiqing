@@ -1,0 +1,38 @@
+<UserControl x:Class="CleanerApp.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="24" MaxWidth="640" HorizontalAlignment="Left">
+      <TextBlock Text="设置" Style="{StaticResource H1}"/>
+      <TextBlock Text="隔离区" Style="{StaticResource H2}" Margin="0,6,0,6"/>
+      <TextBlock Text="隔离区位置" Style="{StaticResource Muted}"/>
+      <DockPanel Margin="0,2,0,8">
+        <Button Content="选择…" DockPanel.Dock="Right" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="PickQuarantine_Click"/>
+        <TextBox x:Name="QuarantinePathBox" Padding="6"/>
+      </DockPanel>
+      <TextBlock Text="隔离保留天数（1–30）" Style="{StaticResource Muted}"/>
+      <TextBox x:Name="RetentionBox" Padding="6" Margin="0,2,0,8"/>
+      <TextBlock Text="隔离区总上限（GB）" Style="{StaticResource Muted}"/>
+      <TextBox x:Name="CapBox" Padding="6" Margin="0,2,0,8"/>
+      <TextBlock Text="年龄门槛" Style="{StaticResource H2}" Margin="0,10,0,6"/>
+      <TextBlock Text="临时文件最短年龄（小时，默认 48）" Style="{StaticResource Muted}"/>
+      <TextBox x:Name="TempAgeBox" Padding="6" Margin="0,2,0,8"/>
+      <TextBlock Text="日志文件最短年龄（天，默认 30）" Style="{StaticResource Muted}"/>
+      <TextBox x:Name="LogAgeBox" Padding="6" Margin="0,2,0,8"/>
+      <TextBlock Text="大文件门槛（MB，空间分析用，默认 500）" Style="{StaticResource Muted}"/>
+      <TextBox x:Name="BigFileBox" Padding="6" Margin="0,2,0,8"/>
+      <TextBlock Text="运行方式" Style="{StaticResource H2}" Margin="0,10,0,6"/>
+      <CheckBox x:Name="DryRunBox" Content="模拟运行（Dry Run）：只写日志，不动任何文件" Margin="0,2,0,8"/>
+      <CheckBox x:Name="DarkBox" Content="深色主题（默认开启，可切换为浅色）" Margin="0,2,0,8"/>
+      <TextBlock Text="管理员提权策略" Style="{StaticResource Muted}"/>
+      <ComboBox x:Name="ElevationBox" Margin="0,2,0,12" Padding="6">
+        <ComboBoxItem Content="每次询问" Tag="ask"/>
+        <ComboBoxItem Content="本次会话记住" Tag="session"/>
+      </ComboBox>
+      <TextBlock Text="本软件没有开机自启、没有定时自动清理、没有常驻后台。规则文件 rules.json 与程序同目录时优先使用，可打开审阅；删除本文件夹即完成卸载。" Style="{StaticResource Muted}" Margin="0,4,0,12"/>
+      <Button Content="保存设置" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="Save_Click"/>
+      <TextBlock x:Name="SavedText" Style="{StaticResource Muted}" Margin="0,8,0,0"/>
+      <TextBlock Text="界面字体：HarmonyOS Sans SC（© Huawei Device Co., Ltd.，依 HarmonyOS Sans Fonts License Agreement 授权嵌入使用）；数字字体 Consolas。" Style="{StaticResource Caption}" Margin="0,16,0,0"/>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

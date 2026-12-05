@@ -1,0 +1,244 @@
+namespace CleanerWeb;
+
+// ---------- 扫描卡片（首页） ----------
+
+public sealed class FileSampleDto
+{
+    public string Path { get; set; } = "";
+    public string SizeText { get; set; } = "";
+    /// <summary>扩展名（带点小写）与通用图标大类（v0.2.6）：明细文件行据此懒取 Windows 真图标，取不到回落 Icon 符号。</summary>
+    public string Ext { get; set; } = "";
+    public string Icon { get; set; } = "other";
+}
+
+public sealed class RowDto
+{
+    public string RuleId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Group { get; set; } = "";
+    public int Tier { get; set; }
+    public string BadgeText { get; set; } = "";
+    public string SizeText { get; set; } = "";
+    public long TotalSize { get; set; }
+    public string CountText { get; set; } = "";
+    public int FileCount { get; set; }
+    public bool CanCheck { get; set; }
+    public bool Checked { get; set; }
+    public bool HasContent { get; set; }
+    /// <summary>因对应程序正在运行被整项跳过（v0.2.0.4 独立状态）：跳过≠干净，前端单独成态呈现。</summary>
+    public bool Skipped { get; set; }
+    /// <summary>跳过态文案，如「已跳过 · QQ 正在运行」。</summary>
+    public string? SkipText { get; set; }
+    public string? Note { get; set; }
+    public string? DisabledReason { get; set; }
+    public string Desc { get; set; } = "";
+    public string Cost { get; set; } = "";
+    public bool NeedsAdmin { get; set; }
+    public bool SeparateConfirm { get; set; }
+    public bool NoQuarantine { get; set; }
+    public List<string> Warnings { get; set; } = new();
+    public List<string> ReportLines { get; set; } = new();
+    public List<FileSampleDto> Files { get; set; } = new();
+}
+
+public sealed class CardDto
+{
+    public int Id { get; set; }
+    public string Title { get; set; } = "";
+    public string Desc { get; set; } = "";
+    public string Icon { get; set; } = "folder";
+    /// <summary>应用品牌键（v0.2.2）：非空时前端向 app.icons 懒取本机已装程序的真图标，
+    /// 取不到再用品牌色字母块兜底；Icon 仍是对位语义图标（提取与品牌块都不可用时的最终兜底）。</summary>
+    public string AppKey { get; set; } = "";
+    public int WorstTier { get; set; }
+    public string BadgeText { get; set; } = "";
+    public string SizeText { get; set; } = "";
+    public long TotalSize { get; set; }
+    public int FileCount { get; set; }
+    public bool Visible { get; set; }
+    /// <summary>折叠进「已干净」组：零字节且无说明/禁用/报告行（有 Note 的如传递优化不折叠）。
+    /// 含被跳过成员的卡永不折叠——跳过≠干净（v0.2.0.4）。</summary>
+    public bool FoldClean { get; set; }
+    /// <summary>卡内是否有被跳过的成员（v0.2.0.4）。</summary>
+    public bool HasSkipped { get; set; }
+    /// <summary>整卡无内容且成员全被跳过时，大字区显示的跳过文案。</summary>
+    public string? SkipText { get; set; }
+    public List<RowDto> Rows { get; set; } = new();
+}
+
+// ---------- 应用品牌图标（app.icons） ----------
+
+public sealed class AppIconDto
+{
+    public string Key { get; set; } = "";
+    /// <summary>data:image/png;base64,…；本机没装/提取失败为 null，前端静默用品牌块兜底。</summary>
+    public string? Data { get; set; }
+}
+
+// ---------- 文件真图标（file.icons，v0.2.6） ----------
+
+public sealed class FileIconDto
+{
+    /// <summary>前端生成的请求键（按扩展名 e:.dll / 按路径 p:C:\…\x.exe），原样回带。</summary>
+    public string Key { get; set; } = "";
+    /// <summary>data:image/png;base64,…；取不到为 null，前端保留通用符号兜底。</summary>
+    public string? Data { get; set; }
+}
+
+// ---------- 空间分析 ----------
+
+public sealed class DirDto
+{
+    public string Name { get; set; } = "";
+    public string Path { get; set; } = "";
+    public double Pct { get; set; }
+    public string SizeText { get; set; } = "";
+    public long TotalSize { get; set; }
+    public string AllocText { get; set; } = "";
+    public long TotalAllocated { get; set; }
+    public int FileCount { get; set; }
+    public int DirCount { get; set; }
+    public string CountText { get; set; } = "";
+    public string TimeText { get; set; } = "";
+    public long TimeVal { get; set; }
+    public string Attrs { get; set; } = "";
+    public bool HasChildren { get; set; }
+    public string Icon { get; set; } = "folder";
+    /// <summary>直属最大 exe 的完整路径（v0.2.6）：非空时前端向 folder.icons 懒取它的
+    /// 真图标，与文件夹图形组合显示（文件夹打底＋程序图标角标）；直属无 exe 时为 null。</summary>
+    public string? RepExePath { get; set; }
+}
+
+public sealed class FileDto
+{
+    public string Name { get; set; } = "";
+    public string Path { get; set; } = "";
+    public string SizeText { get; set; } = "";
+    public long Size { get; set; }
+    public string AllocText { get; set; } = "";
+    public long Allocated { get; set; }
+    public string TimeText { get; set; } = "";
+    public long TimeVal { get; set; }
+    public string Ext { get; set; } = "";
+    public string Icon { get; set; } = "other";
+    /// <summary>占所在目录总大小的百分比（v0.2.6）：只在目录树直属文件行里有意义
+    /// （v0.2.8 起文件行与子目录行同列直展、同一分母，可对平账）；大文件榜行恒为 0、前端不用。</summary>
+    public double Pct { get; set; }
+    /// <summary>文件类型人话名（v0.2.6）：如 动态链接库/压缩文件/可执行文件，
+    /// 前端缀在文件名后，让人一眼知道这是什么文件。</summary>
+    public string TypeName { get; set; } = "";
+}
+
+public sealed class ExtDto
+{
+    public string Ext { get; set; } = "";
+    /// <summary>过滤用的原始扩展名（v0.2.0.4）：Ext 是显示名（无扩展名显示「(无)」），
+    /// ExtKey 才是真值（无扩展名为空串），前端按 ExtKey 发送过滤参数。</summary>
+    public string ExtKey { get; set; } = "";
+    public string TypeName { get; set; } = "";
+    public int Count { get; set; }
+    public string SizeText { get; set; } = "";
+    public long Size { get; set; }
+    public string PercentText { get; set; } = "";
+    public double Percent { get; set; }
+    public string Color { get; set; } = "#888888";
+}
+
+// ---------- 系统空间（v0.2.3） ----------
+
+public sealed class PageFileEntryDto
+{
+    public string Drive { get; set; } = "";
+    /// <summary>managed 系统托管 / custom 自定义 / none 这个盘没放页面文件。</summary>
+    public string Mode { get; set; } = "none";
+    public long InitialMB { get; set; }
+    public long MaxMB { get; set; }
+    /// <summary>pagefile.sys 当前实际大小（字节）；读不到为 0。</summary>
+    public long FileSize { get; set; }
+    public string FileSizeText { get; set; } = "";
+}
+
+public sealed class SysStateDto
+{
+    public bool IsAdmin { get; set; }
+    public string TotalRamText { get; set; } = "";
+    public List<PageFileEntryDto> Entries { get; set; } = new();
+    /// <summary>本机固定盘盘符列表（"C:" 形态），改设置时的可选盘。</summary>
+    public List<string> Drives { get; set; } = new();
+    public bool HibernateEnabled { get; set; }
+    /// <summary>快速启动（HiberbootEnabled）：随休眠开关联动，关休眠它也关。</summary>
+    public bool FastStartup { get; set; }
+    public long HiberfilBytes { get; set; }
+    public string HiberfilText { get; set; } = "";
+}
+
+public sealed class DismAnalyzeDto
+{
+    /// <summary>是否从 DISM 输出里读到了至少一项数字；false 时前端展示原始输出。</summary>
+    public bool HasResult { get; set; }
+    public string ActualSizeText { get; set; } = "";
+    public string SharedText { get; set; } = "";
+    public string BackupText { get; set; } = "";
+    public string CacheText { get; set; } = "";
+    /// <summary>可回收的程序包数；DISM 输出里读不到时为 null（不编造）。</summary>
+    public int? ReclaimablePackages { get; set; }
+    public bool CleanupRecommended { get; set; }
+    /// <summary>DISM 原始输出末尾（解析不全时给用户看原文）。</summary>
+    public string RawTail { get; set; } = "";
+}
+
+/// <summary>系统改动类操作的统一回执（页面文件/休眠/DISM 清理共用）。</summary>
+public sealed class OpResultDto
+{
+    public bool Ok { get; set; }
+    public string Message { get; set; } = "";
+}
+
+// ---------- 空间对比（v0.2.5） ----------
+
+public sealed class CompareEntryDto
+{
+    public string Path { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string OldText { get; set; } = "";
+    public string NewText { get; set; } = "";
+    /// <summary>带符号的变化量文本，如 +1.23 GB / −456.10 MB。</summary>
+    public string DeltaText { get; set; } = "";
+    public long Delta { get; set; }
+    /// <summary>grew 涨了 / shrank 缩了 / added 新增（文件口径为新上榜） / removed 消失了。</summary>
+    public string Kind { get; set; } = "";
+}
+
+public sealed class CompareDto
+{
+    /// <summary>本次分析的快照是否存成功（失败时整块对比区不出现，不拖累分析）。</summary>
+    public bool HasCurrent { get; set; }
+    /// <summary>有没有上一份可对比的快照；false 且 HasCurrent 为 true ＝ 第一次存，下次起可对比。</summary>
+    public bool HasPrev { get; set; }
+    public string OldTimeText { get; set; } = "";
+    public string NewTimeText { get; set; } = "";
+    /// <summary>两次扫描路线不同时的人话注记；相同为空串。</summary>
+    public string RouteNote { get; set; } = "";
+    /// <summary>有变化的目录/文件总数（列表本身截断到前 40 条，计数是全量）。</summary>
+    public int DirTotal { get; set; }
+    public int FileTotal { get; set; }
+    public List<CompareEntryDto> Dirs { get; set; } = new();
+    public List<CompareEntryDto> Files { get; set; } = new();
+}
+
+public sealed class TreemapItemDto
+{
+    public string Key { get; set; } = "";
+    public string Label { get; set; } = "";
+    public long Size { get; set; }
+    public string SizeText { get; set; } = "";
+    public double Pct { get; set; }
+    public string Color { get; set; } = "#a9a9a9";
+    public bool IsDir { get; set; }
+    public bool IsAggregate { get; set; }
+    public bool Selected { get; set; }
+    public double X { get; set; }
+    public double Y { get; set; }
+    public double W { get; set; }
+    public double H { get; set; }
+}

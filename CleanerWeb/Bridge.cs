@@ -1,0 +1,1143 @@
+using System.IO;
+using System.Text.Json;
+using CleanerEngine;
+
+namespace CleanerWeb;
+
+/// <summary>
+/// WebView2 消息桥：前端 postMessage 发 {id, method, params}，这里白名单分发到引擎/宿主能力，
+/// 回 {id, ok, result|error}；长任务进度以 {event, data} 推送。
+/// 安全：方法名写死白名单、前端不能指定任意类型/程序；所有路径类参数在宿主侧再过引擎的
+/// PathSafety/NodeOps 保护校验后才执行，前端传什么都越不过引擎的黑名单与年龄门槛。
+/// 本类方法默认在 UI 线程被调用（WebMessageReceived），await 之后可能切线程，
+/// 凡碰窗口/剪贴板/对话框的一律经 Ui() 封送回 UI 线程。
+/// </summary>
+public sealed class Bridge
+{
+    private readonly MainForm _form;
+    private readonly AnalysisSession _analysis = new();
+    private CancellationTokenSource? _scanCts;
+    private CancellationTokenSource? _analysisCts;
+
+    public Bridge(MainForm form) => _form = form;
+
+    // ---------------- 基础设施 ----------------
+
+    private void Post(object payload) => _form.PostToWeb(payload);
+    private void Reply(long id, object? result) => Post(new { id, ok = true, result });
+    private void ReplyError(long id, string error) => Post(new { id, ok = false, error });
+    private void Push(string evt, object data) => Post(new { @event = evt, data });
+
+    private T Ui<T>(Func<T> f) => _form.InvokeRequired ? (T)_form.Invoke(f) : f();
+    private void Ui(Action a) { if (_form.InvokeRequired) _form.Invoke(a); else a(); }
+
+    private static string PS(JsonElement p, string name, string def = "")
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? def : def;
+    private static bool PB(JsonElement p, string name, bool def = false)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.False) ? v.GetBoolean() : def;
+    private static double PD(JsonElement p, string name, double def = 0)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : def;
+    private static int PI(JsonElement p, string name, int def = 0) => (int)PD(p, name, def);
+    private static List<string> PList(JsonElement p, string name)
+        => p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList()
+            : new List<string>();
+
+    public async Task HandleAsync(string messageJson)
+    {
+        long id = 0;
+        string method = "";
+        try
+        {
+            using var doc = JsonDocument.Parse(UnwrapStringBody(messageJson));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number) id = idEl.GetInt64();
+            method = root.TryGetProperty("method", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+            if (method.Length == 0)
+            {
+                // 解不出方法名的消息以前会被静默回给 0 号、前端干等到死；现在至少在
+                // 启动日志留一行，下次同类故障能直接从日志定位（v0.2.0.3 防线）。
+                StartupLog.Stage("桥接收到无法识别的消息（已忽略）：根节点不是请求对象");
+                return;
+            }
+            var p = root.TryGetProperty("params", out var pEl) ? pEl : default;
+            var result = await DispatchAsync(method, p);
+            Reply(id, result);
+        }
+        catch (OperationCanceledException)
+        {
+            ReplyError(id, "已取消。");
+        }
+        catch (Exception ex)
+        {
+            ReplyError(id, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 解开「双层编码」：消息若整体被 JSON 编码成了一个字符串（根节点 ValueKind=String），
+    /// 其内容才是真正的请求体。v0.2.0 的根因就是宿主用 WebMessageAsJson 取字符串消息、
+    /// 拿到双层编码串后在这里对 String 根节点取属性当场抛错、回复发往 0 号被前端丢弃，
+    /// 每条 B.call 永不落定。MainForm.ReadWebMessage 已改用字符串 API 取原文，这里再
+    /// 解包一层作兜底：无论消息经哪条路进来，都按请求对象解析。
+    /// </summary>
+    private static string UnwrapStringBody(string json)
+    {
+        try
+        {
+            using var probe = JsonDocument.Parse(json);
+            return probe.RootElement.ValueKind == JsonValueKind.String
+                ? probe.RootElement.GetString() ?? json
+                : json;
+        }
+        catch { return json; }
+    }
+
+    private async Task<object?> DispatchAsync(string method, JsonElement p) => method switch
+    {
+        "app.init" => AppInit(),
+        "app.icons" => new { items = AppIcons.GetIcons(PList(p, "keys")) },
+        "app.logError" => LogFrontendError(p),
+        "app.getHome" => GetHome(),
+        "app.relaunchAdmin" => RelaunchAdmin(),
+        "window.minimize" => WindowOp(() => Ui(() => _form.WindowState = FormWindowState.Minimized)),
+        "window.toggleMaximize" => ToggleMaximize(),
+        "window.close" => WindowOp(() => Ui(() => _form.Close())),
+        "window.setDragRect" => WindowOp(() => Ui(() => _form.SetDragRect(PD(p, "y"), PD(p, "h"), PD(p, "btnX")))),
+        "window.setTheme" => WindowOp(() => Ui(() => _form.SetTheme(PB(p, "dark", true), PS(p, "bg")))),
+        "scan.start" => await ScanStartAsync(),
+        "scan.cancel" => ScanCancel(),
+        "scan.getLast" => ScanGetLast(),
+        "card.detail" => CardDetail(p),
+        "card.openTargetDir" => CardOpenTargetDir(p),
+        "card.exportItem" => CardExportItem(p),
+        "clean.execute" => await CleanExecuteAsync(p),
+        "report.get" => WebState.LastReport == null ? null : ReportDto(WebState.LastReport),
+        "quarantine.list" => QuarantineListDto(),
+        "quarantine.restoreAll" => QuarantineRestoreAll(p),
+        "quarantine.restoreEntry" => QuarantineRestoreEntry(p),
+        "quarantine.purge" => QuarantinePurge(p),
+        "quarantine.openDir" => OpenDir(WebState.Settings.QuarantineRoot),
+        "history.list" => HistoryList(),
+        "history.openDataDir" => OpenDir(WebState.DataDir),
+        "settings.get" => SettingsGet(),
+        "settings.save" => SettingsSave(p),
+        "settings.pickQuarantineDir" => PickQuarantineDir(),
+        "drives.list" => DrivesList(),
+        "analysis.start" => await AnalysisStartAsync(p),
+        "analysis.cancel" => AnalysisCancel(),
+        "analysis.getCurrent" => AnalysisState(),
+        "analysis.setSort" => AnalysisSetSort(p),
+        "analysis.children" => AnalysisChildren(p),
+        "analysis.localFiles" => AnalysisLocalFiles(p),
+        "file.icons" => FileIcons(p),
+        "folder.icons" => FolderIcons(p),
+        "analysis.setCurrent" => AnalysisSetCurrent(p),
+        "analysis.up" => AnalysisUp(),
+        "analysis.files" => AnalysisFiles(p),
+        "analysis.extStats" => new { rows = _analysis.ExtStats() },
+        "analysis.compare" => AnalysisCompare(),
+        "analysis.treemap" => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) },
+        "analysis.export" => AnalysisExport(p),
+        "analysis.pickFolder" => AnalysisPickFolder(),
+        "analysis.exportItem" => AnalysisExportItem(p),
+        "node.open" => NodeOpen(p),
+        "node.openInExplorer" => NodeOpenInExplorer(p),
+        "node.locateInExplorer" => NodeLocate(p),
+        "node.properties" => NodeProperties(p),
+        "node.rename" => NodeRename(p),
+        "node.deletePreview" => NodeDeletePreview(p),
+        "node.deleteCommit" => NodeDeleteCommit(p),
+        "node.sendToClean" => NodeSendToClean(p),
+        "sys.getState" => SystemSpace.GetState(),
+        "sys.setPageFile" => SystemSpace.SetPageFile(PS(p, "drive"), PS(p, "mode"), (long)PD(p, "initialMB"), (long)PD(p, "maxMB")),
+        "sys.setHibernate" => SystemSpace.SetHibernate(PB(p, "on")),
+        "sys.dismAnalyze" => await SystemSpace.DismAnalyzeAsync(),
+        "sys.dismCleanup" => await SystemSpace.DismCleanupAsync(PB(p, "resetBase")),
+        "ai.status" => AiStatus(),
+        "ai.interpretScan" => await AiInterpretScanAsync(),
+        "ai.ask" => await AiAskAsync(p),
+        "userfiles.get" => await UserFilesGetAsync(),
+        "userfiles.explain" => await UserFilesExplainAsync(),
+        "userfiles.sendToClean" => UserFilesSendToClean(p),
+        "residue.scan" => await ResidueScanAsync(),
+        "residue.explain" => await ResidueExplainAsync(),
+        "residue.manualUnlock" => ResidueManualUnlock(),
+        "residue.export" => ResidueExport(p),
+        "residue.sendToClean" => ResidueSendToClean(p),
+        "web.search" => WebSearchOpen(p),
+        "clipboard.setText" => ClipboardSet(p),
+        _ => throw new Exception($"未知方法：{method}")
+    };
+
+    private object WindowOp(Action a) { a(); return new { ok = true }; }
+
+    // ---------------- 前端异常上报 ----------------
+
+    private int _frontendErrorCount;
+
+    /// <summary>
+    /// 前端全局错误上报落点（app.logError）：window.onerror / unhandledrejection 抓到的
+    /// 异常写进宿主启动日志（[前端异常] 行），下次前端故障先看日志、不再靠猜。
+    /// 每进程最多记 50 条防日志被刷爆；单字段截断 2000 字防超长堆栈灌满日志。
+    /// </summary>
+    private object LogFrontendError(JsonElement p)
+    {
+        if (Interlocked.Increment(ref _frontendErrorCount) <= 50)
+        {
+            var kind = PS(p, "kind", "error");
+            var message = Truncate(PS(p, "message"), 2000);
+            var source = Truncate(PS(p, "source"), 500);
+            var stack = Truncate(PS(p, "stack"), 2000);
+            var text = $"[{kind}] {message}";
+            if (source.Length > 0) text += $"\r\n来源：{source}";
+            if (stack.Length > 0) text += $"\r\n{stack}";
+            StartupLog.FrontendError(text);
+        }
+        return new { ok = true };
+    }
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+
+    // ---------------- 应用 / 窗口 ----------------
+
+    private object AppInit() => new
+    {
+        version = Program.AppVersion,
+        isAdmin = WebCleanerService.IsElevated(),
+        launchedElevated = WebState.LaunchedElevated,
+        isMaximized = Ui(() => _form.WindowState == FormWindowState.Maximized),
+        darkTheme = WebState.ResolvedDark(),
+        themeFamily = WebState.ThemeFamilyNormalized,
+        themeMode = WebState.ThemeModeNormalized,
+        systemDark = WebState.SystemDark(),
+        dataDir = WebState.DataDir,
+        rulesSource = WebState.RulesSource,
+        elevationPolicy = WebState.ElevationPolicyNormalized
+    };
+
+    private object RelaunchAdmin()
+    {
+        try
+        {
+            WebCleanerService.RelaunchAsAdmin();
+            Ui(() => _form.Close());
+            return new { relaunched = true };
+        }
+        catch (Exception ex)
+        {
+            throw new Exception($"提权失败：{ex.Message}（可能在 UAC 弹窗中点了取消）");
+        }
+    }
+
+    private object ToggleMaximize()
+    {
+        Ui(() =>
+        {
+            _form.WindowState = _form.WindowState == FormWindowState.Maximized
+                ? FormWindowState.Normal : FormWindowState.Maximized;
+        });
+        return new { isMaximized = Ui(() => _form.WindowState == FormWindowState.Maximized) };
+    }
+
+    private object OpenDir(string path)
+    {
+        WebCleanerService.OpenInExplorer(path, selectFile: false);
+        return new { ok = true };
+    }
+
+    private object ClipboardSet(JsonElement p)
+    {
+        var text = PS(p, "text");
+        Ui(() => Clipboard.SetText(text));
+        return new { ok = true };
+    }
+
+    /// <summary>
+    /// 联网搜索（v0.2.3，用户提议）：只拿名字去百度/必应搜「这是什么」。
+    /// 隐私口径：前端只传名字，宿主再过一遍引擎的 NameOnly 剥目录——就算前端
+    /// 传来完整路径，出去的也只有文件名，绝不带路径与用户名。
+    /// </summary>
+    private object WebSearchOpen(JsonElement p)
+    {
+        var url = SystemSpaceLogic.BuildSearchUrl(PS(p, "engine"), PS(p, "name"))
+                  ?? throw new Exception("没有可搜的名字。");
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        return new { ok = true };
+    }
+
+    // ---------------- 首页 ----------------
+
+    private object GetHome()
+    {
+        var root = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+        var di = new DriveInfo(root);
+        var warnings = new List<string>();
+        if (WebState.QuarantineOnSystemDrive)
+            warnings.Add("隔离区在系统盘：文件移入隔离区不会立即释放空间，要等保留期满删除后才真正腾出。");
+        if (WebState.Settings.DryRun)
+            warnings.Add("当前是演习模式：扫描和清理都不会真的动文件。");
+        int skipped = WebState.LastScan.Count(i => CardCatalog.IsProcessSkipped(i, out _));
+        if (skipped > 0)
+            warnings.Add($"有 {skipped} 项因为对应程序正在运行被跳过了（关掉程序后重新扫描就能清）。");
+        int expired = WebState.Quarantine.ExpiredBatches(WebState.Settings.RetentionDays).Count;
+        if (expired > 0) warnings.Add($"有 {expired} 个隔离批次已过期，下次启动时自动清理。");
+
+        var lastClean = WebState.History.ReadAll().FirstOrDefault(h => h.Kind is "clean" or "clean-dryrun");
+        long t12 = 0;
+        if (WebState.LastScan.Count > 0)
+            t12 = WebState.LastScan.Where(i => i.Rule.Tier != Tier.Three).Sum(i => i.TotalSize);
+        return new
+        {
+            driveText = $"{root} 盘空间",
+            driveDetail = $"共 {Format.Bytes(di.TotalSize)} · 已用 {Format.Bytes(di.TotalSize - di.AvailableFreeSpace)} · 可用 {Format.Bytes(di.AvailableFreeSpace)}",
+            usedBytes = di.TotalSize - di.AvailableFreeSpace,
+            totalBytes = di.TotalSize,
+            usedPctText = $"{(di.TotalSize - di.AvailableFreeSpace) * 100.0 / di.TotalSize:F0}%",
+            totalText = Format.Bytes(di.TotalSize),
+            warnings,
+            lastCleanText = lastClean == null
+                ? "暂无清理记录。"
+                : $"{lastClean.TimeUtc.ToLocalTime():yyyy-MM-dd HH:mm} — {lastClean.Summary}",
+            quarantineText = $"隔离区：{WebState.Settings.QuarantineRoot}（保留 {WebState.Settings.RetentionDays} 天）",
+            hasScan = WebState.LastScan.Count > 0,
+            totalText2 = WebState.LastScan.Count == 0 ? "" :
+                $"可清理：放心清 {Format.Bytes(WebState.LastScan.Where(i => i.Rule.Tier == Tier.One).Sum(i => i.TotalSize))}；含需确认共 {Format.Bytes(t12)}（口径为实际文件字节数）",
+            dryRun = WebState.Settings.DryRun,
+            retentionDays = WebState.Settings.RetentionDays,
+            quarantineRoot = WebState.Settings.QuarantineRoot,
+            isAdmin = WebCleanerService.IsElevated()
+        };
+    }
+
+    // ---------------- 扫描 / 清理 ----------------
+
+    private async Task<object> ScanStartAsync()
+    {
+        if (_scanCts != null) throw new Exception("扫描正在进行中。");
+        _scanCts = new CancellationTokenSource();
+        try
+        {
+            var progress = new Progress<string>(s => Push("scan.progress", new { text = s }));
+            var result = await WebCleanerService.ScanAllAsync(_scanCts.Token, progress);
+            WebState.LastScan = result;
+            return new { cards = CardCatalog.Build(result, includeFiles: false) };
+        }
+        finally { _scanCts.Dispose(); _scanCts = null; }
+    }
+
+    private object ScanCancel() { _scanCts?.Cancel(); return new { ok = true }; }
+
+    private object ScanGetLast() => new
+    {
+        hasScan = WebState.LastScan.Count > 0,
+        cards = CardCatalog.Build(WebState.LastScan, includeFiles: false)
+    };
+
+    private object CardDetail(JsonElement p)
+    {
+        var ruleId = PS(p, "ruleId");
+        var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
+                   ?? throw new Exception("该项不在最近一次扫描结果里。");
+        var cards = CardCatalog.Build(new List<ItemScanResult> { item }, includeFiles: true);
+        return cards[0].Rows[0];
+    }
+
+    /// <summary>
+    /// 明细弹窗「导出给 AI 分析」（v0.3.4.1）：清理项的单项导出，与分析页
+    /// analysis.exportItem 同口径——报告由引擎 AiAdvisor.BuildRuleItemReport
+    /// 构建（同一模板头、同一 RedactUserPaths 脱敏），宿主只负责选保存位置
+    /// 与落盘；文件名与分析单项导出同式（单项占用报告-名称-时间）。
+    /// </summary>
+    private object CardExportItem(JsonElement p)
+    {
+        var ruleId = PS(p, "ruleId");
+        var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
+                   ?? throw new Exception("该项不在最近一次扫描结果里。");
+        bool redact = PB(p, "redact", true);
+        string safeName = string.Concat(item.Rule.Name.Select(c =>
+            Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+        string? file = Ui(() =>
+        {
+            using var dlg = new SaveFileDialog
+            {
+                Filter = "Markdown 文件|*.md",
+                FileName = $"单项占用报告-{safeName}-{DateTime.Now:yyyyMMdd-HHmm}.md"
+            };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+        });
+        if (file == null) return new { saved = false };
+        File.WriteAllText(file, AiAdvisor.BuildRuleItemReport(item, redact));
+        return new { saved = true, path = file };
+    }
+
+    /// <summary>
+    /// 明细弹窗「打开文件路径」：在资源管理器中打开该规则项的目标目录，不依赖文件清单
+    /// （被进程跳过、没有清单时也能用）。选目录逻辑：先按已扫描文件给各候选目录称重
+    /// （命中文件字节数最大者优先）；没有已扫描文件时取第一个真实存在的候选目录。
+    /// 候选来自规则 Targets：Root 展开环境变量，Sub 逐段解析（段内 * 通配枚举实际目录）。
+    /// 特殊项没有目录型 Targets 时给人话说明；候选全不存在时如实告知。
+    /// </summary>
+    private object CardOpenTargetDir(JsonElement p)
+    {
+        var ruleId = PS(p, "ruleId");
+        var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
+                   ?? throw new Exception("该项不在最近一次扫描结果里。");
+        var rule = item.Rule;
+        if (rule.Targets.Count == 0)
+            throw new Exception("这一项没有对应的文件夹（它走的是系统接口或只出报告）。");
+        var safety = new PathSafety();
+        var candidates = new List<string>();
+        foreach (var t in rule.Targets)
+        {
+            var root = safety.Expand(t.Root);
+            if (root == null) continue;
+            foreach (var dir in ResolveTargetDirs(root, t.Sub))
+                if (!candidates.Contains(dir, StringComparer.OrdinalIgnoreCase)) candidates.Add(dir);
+        }
+        var existing = candidates.Where(Directory.Exists).ToList();
+        if (existing.Count == 0)
+            throw new Exception("这个目录现在不存在（可能还没生成——相关程序运行过之后才会创建）。");
+        string pick = existing[0];
+        if (item.Files.Count > 0)
+        {
+            long best = -1;
+            foreach (var dir in existing)
+            {
+                var prefix = dir.EndsWith("\\") ? dir : dir + "\\";
+                long bytes = item.Files.Where(f => f.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).Sum(f => f.Size);
+                if (bytes > best) { best = bytes; pick = dir; }
+            }
+        }
+        WebCleanerService.OpenInExplorer(pick, selectFile: false);
+        return new { path = pick };
+    }
+
+    /// <summary>把 Root+Sub 解析成实际目录列表：Sub 按段走，含 * 的段枚举匹配的实际子目录。</summary>
+    private static List<string> ResolveTargetDirs(string root, string sub)
+    {
+        var current = new List<string> { root };
+        foreach (var seg in (sub ?? "").Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = new List<string>();
+            foreach (var dir in current)
+            {
+                if (seg.Contains('*'))
+                {
+                    try { next.AddRange(Directory.EnumerateDirectories(dir, seg)); } catch { }
+                }
+                else next.Add(Path.Combine(dir, seg));
+            }
+            current = next;
+            if (current.Count == 0) break;
+        }
+        return current;
+    }
+
+    private async Task<object> CleanExecuteAsync(JsonElement p)
+    {
+        var ids = new HashSet<string>(PList(p, "ruleIds"));
+        var selected = WebState.LastScan
+            .Where(i => ids.Contains(i.Rule.Id) && i.Rule.Tier != Tier.Three && i.DisabledReason == null)
+            .ToList();
+        if (selected.Count == 0) throw new Exception("还没有勾选任何可清理项。");
+        var progress = new Progress<string>(s => Push("clean.progress", new { text = s }));
+        var report = await WebCleanerService.CleanAsync(selected, WebState.Settings.DryRun, CancellationToken.None, progress);
+        WebState.LastReport = report;
+        return ReportDto(report);
+    }
+
+    private static object ReportDto(CleanReport r)
+    {
+        var lines = new List<string>
+        {
+            $"处理文件 {r.ProcessedFiles} 个，跳过 {r.SkippedFiles} 个。",
+            $"预计可释放（文件字节口径）：{Format.Bytes(r.EstimatedBytes)}。隔离区位于系统盘时，空间在隔离到期删除后才真正释放，两个数字不一致以实测差为准。"
+        };
+        if (!string.IsNullOrEmpty(r.BatchId))
+            lines.Add($"隔离批次：{r.BatchId}（保留 {WebState.Settings.RetentionDays} 天，可在隔离区还原）");
+        lines.AddRange(r.Notes);
+        // 跳过项按原因归类的人话行（占用/无权限/已不存在）：走普通行样式，不进红字失败区；
+        // 英文异常原文只进诊断日志（见 WebCleanerService.CleanAsync 的归类与落盘）。
+        var skipLines = r.SkipSummaryLines();
+        var summary = r.DryRun
+            ? $"演习完成：共 {r.ProcessedFiles} 个文件本应被移入隔离区（实际未动任何文件）。"
+            : $"实际释放空间（清理前后可用空间差）：{Format.Bytes(r.MeasuredFreedBytes ?? 0)}";
+        return new { summary, lines, skipLines, failures = r.Failures, dryRun = r.DryRun, batchId = r.BatchId };
+    }
+
+    // ---------------- 隔离区 ----------------
+
+    private QuarantineBatch? FindBatch(string id)
+        => WebState.Quarantine.ListBatches().FirstOrDefault(b => b.BatchId == id);
+
+    private static string HumanTime(DateTime utc)
+    {
+        var local = utc.ToLocalTime();
+        var today = DateTime.Today;
+        if (local.Date == today) return $"今天 {local:HH:mm}";
+        if (local.Date == today.AddDays(-1)) return $"昨天 {local:HH:mm}";
+        if (local.Year == today.Year) return local.ToString("MM-dd HH:mm");
+        return local.ToString("yyyy-MM-dd HH:mm");
+    }
+
+    private object QuarantineListDto()
+    {
+        var batches = WebState.Quarantine.ListBatches();
+        long total = batches.Sum(b => b.TotalSize);
+        string summary = $"隔离区总量 {Format.Bytes(total)} / 上限 {WebState.Settings.QuarantineCapGB:F0} GB · 位置 {WebState.Settings.QuarantineRoot} · 保留 {WebState.Settings.RetentionDays} 天";
+        if (total > WebState.Settings.QuarantineCapGB * 1024 * 1024 * 1024)
+            summary += "（已超上限，下次清理时会优先清掉最旧的批次）";
+        var now = DateTime.UtcNow;
+        int retention = WebState.Settings.RetentionDays;
+        return new
+        {
+            summary,
+            batches = batches.Select(b =>
+            {
+                var expires = b.ExpiresUtc(retention);
+                int daysLeft = (int)Math.Ceiling((expires - now).TotalDays);
+                return new
+                {
+                    id = b.BatchId,
+                    createdText = b.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+                    humanTime = HumanTime(b.CreatedUtc),
+                    source = b.Source,
+                    count = b.Entries.Count(e => e.Status == "Quarantined"),
+                    sizeText = Format.Bytes(b.TotalSize),
+                    totalSize = b.TotalSize,
+                    expiresText = expires.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+                    daysLeftText = daysLeft > 0 ? $"还能留 {daysLeft} 天" : daysLeft == 0 ? "今天到期" : $"已过期 {-daysLeft} 天",
+                    entries = b.Entries.Where(e => e.Status == "Quarantined").Select(e => new
+                    {
+                        id = e.Id,
+                        path = e.OriginalPath,
+                        sizeText = Format.Bytes(e.Size),
+                        size = e.Size,
+                        ruleName = e.RuleName
+                    }).ToList()
+                };
+            }).ToList()
+        };
+    }
+
+    private object QuarantineRestoreAll(JsonElement p)
+    {
+        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
+        var o = WebState.Quarantine.Restore(b);
+        WebState.History.Append(new HistoryStore.Record
+        {
+            TimeUtc = DateTime.UtcNow,
+            Kind = "restore",
+            Summary = $"隔离区整批还原 {b.BatchId}：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}",
+            BatchId = b.BatchId
+        });
+        return new
+        {
+            message = $"还原完成：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}。" + (o.Messages.Count > 0 ? "\n" + string.Join("\n", o.Messages.Take(3)) : ""),
+            list = QuarantineListDto()
+        };
+    }
+
+    private object QuarantineRestoreEntry(JsonElement p)
+    {
+        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
+        var entry = b.Entries.FirstOrDefault(e => e.Id == PS(p, "entryId")) ?? throw new Exception("该文件记录不存在。");
+        var o = WebState.Quarantine.Restore(b, new[] { entry.Id });
+        WebState.History.Append(new HistoryStore.Record
+        {
+            TimeUtc = DateTime.UtcNow,
+            Kind = "restore",
+            Summary = $"隔离区还原：{entry.OriginalPath}（批次 {b.BatchId}）",
+            BatchId = b.BatchId
+        });
+        return new
+        {
+            message = o.Restored > 0 ? "已还原。" : "还原失败：" + string.Join("；", o.Messages.Take(2)),
+            list = QuarantineListDto()
+        };
+    }
+
+    private object QuarantinePurge(JsonElement p)
+    {
+        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
+        try { WebState.Quarantine.Purge(b); }
+        catch (Exception ex) { throw new Exception($"删除失败：{ex.Message}"); }
+        WebState.History.Append(new HistoryStore.Record
+        {
+            TimeUtc = DateTime.UtcNow,
+            Kind = "purge",
+            Summary = $"隔离区彻底删除批次 {b.BatchId}（{Format.Bytes(b.TotalSize)}）",
+            Bytes = b.TotalSize,
+            BatchId = b.BatchId
+        });
+        return new { message = "已彻底删除。", list = QuarantineListDto() };
+    }
+
+    // ---------------- 历史 ----------------
+
+    private object HistoryList()
+    {
+        var records = WebState.History.ReadAll().Take(200).ToList();
+        return new
+        {
+            rows = records.Select(h => new
+            {
+                timeText = h.TimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                humanTime = HumanTime(h.TimeUtc),
+                kind = h.Kind,
+                kindText = h.Kind switch
+                {
+                    "scan" => "扫描", "clean" => "清理", "clean-dryrun" => "演习清理",
+                    "restore" => "还原", "purge" => "彻底删除", "rename" => "重命名",
+                    "residue" => "残留识别",
+                    "pagefile" => "虚拟内存", "hibernate" => "休眠开关", "dism" => "组件清理", _ => h.Kind
+                },
+                summary = h.Summary,
+                batchId = h.BatchId,
+                details = h.Details
+            }).ToList()
+        };
+    }
+
+    // ---------------- 设置 ----------------
+
+    private object SettingsGet() => new
+    {
+        quarantineRoot = WebState.Settings.QuarantineRoot,
+        retentionDays = WebState.Settings.RetentionDays,
+        capGB = WebState.Settings.QuarantineCapGB,
+        tempAgeHours = WebState.Settings.TempAgeHours,
+        logAgeDays = WebState.Settings.LogAgeDays,
+        bigFileThresholdMB = WebState.Settings.BigFileThresholdMB,
+        dryRun = WebState.Settings.DryRun,
+        darkTheme = WebState.ResolvedDark(),
+        themeFamily = WebState.ThemeFamilyNormalized,
+        themeMode = WebState.ThemeModeNormalized,
+        systemDark = WebState.SystemDark(),
+        elevationPolicy = WebState.ElevationPolicyNormalized,
+        quarantineOnSystemDrive = WebState.QuarantineOnSystemDrive,
+        rulesSource = WebState.RulesSource,
+        dataDir = WebState.DataDir,
+        // 内置 AI（v0.3.0）：只回地址/模型/「有没有 Key」，Key 本身永不回前端
+        aiBaseUrl = WebState.Settings.AiBaseUrl,
+        aiModel = WebState.Settings.AiModel,
+        aiHasKey = AiService.HasKey,
+        aiRedact = WebState.Settings.AiRedactPaths
+    };
+
+    private object SettingsSave(JsonElement p)
+    {
+        var s = WebState.Settings;
+        var root = PS(p, "quarantineRoot");
+        if (!string.IsNullOrWhiteSpace(root)) s.QuarantineRoot = root.Trim();
+        s.RetentionDays = Math.Clamp(PI(p, "retentionDays", s.RetentionDays), 1, 30);
+        double cap = PD(p, "capGB", s.QuarantineCapGB);
+        if (cap > 0) s.QuarantineCapGB = cap;
+        double tempAge = PD(p, "tempAgeHours", s.TempAgeHours);
+        if (tempAge >= 0) s.TempAgeHours = tempAge;
+        double logAge = PD(p, "logAgeDays", s.LogAgeDays);
+        if (logAge >= 0) s.LogAgeDays = logAge;
+        long bigFile = (long)PD(p, "bigFileThresholdMB", s.BigFileThresholdMB);
+        if (bigFile > 0) s.BigFileThresholdMB = bigFile;
+        s.DryRun = PB(p, "dryRun", s.DryRun);
+        // 多主题（v0.2.4）：带 themeMode/themeFamily 的保存以它们为准；只带老字段
+        // darkTheme 的保存（老前端）折算成显式 dark/light 模式，两种写法不打架。
+        var fam = PS(p, "themeFamily");
+        if (Array.IndexOf(WebState.ThemeFamilies, fam) >= 0) s.ThemeFamily = fam;
+        var mode = PS(p, "themeMode");
+        if (mode is "dark" or "light" or "system") s.ThemeMode = mode;
+        else if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("darkTheme", out _))
+            s.ThemeMode = PB(p, "darkTheme", s.DarkTheme) ? "dark" : "light";
+        // DarkTheme 同步为实际生效明暗：WPF 版与老逻辑读到的永远是用户正看到的样子。
+        s.DarkTheme = WebState.ResolvedDark();
+        var policy = PS(p, "elevationPolicy");
+        if (policy is "ask" or "auto" or "never") s.ElevationPolicy = policy;
+        // 内置 AI（v0.3.0）：地址/模型留空表示不改；Key 留空表示不改、aiClearKey
+        // 才清除；新 Key 经 DPAPI 加密后落盘，明文不进 settings.json。
+        var aiUrl = PS(p, "aiBaseUrl");
+        if (!string.IsNullOrWhiteSpace(aiUrl)) s.AiBaseUrl = aiUrl.Trim();
+        var aiModel = PS(p, "aiModel");
+        if (!string.IsNullOrWhiteSpace(aiModel)) s.AiModel = aiModel.Trim();
+        if (PB(p, "aiClearKey")) AiService.ClearKey();
+        else
+        {
+            var aiKey = PS(p, "aiApiKey");
+            if (!string.IsNullOrWhiteSpace(aiKey)) AiService.SetKey(aiKey);
+        }
+        s.AiRedactPaths = PB(p, "aiRedact", s.AiRedactPaths);
+        WebState.SaveSettings();
+        string msg = "已保存。" + (WebState.QuarantineOnSystemDrive ? " 注意：隔离区在系统盘，移入不会立即释放空间。" : "");
+        return new { message = msg, settings = SettingsGet() };
+    }
+
+    private object PickQuarantineDir()
+    {
+        string? picked = Ui(() =>
+        {
+            using var dlg = new FolderBrowserDialog { SelectedPath = WebState.Settings.QuarantineRoot };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.SelectedPath : null;
+        });
+        return new { path = picked };
+    }
+
+    private object DrivesList()
+    {
+        var sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
+        return new
+        {
+            drives = DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => new
+            {
+                name = d.Name,
+                isSystem = string.Equals(d.Name, sysRoot, StringComparison.OrdinalIgnoreCase)
+            }).ToList()
+        };
+    }
+
+    // ---------------- 空间分析 ----------------
+
+    private async Task<object> AnalysisStartAsync(JsonElement p)
+    {
+        if (_analysisCts != null) throw new Exception("分析正在进行中。");
+        _analysisCts = new CancellationTokenSource();
+        try
+        {
+            await _analysis.StartAsync(PS(p, "drive", "C:\\"), _analysisCts.Token);
+            return AnalysisState();
+        }
+        finally { _analysisCts.Dispose(); _analysisCts = null; }
+    }
+
+    private object AnalysisCancel() { _analysisCts?.Cancel(); return new { ok = true }; }
+
+    private object AnalysisState()
+    {
+        if (!_analysis.HasResult || _analysis.Current == null) return new { hasResult = false };
+        var cur = _analysis.Current;
+        var crumbs = new List<object>();
+        var chain = new List<DirNode>();
+        for (var n = cur; n != null; n = n.Parent) chain.Add(n);
+        chain.Reverse();
+        foreach (var n in chain) crumbs.Add(new { name = n.Name, path = n.FullPath });
+        return new
+        {
+            hasResult = true,
+            drive = _analysis.Drive,
+            routeNote = _analysis.RouteNote,
+            current = _analysis.DirDtoOf(cur, isRoot: _analysis.DriveRoot != null && ReferenceEquals(cur, _analysis.DriveRoot)),
+            currentPath = cur.FullPath,
+            canUp = _analysis.CanGoUp,
+            crumbs,
+            sortKey = _analysis.SortKey,
+            sortDesc = _analysis.SortDesc,
+            children = _analysis.ChildrenDtos(cur)
+        };
+    }
+
+    private object AnalysisSetSort(JsonElement p)
+    {
+        if (_analysis.Current == null) throw new Exception("还没有分析结果。");
+        var (key, desc) = _analysis.ClickSort(PS(p, "key", "size"));
+        return new { sortKey = key, sortDesc = desc, children = _analysis.ChildrenDtos(_analysis.Current) };
+    }
+
+    private object AnalysisChildren(JsonElement p)
+    {
+        var node = _analysis.FindDir(PS(p, "path")) ?? throw new Exception("目录不在当前分析结果里。");
+        return new { rows = _analysis.ChildrenDtos(node) };
+    }
+
+    private object AnalysisLocalFiles(JsonElement p)
+    {
+        var node = _analysis.FindDir(PS(p, "path")) ?? throw new Exception("目录不在当前分析结果里。");
+        return new { rows = _analysis.LocalFilesOf(node) };
+    }
+
+    /// <summary>
+    /// 文件真图标（v0.2.6）：前端按行懒批量来要（items=[{key,ext,path}]），宿主按
+    /// 扩展名取系统关联图标、exe 取自身图标；取不到回 Data=null，前端保留通用符号。
+    /// </summary>
+    private object FileIcons(JsonElement p)
+    {
+        var items = new List<(string Key, string Ext, string Path)>();
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var el in arr.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.Object)
+                    items.Add((PS(el, "key"), PS(el, "ext"), PS(el, "path")));
+        return new { items = AppIcons.GetFileIcons(items) };
+    }
+
+    /// <summary>文件夹代表图标（v0.2.6）：items=[{key,exePath}]，取代表 exe 的自身图标。</summary>
+    private object FolderIcons(JsonElement p)
+    {
+        var items = new List<(string Key, string ExePath)>();
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var el in arr.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.Object)
+                    items.Add((PS(el, "key"), PS(el, "exePath")));
+        return new { items = AppIcons.GetFolderIcons(items) };
+    }
+
+    private object AnalysisSetCurrent(JsonElement p)
+    {
+        if (!_analysis.SetCurrent(PS(p, "path"))) throw new Exception("目录不在当前分析结果里。");
+        return AnalysisState();
+    }
+
+    private object AnalysisUp()
+    {
+        _analysis.GoUp();
+        return AnalysisState();
+    }
+
+    private object AnalysisFiles(JsonElement p)
+    {
+        // ext 契约（v0.2.0.4 修正）：参数缺失或为 null ＝ 不过滤；字符串（含空串）＝ 按此
+        // 扩展名过滤，空串专指「无扩展名」——旧写法把空串折叠成 null，扩展名统计里
+        // 点「(无)」那一行永远筛不出东西。
+        string? ext = null;
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("ext", out var ev)
+            && ev.ValueKind == JsonValueKind.String)
+            ext = ev.GetString();
+        var (rows, note) = _analysis.Files(PB(p, "bigOnly"), ext);
+        return new { rows, note };
+    }
+
+    /// <summary>空间对比（v0.2.5）：本次快照与上一份的「谁长大了」榜，直接回 CompareDto（形状在契约脚本 SHAPES 声明）。</summary>
+    private object AnalysisCompare() => _analysis.BuildCompare();
+
+    private object AnalysisExport(JsonElement p)
+    {
+        if (!_analysis.HasResult) throw new Exception("还没有分析结果。");
+        // AI 可读报告（v0.2.3）：Markdown 单文件、文件名带日期；脱敏默认开，
+        // 前端开关可关（PB 默认值与前端 checkbox 的默认勾选一致）。
+        bool redact = PB(p, "redact", true);
+        string? file = Ui(() =>
+        {
+            using var dlg = new SaveFileDialog
+            {
+                Filter = "Markdown 文件|*.md",
+                FileName = $"C盘占用报告-{DateTime.Now:yyyyMMdd-HHmm}.md"
+            };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+        });
+        if (file == null) return new { saved = false };
+        _analysis.ExportTo(file, redact);
+        return new { saved = true, path = file };
+    }
+
+    /// <summary>自定义文件夹分析（v0.3.2）：系统文件夹选择框，选中回路径、取消回 null（前端回落原选择）。</summary>
+    private object AnalysisPickFolder()
+    {
+        string? picked = Ui(() =>
+        {
+            using var dlg = new FolderBrowserDialog { Description = "选一个文件夹，以它为根开始分析", UseDescriptionForTitle = true };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.SelectedPath : null;
+        });
+        return new { path = picked };
+    }
+
+    /// <summary>单项导出给 AI（v0.3.2）：保存对话框选位置后写单项小报告；回形状与 analysis.export 一致。</summary>
+    private object AnalysisExportItem(JsonElement p)
+    {
+        if (!_analysis.HasResult) throw new Exception("还没有分析结果。");
+        string path = PS(p, "path");
+        bool isDir = PB(p, "isDir");
+        bool redact = PB(p, "redact", true);
+        string itemName = Path.GetFileName(path.TrimEnd('\\'));
+        if (itemName.Length == 0) itemName = "根目录";
+        string? file = Ui(() =>
+        {
+            using var dlg = new SaveFileDialog
+            {
+                Filter = "Markdown 文件|*.md",
+                FileName = $"单项占用报告-{itemName}-{DateTime.Now:yyyyMMdd-HHmm}.md"
+            };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+        });
+        if (file == null) return new { saved = false };
+        _analysis.ExportItemTo(file, path, isDir, redact);
+        return new { saved = true, path = file };
+    }
+
+    // ---------------- 内置 AI（v0.3.0） ----------------
+
+    private object AiStatus() => new
+    {
+        configured = AiService.Configured,
+        hasKey = AiService.HasKey,
+        baseUrl = WebState.Settings.AiBaseUrl,
+        model = WebState.Settings.AiModel,
+        redact = WebState.Settings.AiRedactPaths
+    };
+
+    /// <summary>落点 A：解读最近一次扫描。没扫描/没配置/调用失败都回结构化结果，前端就地展示，不弹错。</summary>
+    private async Task<object> AiInterpretScanAsync()
+    {
+        var r = await AiService.InterpretScanAsync();
+        return new { configured = AiService.Configured, ok = r.Ok, text = r.Text, error = r.Error, conflicts = r.Conflicts };
+    }
+
+    private static object AskDto(AiService.AskResult r) => new
+    {
+        configured = AiService.Configured,
+        ok = r.Ok,
+        text = r.Text,
+        error = r.Error,
+        verdictLevel = r.Verdict.Level.ToString(),
+        verdictText = r.Verdict.Text,
+        conflict = r.Conflict,
+        conflictNote = r.ConflictNote
+    };
+
+    /// <summary>
+    /// 落点 B：选中行提问。kind=rule 查最近扫描的规则项；kind=path 用空间分析
+    /// 的模型数据（不在模型里则回落文件系统现查）。verdict 永远由引擎规则算，
+    /// 与 AI 回答分开回前端——冲突时前端以 verdict 为准并标注。
+    /// </summary>
+    private async Task<object> AiAskAsync(JsonElement p)
+    {
+        if (PS(p, "kind") == "rule")
+        {
+            var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == PS(p, "ruleId"))
+                       ?? throw new Exception("该项不在最近一次扫描结果里。");
+            return AskDto(await AiService.AskRuleAsync(item));
+        }
+        var path = PS(p, "path");
+        bool isDir = PB(p, "isDir");
+        long size = 0;
+        int fileCount = 0, dirCount = 0;
+        string typeName = "", timeText = "";
+        var t = _analysis.TargetOf(path, isDir);
+        if (t?.Dir is { } d)
+        {
+            size = d.TotalSize; fileCount = d.FileCount; dirCount = d.DirCount;
+            timeText = d.LastWriteUtc == DateTime.MinValue ? "" : d.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        }
+        else if (t?.File is { } f)
+        {
+            size = f.Size; typeName = SpaceAnalyzer.TypeNameOf(f.Extension);
+            timeText = f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        }
+        else if (isDir && Directory.Exists(path))
+        {
+            var (files, _) = Scanner.CollectTreeFiles(path);
+            size = files.Sum(x => x.Size); fileCount = files.Count;
+        }
+        else if (!isDir && File.Exists(path))
+        {
+            var fi = new FileInfo(path);
+            size = fi.Length; typeName = SpaceAnalyzer.TypeNameOf(fi.Extension);
+            timeText = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm");
+        }
+        return AskDto(await AiService.AskPathAsync(path, isDir, size, fileCount, dirCount, typeName, timeText));
+    }
+
+    // ---------------- 用户文件区（v0.3.0） ----------------
+
+    private List<AiService.UserFolderInfo>? _userFolders;
+
+    private object UserFilesDto() => new
+    {
+        configured = AiService.Configured,
+        unlocked = AiService.UserFilesUnlocked,
+        folders = (_userFolders ?? new List<AiService.UserFolderInfo>()).Select(f => new
+        {
+            label = f.Label,
+            rootPath = f.RootPath,
+            totalSize = f.TotalSize,
+            totalText = Format.Bytes(f.TotalSize),
+            items = f.Items.Select(i => new
+            {
+                path = i.Path, name = i.Name, isDir = i.IsDir,
+                size = i.Size, sizeText = Format.Bytes(i.Size), timeText = i.TimeText
+            }).ToList()
+        }).ToList()
+    };
+
+    private async Task<object> UserFilesGetAsync()
+    {
+        _userFolders ??= await AiService.ScanUserFoldersAsync();
+        return UserFilesDto();
+    }
+
+    private async Task<object> UserFilesExplainAsync()
+    {
+        _userFolders ??= await AiService.ScanUserFoldersAsync();
+        var call = await AiService.ExplainUserFilesAsync(_userFolders);
+        return new { configured = AiService.Configured, ok = call.Ok, text = call.Text, error = call.Error, unlocked = AiService.UserFilesUnlocked };
+    }
+
+    private object UserFilesSendToClean(JsonElement p)
+    {
+        var (ok, error, count) = AiService.SendUserFilesToClean(PList(p, "paths"));
+        if (!ok) throw new Exception(error);
+        return new { ok = true, count };
+    }
+
+    // ---------------- 残留识别（v0.3.4） ----------------
+
+    private CancellationTokenSource? _residueCts;
+
+    /// <summary>残留扫描结果 DTO：疑似残留全列（可勾选，解锁前禁用）、有主只报
+    /// 大户（≥100 MB，最多 30 个，不可勾选）、系统组件只给计数。在装清单与有主
+    /// 的全量名单都不出宿主——前端只拿到它需要展示的这些。</summary>
+    private object ResidueDto()
+    {
+        var all = ResidueService.LastResidue;
+        var orphans = all.Where(r => r.Kind == ResidueKind.Orphan).ToList();
+        var owned = all.Where(r => r.Kind == ResidueKind.Owned).ToList();
+        return new
+        {
+            hasScan = true,
+            unlocked = ResidueService.ResidueUnlocked,
+            unlockVia = ResidueService.ResidueUnlockVia,
+            orphans = orphans.Select(r => new
+            {
+                path = r.Path, name = r.Name, rootLabel = r.RootLabel,
+                size = r.Size, sizeText = Format.Bytes(r.Size), fileCount = r.FileCount
+            }).ToList(),
+            orphanTotalText = Format.Bytes(orphans.Sum(r => r.Size)),
+            ownedBig = owned.Where(r => r.Size >= 100L * 1024 * 1024).Take(30).Select(r => new
+            {
+                path = r.Path, name = r.Name, rootLabel = r.RootLabel,
+                size = r.Size, sizeText = Format.Bytes(r.Size), matchedApp = r.MatchedApp
+            }).ToList(),
+            ownedCount = owned.Count,
+            ownedTotalText = Format.Bytes(owned.Sum(r => r.Size)),
+            systemCount = all.Count(r => r.Kind == ResidueKind.SystemComponent)
+        };
+    }
+
+    private async Task<object> ResidueScanAsync()
+    {
+        if (_residueCts != null) throw new Exception("残留扫描正在进行中。");
+        _residueCts = new CancellationTokenSource();
+        try
+        {
+            var progress = new Progress<string>(s => Push("residue.progress", new { text = s }));
+            await ResidueService.ScanResidueAsync(_residueCts.Token, progress);
+            return ResidueDto();
+        }
+        finally { _residueCts.Dispose(); _residueCts = null; }
+    }
+
+    private async Task<object> ResidueExplainAsync()
+    {
+        var call = await ResidueService.ExplainResidueAsync();
+        return new { configured = AiService.Configured, ok = call.Ok, text = call.Text, error = call.Error, unlocked = ResidueService.ResidueUnlocked };
+    }
+
+    private object ResidueSendToClean(JsonElement p)
+    {
+        var (ok, error, count) = ResidueService.SendResidueToClean(PList(p, "paths"));
+        if (!ok) throw new Exception(error);
+        return new { ok = true, count };
+    }
+
+    /// <summary>
+    /// 手动解锁（v0.3.4.4，用户裁决）：前端已弹平话确认（认错可能、丢设置/
+    /// 存档、先进隔离区可还原），用户确认后才调这里；把关在 ResidueService
+    /// （引擎纯函数判定这批结果配不配解锁）。成功回最新 DTO，前端据此重绘。
+    /// </summary>
+    private object ResidueManualUnlock()
+    {
+        var (ok, error) = ResidueService.ManualUnlock();
+        if (!ok) throw new Exception(error);
+        return ResidueDto();
+    }
+
+    /// <summary>
+    /// 残留页「导出给 AI 分析」（v0.3.4.4）：与分析导出、清理项单项导出同
+    /// 口径——报告由引擎 AiAdvisor.BuildResidueReport 构建（同一模板头、
+    /// 同一 RedactUserPaths 脱敏；在装清单不进报告，引擎侧已把关），宿主
+    /// 只负责选保存位置与落盘；文件名与单项导出同式（名称-时间）。
+    /// </summary>
+    private object ResidueExport(JsonElement p)
+    {
+        if (ResidueService.LastResidue.Count == 0)
+            throw new Exception("还没有残留扫描结果：先点「扫描残留」。");
+        bool redact = PB(p, "redact", true);
+        string? file = Ui(() =>
+        {
+            using var dlg = new SaveFileDialog
+            {
+                Filter = "Markdown 文件|*.md",
+                FileName = $"残留识别报告-{DateTime.Now:yyyyMMdd-HHmm}.md"
+            };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+        });
+        if (file == null) return new { saved = false };
+        File.WriteAllText(file, AiAdvisor.BuildResidueReport(ResidueService.LastResidue, redact));
+        return new { saved = true, path = file };
+    }
+
+    // ---------------- 节点操作 ----------------
+
+    private NodeTarget NodeTargetOf(JsonElement p)
+        => _analysis.TargetOf(PS(p, "path"), PB(p, "isDir")) ?? throw new Exception("该项已不在当前分析结果里。");
+
+    private object NodeOpen(JsonElement p)
+    {
+        var t = NodeTargetOf(p);
+        var (ok, err) = _analysis.OpenNode(t);
+        if (!ok) throw new Exception(err ?? "打开失败。");
+        return new { navigated = t.IsDir, state = t.IsDir ? AnalysisState() : null };
+    }
+
+    private object NodeOpenInExplorer(JsonElement p)
+    {
+        var t = NodeTargetOf(p);
+        if (t.IsDir) WebCleanerService.OpenInExplorer(t.FullPath, selectFile: false);
+        else
+        {
+            var parent = Path.GetDirectoryName(t.FullPath);
+            if (parent != null) WebCleanerService.OpenInExplorer(parent, selectFile: false);
+        }
+        return new { ok = true };
+    }
+
+    private object NodeLocate(JsonElement p)
+    {
+        NodeOps.LocateInExplorer(PS(p, "path"));
+        return new { ok = true };
+    }
+
+    private object NodeProperties(JsonElement p)
+    {
+        var t = NodeTargetOf(p);
+        var hwnd = Ui(() => _form.Handle);
+        if (NodeOps.TryShowSystemProperties(hwnd, t.FullPath)) return new { shown = true };
+        return new { shown = false, infoText = NodeOps.BuildInfoText(t) };
+    }
+
+    private object NodeRename(JsonElement p)
+    {
+        var r = _analysis.Rename(PS(p, "path"), PB(p, "isDir"), PS(p, "newName"));
+        if (!r.Ok) throw new Exception(r.Error ?? "重命名失败。");
+        return new { newPath = r.NewPath, state = AnalysisState() };
+    }
+
+    private object NodeDeletePreview(JsonElement p)
+    {
+        var r = _analysis.DeletePreview(PS(p, "path"), PB(p, "isDir"));
+        if (r.RemovedFromModel) return new { removedFromModel = true, message = r.Error, state = AnalysisState() };
+        if (!r.Ok) throw new Exception(r.Error ?? "无法删除。");
+        // path/retentionDays 供前端拼防误删确认框（完整路径＋大小＋后果，v0.2.3 第 5 项口径）
+        return new { token = r.Token, count = r.Count, total = r.Total, totalText = Format.Bytes(r.Total), message = r.Message, path = PS(p, "path"), retentionDays = WebState.Settings.RetentionDays };
+    }
+
+    private object NodeDeleteCommit(JsonElement p)
+    {
+        var r = _analysis.DeleteCommit(PS(p, "token"));
+        if (!r.Ok) throw new Exception(r.Error ?? "删除失败。");
+        return new { moved = r.Moved, failed = r.Failed, errors = r.Errors ?? new List<string>(), state = AnalysisState() };
+    }
+
+    private object NodeSendToClean(JsonElement p)
+    {
+        var r = _analysis.SendToClean(PS(p, "path"), PB(p, "isDir"));
+        if (!r.Ok) throw new Exception(r.Error ?? "无法送去清理。");
+        return new { ok = true };
+    }
+}

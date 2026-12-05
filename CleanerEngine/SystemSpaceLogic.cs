@@ -1,0 +1,174 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace CleanerEngine;
+
+/// <summary>
+/// 「系统空间」功能的纯逻辑（v0.2.3）：页面文件配置的解析/组装、DISM 分析输出的
+/// 解析、联网搜索 URL 的构建。全部无副作用、可离线断言；真正的注册表读写、
+/// powercfg/DISM 进程调用在宿主 SystemSpace 里，口径都以这里的函数为准。
+/// 红线：这里只处理系统官方接口的数据格式（注册表 PagingFiles 多字符串、
+/// DISM 文本输出），不涉及注册表清理、不碰驱动。
+/// </summary>
+public static class SystemSpaceLogic
+{
+    // ---------------- 页面文件（注册表 PagingFiles） ----------------
+
+    /// <summary>一条页面文件配置：盘符（如 "C:"）、初始/最大 MB；0/0 = 系统托管。</summary>
+    public sealed record PageFileEntry(string Drive, long InitialMB, long MaxMB)
+    {
+        public bool IsManaged => InitialMB == 0 && MaxMB == 0;
+    }
+
+    /// <summary>
+    /// 解析 PagingFiles（REG_MULTI_SZ）的每一行："C:\pagefile.sys 1024 4096"。
+    /// 数字缺失按 0/0（系统托管）；盘符取路径根并统一成 "C:" 形态；
+    /// 解析不了的行跳过（不猜、不造数据）。
+    /// </summary>
+    public static List<PageFileEntry> ParsePageFileEntries(IEnumerable<string> rawLines)
+    {
+        var list = new List<PageFileEntry>();
+        foreach (var raw in rawLines)
+        {
+            var line = (raw ?? "").Trim();
+            if (line.Length == 0) continue;
+            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var drive = DriveOfPath(parts[0]);
+            if (drive == null) continue;
+            long init = 0, max = 0;
+            if (parts.Length >= 2) long.TryParse(parts[1], out init);
+            if (parts.Length >= 3) long.TryParse(parts[2], out max);
+            if (init < 0) init = 0;
+            if (max < 0) max = 0;
+            list.Add(new PageFileEntry(drive, init, max));
+        }
+        return list;
+    }
+
+    /// <summary>"C:\pagefile.sys" → "C:"；相对路径/无盘符返回 null。</summary>
+    public static string? DriveOfPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.Length < 2 || path[1] != ':') return null;
+        return char.ToUpperInvariant(path[0]) + ":";
+    }
+
+    /// <summary>组装一行 PagingFiles："C:\pagefile.sys 1024 4096"（托管 = 0 0）。</summary>
+    public static string FormatPageFileEntry(PageFileEntry e) => $"{e.Drive}\\pagefile.sys {e.InitialMB} {e.MaxMB}";
+
+    /// <summary>自定义大小校验：初始 ≥1 MB、最大 ≥初始、上限 1TB（防单位误填）。</summary>
+    public static bool ValidateCustomSize(long initialMB, long maxMB, out string error)
+    {
+        error = "";
+        if (initialMB < 1) { error = "初始大小至少填 1 MB（想交给系统管就选「系统托管」）。"; return false; }
+        if (maxMB < initialMB) { error = "最大大小不能小于初始大小。"; return false; }
+        if (maxMB > 1024 * 1024) { error = "最大大小超过了 1 TB，多半是单位填错了（这里填的是 MB）。"; return false; }
+        return true;
+    }
+
+    /// <summary>替换/新增某盘的条目（同盘旧条目被替换），返回新列表（不改入参）。</summary>
+    public static List<PageFileEntry> SetEntry(IReadOnlyList<PageFileEntry> current, PageFileEntry entry)
+    {
+        var list = current.Where(e => !string.Equals(e.Drive, entry.Drive, StringComparison.OrdinalIgnoreCase)).ToList();
+        list.Add(entry);
+        return list.OrderBy(e => e.Drive, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>移除某盘的条目，返回新列表（不改入参）。</summary>
+    public static List<PageFileEntry> RemoveEntry(IReadOnlyList<PageFileEntry> current, string drive)
+        => current.Where(e => !string.Equals(e.Drive, drive, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    // ---------------- DISM 组件存储分析输出解析 ----------------
+
+    public sealed class DismAnalyzeInfo
+    {
+        public long? ActualSizeBytes { get; set; }
+        public long? SharedSizeBytes { get; set; }
+        public long? BackupSizeBytes { get; set; }
+        public long? CacheSizeBytes { get; set; }
+        public int? ReclaimablePackages { get; set; }
+        public bool? CleanupRecommended { get; set; }
+    }
+
+    /// <summary>
+    /// 解析 DISM /AnalyzeComponentStore 的输出。宿主调用时带 /English 强制英文，
+    /// 这里英文为主、中文为兜底（用户在别处手动跑的中文输出也能读）；
+    /// 读不到的字段留 null，绝不编数字。
+    /// </summary>
+    public static DismAnalyzeInfo ParseDismAnalyze(string output)
+    {
+        var info = new DismAnalyzeInfo();
+        if (string.IsNullOrWhiteSpace(output)) return info;
+        info.ActualSizeBytes = SizeAfter(output, "Actual Size of Component Store", "组件存储的实际大小");
+        info.SharedSizeBytes = SizeAfter(output, "Shared with Windows", "与 Windows 共享");
+        info.BackupSizeBytes = SizeAfter(output, "Backups and Disabled Features", "备份和禁用的功能");
+        info.CacheSizeBytes = SizeAfter(output, "Cache and Temporary Data", "缓存和临时数据");
+        var m = Regex.Match(output, @"(?:Number of Reclaimable Packages|可回收的程序包数)\s*[:：]\s*(\d+)");
+        if (m.Success && int.TryParse(m.Groups[1].Value, out var n)) info.ReclaimablePackages = n;
+        var r = Regex.Match(output, @"(?:Component Store Cleanup Recommended|建议清理组件存储)\s*[:：]\s*(Yes|No|是|否)");
+        if (r.Success) info.CleanupRecommended = r.Groups[1].Value is "Yes" or "是";
+        return info;
+    }
+
+    private static long? SizeAfter(string output, string enLabel, string zhLabel)
+    {
+        foreach (var label in new[] { enLabel, zhLabel })
+        {
+            var m = Regex.Match(output, Regex.Escape(label) + @"\s*[:：]\s*([\d,]+(?:\.\d+)?)\s*(GB|MB|KB|B)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                var v = double.Parse(m.Groups[1].Value.Replace(",", ""), CultureInfo.InvariantCulture);
+                var unit = m.Groups[2].Value.ToUpperInvariant();
+                double mult = unit switch { "GB" => 1024d * 1024 * 1024, "MB" => 1024d * 1024, "KB" => 1024d, _ => 1d };
+                return (long)(v * mult);
+            }
+        }
+        return null;
+    }
+
+    // ---------------- 导出报告脱敏 ----------------
+
+    /// <summary>
+    /// 把文本里所有 `…\Users\&lt;用户名&gt;\…` 的用户名段换成占位符 `&lt;用户&gt;`
+    /// （正斜杠形态同样处理），大小写不敏感。给 AI 看的导出报告用：路径结构
+    /// 保留（AI 照样能判断这是什么目录），真实用户名不外发。
+    /// `C:\Windows\…` 这类不含 Users 段的路径原样不动。
+    /// </summary>
+    public static string RedactUserPaths(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text ?? "";
+        var t = Regex.Replace(text, @"(\\Users\\)[^\\/:*?""<>|\s]+", "$1<用户>", RegexOptions.IgnoreCase);
+        t = Regex.Replace(t, @"(/Users/)[^/\s]+", "$1<用户>", RegexOptions.IgnoreCase);
+        return t;
+    }
+
+    // ---------------- 联网搜索（只搜名字） ----------------
+
+    /// <summary>
+    /// 只取名字：去掉一切目录部分（\ 与 / 都算），绝不把完整路径/用户名带出去。
+    /// 入参本身就是名字时原样返回（去首尾空白）。
+    /// </summary>
+    public static string NameOnly(string pathOrName)
+    {
+        var s = (pathOrName ?? "").Trim();
+        int i = Math.Max(s.LastIndexOf('\\'), s.LastIndexOf('/'));
+        if (i >= 0 && i < s.Length - 1) s = s[(i + 1)..];
+        return s.Trim();
+    }
+
+    /// <summary>
+    /// 构建搜索 URL：engine 只认 "baidu" / "bing"，其余返回 null；
+    /// 查询词只用名字并做 URL 编码。名字为空返回 null。
+    /// </summary>
+    public static string? BuildSearchUrl(string engine, string pathOrName)
+    {
+        var name = NameOnly(pathOrName);
+        if (name.Length == 0) return null;
+        var q = Uri.EscapeDataString(name);
+        return engine switch
+        {
+            "baidu" => "https://www.baidu.com/s?wd=" + q,
+            "bing" => "https://www.bing.com/search?q=" + q,
+            _ => null
+        };
+    }
+}

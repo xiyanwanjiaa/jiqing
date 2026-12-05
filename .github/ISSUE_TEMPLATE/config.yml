@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 先搜一下已有问题
+    url: https://github.com/xiyanwanjiaa/jiqing/issues
+    about: 提 BUG 前先看看有没有人遇到过同样的问题，避免重复提交。

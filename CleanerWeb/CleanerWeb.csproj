@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <!-- 程序集名定为「极清」：发布产物直接是 极清.exe / 极清.dll / 极清.runtimeconfig.json 同名一套，
+         免改名（框架依赖 apphost 按自身文件名找 dll，改名即启动失败） -->
+    <AssemblyName>极清</AssemblyName>
+    <RootNamespace>CleanerWeb</RootNamespace>
+    <Version>0.3.4.6</Version>
+    <Title>极清</Title>
+    <Product>极清</Product>
+    <Description>极清 — C 盘清理（Windows 版，WebView2 新壳）</Description>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- 发布参数走 publish 命令行（见 hidden_files 构建记录）：
+         框架依赖 + 单文件（不压缩——v0.1 红线：压缩+自解压组合曾致启动失败；
+         框架依赖单文件不含运行时自解压，原生 WebView2Loader.dll 随 exe 同目录放） -->
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <ProjectReference Include="..\CleanerEngine\CleanerEngine.csproj" />
+    <!-- 规则文件随 exe 发布一份，用户可打开审阅；缺失时引擎用内嵌副本 -->
+    <Content Include="..\CleanerEngine\rules.json" Link="rules.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 前端资源全部内嵌进程序集，经 WebResourceRequested 以 https://app.local/ 提供，零联网、零松散文件 -->
+    <EmbeddedResource Include="wwwroot\**\*" />
+  </ItemGroup>
+</Project>
