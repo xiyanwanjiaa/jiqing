@@ -41,6 +41,10 @@
 
 用着有问题，去 [Issues](https://github.com/xiyanwanjiaa/jiqing/issues) 按模板提一个。如果程序目录里有 startup-crash.log，一并附上，能省很多来回。
 
+## 鸣谢
+
+部分清理规则的路径参考了肥鱼清理、winapp2、BleachBit 等公开资料，均经交叉核对后收录；规则的取舍、分档与安全边界由极清自定，代码与规则组织为原创。另感谢外部 AI 交叉验证对 v0.3.4.6 规则修订的贡献。
+
 ## 制作
 
 戏言玩家 与 Muse 好大儿 共同制作

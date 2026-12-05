@@ -40,6 +40,10 @@ If you would rather not configure a key, analysis reports and residue reports ca
 
 If something goes wrong, open an issue via [Issues](https://github.com/xiyanwanjiaa/jiqing/issues) using the template. If there is a startup-crash.log in the app folder, attach it too — it saves a lot of back-and-forth.
 
+## Acknowledgements
+
+Some cleanup rules reference paths documented by 肥鱼清理， winapp2, BleachBit and other public sources; every one was cross-checked before inclusion. Which rules ship, how they are tiered, and the safety boundaries are Jiqing's own decisions — the code and the rule organization are original work. Thanks also to external AI cross-review, which contributed to the rule fixes in v0.3.4.6.
+
 ## Credits
 
 Created by 戏言玩家 (xiyanwanjiaa) together with Muse 好大儿
