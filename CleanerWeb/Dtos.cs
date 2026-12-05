@@ -35,6 +35,10 @@ public sealed class RowDto
     public string Cost { get; set; } = "";
     public bool NeedsAdmin { get; set; }
     public bool SeparateConfirm { get; set; }
+    /// <summary>单独确认弹窗的补充说明（v0.3.5.1）：仅「异常膨胀的日志文件」有命中时
+    /// 给出——按隔离区剩余容量逐个文件算清哪些进隔离区、哪些直接删除不可恢复，
+    /// 与清理执行的分流共用引擎同一判定，不许两处口径漂移。</summary>
+    public string? ConfirmNote { get; set; }
     public bool NoQuarantine { get; set; }
     public List<string> Warnings { get; set; } = new();
     public List<string> ReportLines { get; set; } = new();

@@ -933,12 +933,14 @@ async function doClean() {
   const sel = selectedRows();
   if (!sel.length) { await alertDlg('极清', '还没有勾选任何可清理项。'); return; }
   const h = S.home;
-  // ① 旧系统目录（SeparateConfirm）永远单独确认，只问第一个（与 WPF 一致）
+  // ① SeparateConfirm 项永远单独确认，只问第一个（与 WPF 一致）：标题与正文
+  // 按项生成——正文用该项自己的代价文案（旧系统目录的代价即「放弃回滚」），
+  // 有 confirmNote 的（如异常膨胀日志的逐文件分流清单）一并列明。
   const m1 = sel.find((r) => r.separateConfirm);
   if (m1) {
     const ok = await showModal({
-      title: '单独确认：旧系统目录', iconName: 'warn',
-      body: `即将清理「${m1.name}」（约 ${fmtBytes(m1.totalSize)}）。\n\n删除旧系统目录等于放弃回滚到上一个 Windows 版本，这个操作不可恢复。确认要清理这一项吗？`,
+      title: '单独确认：' + m1.name, iconName: 'warn',
+      body: `即将清理「${m1.name}」（约 ${fmtBytes(m1.totalSize)}）。\n\n${m1.cost}` + (m1.confirmNote ? `\n\n${m1.confirmNote}` : '') + `\n\n确认要清理这一项吗？`,
       okText: '确认清理', cancelText: '取消'
     });
     if (!ok) return;

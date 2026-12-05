@@ -52,6 +52,7 @@ public static class WebCleanerService
                         "uninstall-orphans" => ScanUninstallOrphans(rule, out _),
                         "app-versions" => ScanAppVersions(rule, scanner),
                         "empty-dirs" => ScanEmptyDirs(rule),
+                        "big-logs" => ScanBigLogs(rule, ct),
                         _ => scanner.ScanRule(rule, ct)
                     };
                 }
@@ -162,6 +163,60 @@ public static class WebCleanerService
         }
         catch { }
         return swept;
+    }
+
+    /// <summary>
+    /// 整盘原始记录读取（与空间分析 AnalyzeAsync 同一路线口径）：NTFS＋已提权
+    /// 直读 MFT，失败/未提权/非 NTFS 走目录遍历降级。不新写遍历逻辑。
+    /// </summary>
+    private static (List<RawEntry> Raw, string RouteNote) ReadDriveEntries(string driveRoot, CancellationToken ct)
+    {
+        var fs = new DriveInfo(driveRoot).DriveFormat;
+        if (string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase) && IsElevated())
+        {
+            try
+            {
+                var stats = new MftScanStats();
+                var raw = NtfsMftVolumeReader.ReadDrive(driveRoot, stats);
+                return (raw, "直读 NTFS MFT");
+            }
+            catch (Exception ex)
+            {
+                return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
+                    $"目录遍历（MFT 读取失败：{ex.Message}）");
+            }
+        }
+        return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
+            string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase)
+                ? "目录遍历（MFT 需管理员权限，当前未提权，个别受保护目录可能扫不到）"
+                : $"目录遍历（分区格式 {fs}，非 NTFS）");
+    }
+
+    /// <summary>
+    /// 异常膨胀的日志文件（v0.3.5.1）：系统盘全盘按大小兜底——失控日志没有
+    /// 固定目录，按路径的规则网不住，只能借全盘记录（MFT/遍历）按名+大小筛。
+    /// 判定全在引擎（SpecialJudges.SelectOversizedLogs，含黑名单）；这里只做
+    /// IO 侧复核：MFT 原始记录的属性串不含 reparse 标记，命中文件逐个用
+    /// Scanner.IsReparse 复查，链接文件不跟随、不收。
+    /// </summary>
+    private static ItemScanResult ScanBigLogs(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var driveRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+        var (raw, routeNote) = ReadDriveEntries(driveRoot, ct);
+        var (hits, blacklisted) = SpecialJudges.SelectOversizedLogs(raw);
+        int reparse = 0;
+        foreach (var h in hits)
+        {
+            if (Scanner.IsReparse(h.FullPath)) { reparse++; continue; }
+            item.Files.Add(new FileHit { Path = h.FullPath, Size = h.Size, LastWriteUtc = h.LastWriteUtc });
+        }
+        item.Skips.Blacklisted += blacklisted;
+        item.Skips.ReparseSkipped += reparse;
+        item.Warnings.Add($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 1 GB 的日志文件");
+        if (item.Files.Count > 0)
+            item.Note = "清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。";
+        return item;
     }
 
     private static ItemScanResult ScanDeliveryOpt(CleanRule rule)
@@ -450,6 +505,22 @@ public static class WebCleanerService
             // 已不存在计入跳过计数（不是失败），其他类按规则给人话计数行；英文原文只落日志。
             var rawErrors = new List<string>();
             var otherByRule = new Dictionary<string, int>();
+            // 错误归类（通用路径与大日志分流共用同一口径，避免三处复制后漂移）
+            void ClassifyError(string ruleName, string e)
+            {
+                rawErrors.Add($"{ruleName}：{e}");
+                switch (CleanErrorClassifier.Classify(e))
+                {
+                    case CleanSkipKind.Locked: report.LockedSkips++; break;
+                    case CleanSkipKind.Denied: report.DeniedSkips++; break;
+                    case CleanSkipKind.Missing: report.MissingSkips++; break;
+                    default: otherByRule[ruleName] = otherByRule.GetValueOrDefault(ruleName) + 1; break;
+                }
+            }
+            // 本批已进隔离区的字节数（大日志分流的 used 口径之一；dryRun 的内存
+            // 批次同样记账，演习与真实清理用同一判定、同一文案）
+            long runQuarantinedBytes = 0;
+            long BatchQuarantined() => batch.Entries.Where(e => e.Status == "Quarantined").Sum(e => e.Size);
 
             foreach (var item in selected)
             {
@@ -513,6 +584,63 @@ public static class WebCleanerService
                     continue;
                 }
 
+                if (rule.Special == "big-logs")
+                {
+                    // 异常膨胀日志的分流（v0.3.5.1）：判定与卡片确认文案共用引擎
+                    // DecideOversizedLogDisposal——隔离区装得下的进隔离区，装不下
+                    // 的直删（沿用 NoQuarantine 直清先例，但本项不是整项直清，
+                    // 是逐文件分流）。used 口径＝隔离区现有总量＋本批已隔离字节，
+                    // 命中文件已按大小降序，逐个判定、逐个累计。
+                    long capBytes = (long)(WebState.Settings.QuarantineCapGB * 1024d * 1024 * 1024);
+                    long usedBytes = WebState.Quarantine.TotalQuarantinedBytes() + runQuarantinedBytes;
+                    var qFiles = new List<(string Path, string RuleId, string RuleName)>();
+                    var directFiles = new List<FileHit>();
+                    foreach (var f in item.Files)
+                    {
+                        if (SpecialJudges.DecideOversizedLogDisposal(f.Size, capBytes, usedBytes)
+                            == SpecialJudges.OversizedLogDisposal.Quarantine)
+                        { qFiles.Add((f.Path, rule.Id, rule.Name)); usedBytes += f.Size; }
+                        else directFiles.Add(f);
+                    }
+                    if (qFiles.Count > 0)
+                    {
+                        var qOutcome = WebState.Quarantine.MoveIn(batch, qFiles, dryRun);
+                        batchUsed = true;
+                        report.ProcessedFiles += qOutcome.Moved;
+                        report.SkippedFiles += qOutcome.Failed;
+                        foreach (var e in qOutcome.Errors) ClassifyError(rule.Name, e);
+                        runQuarantinedBytes = BatchQuarantined();
+                    }
+                    if (directFiles.Count > 0)
+                    {
+                        long directBytes = 0;
+                        var directOk = new List<string>();
+                        foreach (var f in directFiles)
+                        {
+                            if (dryRun) { directOk.Add(f.Path); directBytes += f.Size; report.ProcessedFiles++; continue; }
+                            try
+                            {
+                                // 直清前先剥属性（回收站直清同款处理）：只读/系统
+                                // 属性会让 File.Delete 直接失败，先归一再删、删后复核。
+                                File.SetAttributes(f.Path, FileAttributes.Normal);
+                                File.Delete(f.Path);
+                                if (File.Exists(f.Path)) throw new IOException("删除后文件仍存在");
+                                directOk.Add(f.Path); directBytes += f.Size; report.ProcessedFiles++;
+                            }
+                            catch (Exception ex)
+                            {
+                                report.SkippedFiles++;
+                                ClassifyError(rule.Name, $"{f.Path}: {ex.Message}");
+                            }
+                        }
+                        if (directOk.Count > 0)
+                            report.Notes.Add(dryRun
+                                ? $"异常膨胀的日志文件：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，真实清理时将直接删除、不进隔离区、不可恢复（演习未执行）：{string.Join("；", directOk)}"
+                                : $"异常膨胀的日志文件：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，已直接删除、未进隔离区、不可恢复：{string.Join("；", directOk)}");
+                    }
+                    continue;
+                }
+
                 // 文件类：进隔离区
                 var files = item.Files.Select(f => (f.Path, rule.Id, rule.Name)).ToList();
                 if (files.Count == 0) continue;
@@ -520,17 +648,8 @@ public static class WebCleanerService
                 batchUsed = true;
                 report.ProcessedFiles += outcome.Moved;
                 report.SkippedFiles += outcome.Failed;
-                foreach (var e in outcome.Errors)
-                {
-                    rawErrors.Add($"{rule.Name}：{e}");
-                    switch (CleanErrorClassifier.Classify(e))
-                    {
-                        case CleanSkipKind.Locked: report.LockedSkips++; break;
-                        case CleanSkipKind.Denied: report.DeniedSkips++; break;
-                        case CleanSkipKind.Missing: report.MissingSkips++; break;
-                        default: otherByRule[rule.Name] = otherByRule.GetValueOrDefault(rule.Name) + 1; break;
-                    }
-                }
+                foreach (var e in outcome.Errors) ClassifyError(rule.Name, e);
+                runQuarantinedBytes = BatchQuarantined();
             }
             foreach (var (ruleName, n) in otherByRule)
                 report.Failures.Add($"{ruleName}：{n} 个文件没能处理（原因已记入诊断日志）");

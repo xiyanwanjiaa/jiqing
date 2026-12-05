@@ -145,7 +145,13 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["social.feishu.login"] = (2, false),
     // v0.3.5.0 新增：开发缓存补齐（官方文档对照）；pnpm 共享 store 降二档、Gradle 放宽到整个 caches
     ["dev.cargo"] = (1, true), ["dev.go.modcache"] = (2, false), ["dev.maven"] = (2, false),
-    ["dev.conda"] = (1, true), ["dev.composer"] = (1, true), ["dev.nuget.packages"] = (2, false)
+    ["dev.conda"] = (1, true), ["dev.composer"] = (1, true), ["dev.nuget.packages"] = (2, false),
+    // v0.3.5.1 新增：异常膨胀日志（按大小兜底）＋网盘批（阿里/夸克×2/迅雷看看/坚果云日志）
+    ["logs.oversized"] = (2, false),
+    ["app.aliyundrive.cache"] = (1, true), ["app.quark.cache"] = (2, false), ["app.quark.profilecache"] = (1, true),
+    ["app.thunder.vodcache"] = (1, true), ["app.nutstore.logs"] = (1, true),
+    // v0.3.5.1 追加：NVIDIA App 更新包残留（与 Downloader 同口径一档；变体路径单源不收）
+    ["gpu.nvidia.appupdates"] = (1, true)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -170,6 +176,45 @@ var cargo = rules.First(r => r.Id == "dev.cargo");
 Check("cargo-no-bin", cargo.Targets.All(t => !t.Sub.Contains("bin")));
 var gom = rules.First(r => r.Id == "dev.go.modcache");
 Check("go-modcache-scope", gom.Targets.Count == 1 && gom.Targets[0].Sub == @"pkg\mod");
+
+// v0.3.5.1 异常膨胀日志：规则形状（Special 处理器、无路径目标、二档单独确认）
+var bol = rules.First(r => r.Id == "logs.oversized");
+Check("biglogs-rule-shape", bol.Special == "big-logs" && bol.SeparateConfirm && bol.Targets.Count == 0 && bol.Group == "系统");
+// 日志名判定：只收 .log 与 .log.<数字>/.log.old 轮转，备份/压缩/近似名一律不收
+Check("biglogs-name-plain", SpecialJudges.IsOversizedLogName("a.log") && SpecialJudges.IsOversizedLogName("A.LOG"));
+Check("biglogs-name-rot-num", SpecialJudges.IsOversizedLogName("a.log.1") && SpecialJudges.IsOversizedLogName("a.log.12"));
+Check("biglogs-name-rot-old", SpecialJudges.IsOversizedLogName("a.log.old") && SpecialJudges.IsOversizedLogName("a.log.OLD"));
+Check("biglogs-name-not-bak", !SpecialJudges.IsOversizedLogName("a.log.bak") && !SpecialJudges.IsOversizedLogName("a.log.gz"));
+Check("biglogs-name-not-lookalike", !SpecialJudges.IsOversizedLogName("catalog") && !SpecialJudges.IsOversizedLogName("a.log1")
+    && !SpecialJudges.IsOversizedLogName("a.txt") && !SpecialJudges.IsOversizedLogName("a.log.") && !SpecialJudges.IsOversizedLogName(""));
+// 阈值边界：1 GiB 整（含）命中、差 1 字节不命中；名字不对再大也不命中
+const long GiB = 1024L * 1024 * 1024;
+Check("biglogs-threshold-below", !SpecialJudges.IsOversizedLog(GiB - 1, "a.log"));
+Check("biglogs-threshold-exact", SpecialJudges.IsOversizedLog(GiB, "a.log") && SpecialJudges.IsOversizedLog(50 * GiB, "ace.log"));
+Check("biglogs-threshold-name-gate", !SpecialJudges.IsOversizedLog(2 * GiB, "a.txt"));
+// 分流判定：装得下进隔离区（含恰好装满）、装不下直删、无上限恒隔离、已用量超上限直删
+Check("biglogs-disp-fits", SpecialJudges.DecideOversizedLogDisposal(500L * 1024 * 1024, 20 * GiB, 0) == SpecialJudges.OversizedLogDisposal.Quarantine);
+Check("biglogs-disp-exact-fit", SpecialJudges.DecideOversizedLogDisposal(20 * GiB, 20 * GiB, 0) == SpecialJudges.OversizedLogDisposal.Quarantine);
+Check("biglogs-disp-over-by-one", SpecialJudges.DecideOversizedLogDisposal(20 * GiB + 1, 20 * GiB, 0) == SpecialJudges.OversizedLogDisposal.DirectDelete);
+Check("biglogs-disp-50g", SpecialJudges.DecideOversizedLogDisposal(50 * GiB, 20 * GiB, 0) == SpecialJudges.OversizedLogDisposal.DirectDelete);
+Check("biglogs-disp-unlimited", SpecialJudges.DecideOversizedLogDisposal(50 * GiB, 0, 0) == SpecialJudges.OversizedLogDisposal.Quarantine);
+Check("biglogs-disp-used-over", SpecialJudges.DecideOversizedLogDisposal(GiB, 20 * GiB, 25 * GiB) == SpecialJudges.OversizedLogDisposal.DirectDelete
+    && SpecialJudges.DecideOversizedLogDisposal(15 * GiB, 20 * GiB, 10 * GiB) == SpecialJudges.OversizedLogDisposal.DirectDelete);
+// 选择逻辑：合成全盘记录——命中/小文件漏/大非日志漏/黑名单计数/去重/降序/目录跳过
+var synthetic = new List<RawEntry>
+{
+    new() { FullPath = @"C:\a\big.log", Size = 2 * GiB },
+    new() { FullPath = @"C:\a\small.log", Size = 1024 * 1024 },
+    new() { FullPath = @"C:\a\big.txt", Size = 5 * GiB },
+    new() { FullPath = @"C:\Windows\WinSxS\x.log", Size = 3 * GiB },
+    new() { FullPath = @"C:\a\big.log", Size = 2 * GiB },
+    new() { FullPath = @"C:\b\huge.log.1", Size = 10 * GiB },
+    new() { FullPath = @"C:\c\dir.log", Size = 9 * GiB, IsDir = true },
+};
+var (selHits, selBlack) = SpecialJudges.SelectOversizedLogs(synthetic);
+Check("biglogs-select-count", selHits.Count == 2, $"hits={selHits.Count}");
+Check("biglogs-select-order", selHits.Count == 2 && selHits[0].FullPath.EndsWith("huge.log.1") && selHits[1].FullPath.EndsWith("big.log"));
+Check("biglogs-select-blacklisted", selBlack == 1, $"black={selBlack}");
 
 // 恶意规则指向黑名单：引擎直接拦截（字符串层）
 Check("malicious-rule-winsxs", PathSafety.IsBlacklisted(@"C:\Windows\WinSxS", out _));

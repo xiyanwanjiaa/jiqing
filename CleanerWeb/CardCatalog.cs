@@ -134,6 +134,8 @@ public static class CardCatalog
             Warnings = item.Warnings.ToList(),
             ReportLines = item.ReportLines.Take(200).ToList(),
         };
+        if (rule.Special == "big-logs" && item.Files.Count > 0)
+            row.ConfirmNote = BuildBigLogConfirmNote(item);
         if (includeFiles)
             row.Files = item.Files.Take(200).Select(f => new FileSampleDto
             {
@@ -143,6 +145,33 @@ public static class CardCatalog
                 Icon = NodeOps.FileIconKind(Path.GetExtension(f.Path))
             }).ToList();
         return row;
+    }
+
+    /// <summary>
+    /// 大日志单独确认的逐文件分流文案：口径与 WebCleanerService 清理执行严格
+    /// 一致——used＝隔离区现有总量（确认时还没有本批新隔离，天然为 0 起算），
+    /// 命中文件已按大小降序，逐个用引擎 DecideOversizedLogDisposal 判定并
+    /// 累计隔离侧用量。两条清单分开列，直删侧逐个带路径与大小，不许含糊。
+    /// </summary>
+    private static string BuildBigLogConfirmNote(ItemScanResult item)
+    {
+        long cap = (long)(WebState.Settings.QuarantineCapGB * 1024d * 1024 * 1024);
+        long used = WebState.Quarantine.TotalQuarantinedBytes();
+        var q = new List<string>();
+        var d = new List<string>();
+        foreach (var f in item.Files)
+        {
+            if (SpecialJudges.DecideOversizedLogDisposal(f.Size, cap, used)
+                == SpecialJudges.OversizedLogDisposal.Quarantine)
+            { q.Add($"· {f.Path}（{Format.Bytes(f.Size)}）"); used += f.Size; }
+            else d.Add($"· {f.Path}（{Format.Bytes(f.Size)}）");
+        }
+        var parts = new List<string>();
+        if (q.Count > 0)
+            parts.Add($"以下文件进隔离区（保留 {WebState.Settings.RetentionDays} 天，期间可还原）：\n" + string.Join("\n", q));
+        if (d.Count > 0)
+            parts.Add($"以下文件超过隔离区上限（{WebState.Settings.QuarantineCapGB:F0} GB）的可收范围，将直接删除、不进隔离区、不可恢复：\n" + string.Join("\n", d));
+        return string.Join("\n\n", parts);
     }
 
     private static string IconForGroup(string group) => group switch
@@ -163,6 +192,7 @@ public static class CardCatalog
     {
         "temp.user" or "temp.system" => "temp",
         "logs.system" => "doc",
+        "logs.oversized" => "doc",
         "prefetch" => "zap",
         "wu.download" => "update",
         "deliveryopt" => "download",

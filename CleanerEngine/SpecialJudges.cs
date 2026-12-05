@@ -147,4 +147,73 @@ public static class SpecialJudges
 
     private static string NormalizeName(string s)
         => Regex.Replace(s.ToLowerInvariant(), @"[^a-z0-9\u4e00-\u9fa5]+", "");
+
+    // ---------- M2 异常膨胀的日志文件（按大小兜底，v0.3.5.1） ----------
+    /// <summary>命中阈值：单个日志文件 ≥ 1 GB。正常日志写不到这个量级，
+    /// 命中的多半是程序失控狂写（如 ACE 反作弊日志，实测有胀到 50 GB 的）。</summary>
+    public const long OversizedLogThresholdBytes = 1024L * 1024 * 1024;
+
+    /// <summary>
+    /// 文件名是否是日志名：以 .log 结尾，或轮转后缀 .log.&lt;纯数字&gt; / .log.old。
+    /// 只收这几种常见轮转形态，不贪——.log.bak / .log.gz / name.log1 一律不算，
+    /// 免得把备份与压缩包误当日志。
+    /// </summary>
+    public static bool IsOversizedLogName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        if (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) return true;
+        var idx = name.LastIndexOf(".log.", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return false;
+        var tail = name[(idx + 5)..];
+        if (tail.Length == 0) return false;
+        if (tail.Equals("old", StringComparison.OrdinalIgnoreCase)) return true;
+        return tail.All(char.IsDigit);
+    }
+
+    /// <summary>大小与名字都达标才算异常膨胀日志。</summary>
+    public static bool IsOversizedLog(long size, string? fileName)
+        => size >= OversizedLogThresholdBytes && IsOversizedLogName(fileName);
+
+    public enum OversizedLogDisposal { Quarantine, DirectDelete }
+
+    /// <summary>
+    /// 大日志的处置分流（纯函数，扫描卡片的确认文案与清理执行共用同一判定）：
+    /// 隔离区装得下（文件大小 ≤ 上限 − 已用量）就进隔离区；装不下只能直删——
+    /// 隔离区与系统盘同盘，硬塞一个超限大文件既搬不动也腾不出空间。
+    /// capBytes ≤ 0 表示不设上限（与 QuarantineStore.EnforceCap 同口径），恒进隔离区。
+    /// </summary>
+    public static OversizedLogDisposal DecideOversizedLogDisposal(long fileSize, long capBytes, long usedBytes)
+    {
+        if (capBytes <= 0) return OversizedLogDisposal.Quarantine;
+        return fileSize <= capBytes - usedBytes
+            ? OversizedLogDisposal.Quarantine
+            : OversizedLogDisposal.DirectDelete;
+    }
+
+    /// <summary>
+    /// 从全盘原始记录里挑异常膨胀日志：跳过目录、按名+大小判定、过路径黑名单
+    /// （黑名单命中的单独计数——系统目录里的巨型日志再大也不碰）、按规范化
+    /// 路径去重，结果按大小从大到小排（确认文案与分流都按这个顺序走）。
+    /// </summary>
+    public static (List<RawEntry> Hits, int BlacklistedCount) SelectOversizedLogs(IEnumerable<RawEntry> entries)
+    {
+        var hits = new List<RawEntry>();
+        int blacklisted = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+        {
+            if (e.IsDir) continue;
+            // 文件名提取不用 Path.GetFileName：原始记录是 Windows 路径，
+            // 在非 Windows 上离线跑测试时分隔符语义不同，手动按两种分隔符切。
+            var p = e.FullPath;
+            int cut = Math.Max(p.LastIndexOf('\\'), p.LastIndexOf('/'));
+            var name = cut >= 0 ? p[(cut + 1)..] : p;
+            if (!IsOversizedLog(e.Size, name)) continue;
+            if (!seen.Add(PathSafety.Normalize(p))) continue;
+            if (PathSafety.IsBlacklisted(p, out _)) { blacklisted++; continue; }
+            hits.Add(e);
+        }
+        hits.Sort((a, b) => b.Size.CompareTo(a.Size));
+        return (hits, blacklisted);
+    }
 }
