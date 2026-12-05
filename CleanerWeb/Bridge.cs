@@ -154,6 +154,8 @@ public sealed class Bridge
         "sys.setHibernate" => SystemSpace.SetHibernate(PB(p, "on")),
         "sys.dismAnalyze" => await SystemSpace.DismAnalyzeAsync(),
         "sys.dismCleanup" => await SystemSpace.DismCleanupAsync(PB(p, "resetBase")),
+        "sys.getShadowState" => SystemSpace.GetShadowState(),
+        "sys.deleteShadows" => await SystemSpace.DeleteShadowsAsync(PS(p, "mode")),
         "ai.status" => AiStatus(),
         "ai.interpretScan" => await AiInterpretScanAsync(),
         "ai.ask" => await AiAskAsync(p),

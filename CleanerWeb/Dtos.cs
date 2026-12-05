@@ -187,6 +187,31 @@ public sealed class DismAnalyzeDto
     public string RawTail { get; set; } = "";
 }
 
+public sealed class ShadowCopyDto
+{
+    public string Id { get; set; } = "";
+    /// <summary>创建时间显示文本（本地时间，由引擎 FormatShadowTime 生成）。</summary>
+    public string TimeText { get; set; } = "";
+}
+
+public sealed class ShadowStateDto
+{
+    /// <summary>WMI 读到了数据；false = 读取失败（服务不可用/权限不足），前端显示失败态、不猜数。</summary>
+    public bool Available { get; set; }
+    /// <summary>系统保护是否开启：存在卷影存储或还原点即视为开启。</summary>
+    public bool ProtectionOn { get; set; }
+    public bool IsAdmin { get; set; }
+    /// <summary>卷影存储已用（全部卷汇总）；读不到为 0 且 UsedText 为空。</summary>
+    public long UsedBytes { get; set; }
+    public string UsedText { get; set; } = "";
+    /// <summary>卷影存储上限；未设上限时 MaxText 为「未设上限」。</summary>
+    public long MaxBytes { get; set; }
+    public string MaxText { get; set; } = "";
+    public string ErrorText { get; set; } = "";
+    /// <summary>还原点清单，新→旧。</summary>
+    public List<ShadowCopyDto> Copies { get; set; } = new();
+}
+
 /// <summary>系统改动类操作的统一回执（页面文件/休眠/DISM 清理共用）。</summary>
 public sealed class OpResultDto
 {

@@ -10,7 +10,7 @@
          免改名（框架依赖 apphost 按自身文件名找 dll，改名即启动失败） -->
     <AssemblyName>极清</AssemblyName>
     <RootNamespace>CleanerWeb</RootNamespace>
-    <Version>0.3.4.7</Version>
+    <Version>0.3.5.0</Version>
     <Title>极清</Title>
     <Product>极清</Product>
     <Description>极清 — C 盘清理（Windows 版，WebView2 新壳）</Description>
@@ -24,6 +24,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <!-- 还原点/卷影副本走 WMI/CIM 结构化读取（SystemSpace），不用 vssadmin 文本解析 -->
+    <PackageReference Include="System.Management" Version="8.0.0" />
     <ProjectReference Include="..\CleanerEngine\CleanerEngine.csproj" />
     <!-- 规则文件随 exe 发布一份，用户可打开审阅；缺失时引擎用内嵌副本 -->
     <Content Include="..\CleanerEngine\rules.json" Link="rules.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

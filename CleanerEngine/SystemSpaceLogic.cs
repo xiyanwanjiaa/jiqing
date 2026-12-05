@@ -125,6 +125,34 @@ public static class SystemSpaceLogic
         return null;
     }
 
+    // ---------------- 还原点 / 卷影副本（WMI 数据的纯逻辑） ----------------
+
+    /// <summary>一个还原点（卷影副本）：WMI 的 ID 与创建时间（本机本地时间）。</summary>
+    public sealed record ShadowCopyInfo(string Id, DateTime CreatedLocal);
+
+    /// <summary>
+    /// 还原点按时间从新到旧排序（同刻按 ID 字典序，保证结果确定）。
+    /// 界面展示与「删旧留新」的保留判定都以这个顺序为准。
+    /// </summary>
+    public static List<ShadowCopyInfo> SortCopiesNewestFirst(IEnumerable<ShadowCopyInfo> copies)
+        => copies.OrderByDescending(c => c.CreatedLocal)
+                 .ThenBy(c => c.Id, StringComparer.Ordinal)
+                 .ToList();
+
+    /// <summary>
+    /// 「删旧留新」要删掉的 ID：排序后除最新一个之外的全部。
+    /// 0 或 1 个还原点时返回空（没什么可删，也不许把唯一的也删了）。
+    /// </summary>
+    public static List<string> SelectAllButNewestIds(IEnumerable<ShadowCopyInfo> copies)
+    {
+        var sorted = SortCopiesNewestFirst(copies);
+        return sorted.Skip(1).Select(c => c.Id).ToList();
+    }
+
+    /// <summary>还原点创建时间显示文本："2026-12-06 07:30"（本地时间，24 小时制）。</summary>
+    public static string FormatShadowTime(DateTime local)
+        => local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
     // ---------------- 导出报告脱敏 ----------------
 
     /// <summary>

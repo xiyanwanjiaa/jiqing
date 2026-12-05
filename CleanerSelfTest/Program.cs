@@ -107,7 +107,7 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["browser.vivaldi.cache"] = (1, true), ["browser.chromium.cache"] = (1, true), ["browser.firefox.cache"] = (1, true),
     ["browser.chrome.privacy"] = (2, false), ["browser.edge.privacy"] = (2, false), ["browser.firefox.privacy"] = (2, false),
     ["gpu.nvidia.cache"] = (2, false), ["gpu.nvidia.downloader"] = (1, true), ["gpu.intel.cache"] = (2, false), ["gpu.d3d.cache"] = (2, false),
-    ["dev.npm"] = (1, true), ["dev.pnpm"] = (1, true), ["dev.yarn"] = (1, true), ["dev.nuget"] = (1, true),
+    ["dev.npm"] = (1, true), ["dev.pnpm"] = (2, false), ["dev.yarn"] = (1, true), ["dev.nuget"] = (1, true),
     ["dev.gradle"] = (1, true), ["dev.vscode.ipch"] = (1, true),
     ["app.adobe.mediacache"] = (1, true), ["app.jianying.cache"] = (1, true), ["app.capcut.cache"] = (1, true),
     ["app.crash"] = (2, false), ["recyclebin"] = (1, true), ["thumbcache"] = (1, true),
@@ -142,7 +142,10 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["app.wps.webcache"] = (2, false), ["game.wegame.cache"] = (2, false), ["media.bilibili.cache"] = (1, true),
     ["media.tencentvideo.cache"] = (2, false), ["app.baidunetdisk.cache"] = (2, false),
     // v0.3.4.6 新增：飞书登录状态从飞书缓存拆出（二档默认不勾）
-    ["social.feishu.login"] = (2, false)
+    ["social.feishu.login"] = (2, false),
+    // v0.3.5.0 新增：开发缓存补齐（官方文档对照）；pnpm 共享 store 降二档、Gradle 放宽到整个 caches
+    ["dev.cargo"] = (1, true), ["dev.go.modcache"] = (2, false), ["dev.maven"] = (2, false),
+    ["dev.conda"] = (1, true), ["dev.composer"] = (1, true), ["dev.nuget.packages"] = (2, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -156,6 +159,17 @@ Check("windows.old-separate-confirm", wo.SeparateConfirm && wo.NeedsAdmin);
 var rb = rules.First(r => r.Id == "recyclebin");
 Check("recyclebin-noquarantine", rb.NoQuarantine && rb.Special == "recyclebin");
 Check("tier3-report-only-specials", rules.Where(r => r.Tier == Tier.Three).All(r => r.Targets.Count == 0));
+// v0.3.5.0 开发规则边界：NuGet 下载缓存不许吞全局包目录、conda 只收 tarball/索引缓存、Cargo 不许碰 bin
+var ngc = rules.First(r => r.Id == "dev.nuget");
+Check("nuget-cache-not-packages", ngc.Targets.All(t => !t.Sub.Contains("packages")));
+var conda = rules.First(r => r.Id == "dev.conda");
+Check("conda-tarballs-only", conda.Targets.All(t =>
+    (t.Mode == TargetMode.FilesOnly && (t.FilePattern == "*.tar.bz2" || t.FilePattern == "*.conda"))
+    || (t.Mode == TargetMode.Tree && t.Sub == @"pkgs\cache")));
+var cargo = rules.First(r => r.Id == "dev.cargo");
+Check("cargo-no-bin", cargo.Targets.All(t => !t.Sub.Contains("bin")));
+var gom = rules.First(r => r.Id == "dev.go.modcache");
+Check("go-modcache-scope", gom.Targets.Count == 1 && gom.Targets[0].Sub == @"pkg\mod");
 
 // 恶意规则指向黑名单：引擎直接拦截（字符串层）
 Check("malicious-rule-winsxs", PathSafety.IsBlacklisted(@"C:\Windows\WinSxS", out _));
@@ -704,6 +718,20 @@ Check("redact-basic", SystemSpaceLogic.RedactUserPaths(@"C:\Users\SomeOne\AppDat
 Check("redact-case-insensitive", SystemSpaceLogic.RedactUserPaths(@"c:\users\someone\a") == @"c:\users\<用户>\a");
 Check("redact-system-path-untouched", SystemSpaceLogic.RedactUserPaths(@"C:\Windows\System32\pagefile.sys") == @"C:\Windows\System32\pagefile.sys");
 Check("redact-multi", SystemSpaceLogic.RedactUserPaths(@"C:\Users\A\x 与 C:\Users\B\y") == @"C:\Users\<用户>\x 与 C:\Users\<用户>\y");
+// 还原点（v0.3.5.0）：新→旧排序（同刻按 ID 定序）、删旧留新的保留判定、时间格式
+var scp = new[]
+{
+    new SystemSpaceLogic.ShadowCopyInfo("{B}", new DateTime(2026, 12, 1, 10, 0, 0)),
+    new SystemSpaceLogic.ShadowCopyInfo("{A}", new DateTime(2026, 12, 5, 9, 30, 0)),
+    new SystemSpaceLogic.ShadowCopyInfo("{C}", new DateTime(2026, 11, 20, 8, 0, 0))
+};
+var scSorted = SystemSpaceLogic.SortCopiesNewestFirst(scp);
+Check("shadow-sort-newest-first", scSorted.Select(c => c.Id).SequenceEqual(new[] { "{A}", "{B}", "{C}" }));
+var scDel = SystemSpaceLogic.SelectAllButNewestIds(scp);
+Check("shadow-keep-newest", scDel.Count == 2 && !scDel.Contains("{A}") && scDel.Contains("{B}") && scDel.Contains("{C}"));
+Check("shadow-single-kept", SystemSpaceLogic.SelectAllButNewestIds(new[] { scp[0] }).Count == 0);
+Check("shadow-empty", SystemSpaceLogic.SelectAllButNewestIds(Array.Empty<SystemSpaceLogic.ShadowCopyInfo>()).Count == 0);
+Check("shadow-time-format", SystemSpaceLogic.FormatShadowTime(new DateTime(2026, 12, 6, 7, 30, 0)) == "2026-12-06 07:30");
 
 // ============ 9. 分析快照与对比（v0.2.5） ============
 Console.WriteLine("[Snapshots]");

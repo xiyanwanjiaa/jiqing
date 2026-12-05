@@ -1151,7 +1151,7 @@ async function renderSettings() {
     <div class="set-row"><label>数据目录</label><span class="mono">${esc(s.dataDir)}</span><button class="btn small" id="sOpenData">打开</button></div>
     <div class="set-row"><label>界面字体</label><span class="hint">苹方（系统自带）→ 鸿蒙黑体 HarmonyOS Sans SC（华为终端有限公司授权使用）→ 微软雅黑 UI</span></div>
     <div class="set-row"><label>制作</label><span>戏言玩家 与 Muse 好大儿 共同制作</span></div>
-    <div class="set-row"><label>致谢</label><span class="hint">（预留致谢位：部分清理路径参考肥鱼清理——正式措辞待定稿确认后替换本行。）</span></div>
+    <div class="set-row"><label>致谢</label><span class="hint">部分清理规则的路径参考了肥鱼清理、winapp2、BleachBit 等公开资料，均经交叉核对后收录；规则的取舍、分档与安全边界由极清自定，代码与规则组织为原创。另感谢外部 AI 交叉验证对 v0.3.4.6 规则修订的贡献。</span></div>
   </div>
   </div>`;
   // 进设置页先以宿主回读刷新主题状态（老版本/WPF 版可能刚改过同一份设置）
@@ -1269,7 +1269,7 @@ async function renderSettings() {
 // 进操作历史、页面文件要重启生效。彻底关闭页面文件只给说明、不给按钮（用户定版口径）。
 async function renderSysSpace() {
   const view = $('#view');
-  view.innerHTML = `<div class="view-head"><h1>系统空间</h1><span class="sub">页面文件、休眠文件、组件存储——系统自己占的大头，在这里管</span></div><div class="empty">正在读取…</div>`;
+  view.innerHTML = `<div class="view-head"><h1>系统空间</h1><span class="sub">页面文件、休眠文件、组件存储、还原点——系统自己占的大头，在这里管</span></div><div class="empty">正在读取…</div>`;
   let st;
   try { st = await withTimeout(B.call('sys.getState'), 15000, '读取系统空间'); }
   catch (e) { viewErrorState('系统空间读取失败', e, () => renderSysSpace()); return; }
@@ -1279,7 +1279,7 @@ async function renderSysSpace() {
     return `<div class="pf-row"><span class="pf-drive">${esc(e.drive)}</span><span class="pf-cur">${cur}</span><span class="pf-size">${e.fileSizeText ? '当前文件 ' + esc(e.fileSizeText) : ''}</span></div>`;
   }).join('');
   view.innerHTML = `
-  <div class="view-head"><h1>系统空间</h1><span class="sub">页面文件、休眠文件、组件存储——系统自己占的大头，在这里管</span></div>
+  <div class="view-head"><h1>系统空间</h1><span class="sub">页面文件、休眠文件、组件存储、还原点——系统自己占的大头，在这里管</span></div>
   ${noAdmin ? `<div class="warn-list"><div class="warn-item">${icon('warn')}这一页的修改需要管理员权限。<button class="link-btn" id="ssElevate">以管理员身份重启</button></div></div>` : ''}
   <div class="ss-grid">
   <div class="set-group ss-wide"><h2>虚拟内存（页面文件）</h2>
@@ -1310,6 +1310,10 @@ async function renderSysSpace() {
     <div class="set-row"><label>深度清理</label><label class="check-line"><input type="checkbox" id="dismResetBase"> 使用 ResetBase（默认不勾）</label></div>
     <div class="pf-warn">${icon('warn')}<span>ResetBase 的代价写在明处：它会把所有已安装更新固化——之后<b>无法卸载任何已安装的 Windows 更新</b>；并且与「系统重置」有冲突（用了 ResetBase 后某些重置方式会失效）。普通清理不勾它就够了，回收量差别通常不大。</span></div>
     <div class="set-row"><label></label><button class="btn primary" id="dismCleanBtn" ${noAdmin ? 'disabled' : ''}>清理组件存储</button><span class="progress-line" id="dismCleanProg"></span></div>
+  </div>
+  <div class="set-group"><h2>还原点（系统还原）</h2>
+    <div class="hint" style="margin-bottom:8px">系统还原点存在卷影存储里，攒多了能占十几 GB。这里只列清单和用量，删除走系统官方接口（WMI），不手工碰卷影目录。</div>
+    <div id="shadowBox"><div class="hint">正在读取还原点…</div></div>
   </div>
   </div>`;
   const elev = $('#ssElevate');
@@ -1378,6 +1382,62 @@ async function renderSysSpace() {
     try { const r = await B.call('sys.dismCleanup', { resetBase: rb }); toast(r.message); }
     catch (e) { await alertDlg('组件存储清理', e.message); }
     finally { prog.textContent = ''; const b = $('#dismCleanBtn'); if (b) b.disabled = noAdmin; }
+  };
+  loadShadowBox(noAdmin);
+}
+
+// 还原点一节单独异步加载：WMI 读取与本页其他状态互不拖累，读失败只坏这一节。
+async function loadShadowBox(noAdmin) {
+  const box = $('#shadowBox');
+  if (!box) return;
+  let sh;
+  try { sh = await withTimeout(B.call('sys.getShadowState'), 30000, '读取还原点'); }
+  catch (e) { box.innerHTML = `<div class="hint">读取失败：${esc(e.message)}</div>`; return; }
+  if (!sh.available) {
+    box.innerHTML = `<div class="hint">读取失败${sh.errorText ? '：' + esc(sh.errorText) : ''}。还原点信息要通过系统的 WMI 服务读取，服务不可用或权限不足时读不到——读不到就如实显示失败，极清不猜数字。</div>`;
+    return;
+  }
+  if (!sh.protectionOn && sh.copies.length === 0) {
+    box.innerHTML = `<div class="hint">未开启系统保护：这台电脑没有还原点，卷影存储也不存在，这里没有可清的空间。想开启的话，去系统设置里为系统盘打开「系统保护」（设置 → 系统 → 系统信息 → 系统保护）。</div>`;
+    return;
+  }
+  const rows = sh.copies.map((c, i) => `<div class="pf-row"><span class="pf-drive">${i === 0 ? '最新' : '还原点'}</span><span class="pf-cur">${esc(c.timeText)}</span></div>`).join('');
+  box.innerHTML = `
+    ${sh.usedText ? `<div class="pf-rows"><div class="pf-row"><span class="pf-drive">卷影存储</span><span class="pf-cur">已用 ${esc(sh.usedText)}${sh.maxText ? ' · 上限 ' + esc(sh.maxText) : ''}</span></div></div>` : ''}
+    ${sh.copies.length ? `<div class="pf-rows">${rows}</div>` : '<div class="hint">系统保护开着，但现在还没有还原点。</div>'}
+    <div class="set-row"><label></label>
+      <button class="btn" id="shadowTrimBtn" ${noAdmin || sh.copies.length < 2 ? 'disabled' : ''}>删旧留新</button>
+      <button class="btn danger" id="shadowAllBtn" ${noAdmin || sh.copies.length === 0 ? 'disabled' : ''}>全部删除</button>
+      <span class="progress-line" id="shadowProg"></span></div>
+    <div class="hint">删旧留新：只留最新一个还原点，其余删掉腾空间。全部删除：一个不留，删完就无法再用还原点把系统回滚到过去的时间点。</div>`;
+  const trimBtn = $('#shadowTrimBtn'), allBtn = $('#shadowAllBtn');
+  if (trimBtn) trimBtn.onclick = async () => {
+    const n = sh.copies.length - 1;
+    const ok = await showModal({
+      title: '删旧留新', iconName: 'warn', okText: '删旧留新',
+      body: `将删除 ${n} 个旧还原点，只保留最新的一个（${sh.copies[0].timeText}）。\n\n删掉的还原点不能再用来回滚系统；保留的最新一个还能用。删除会记入「历史」。继续吗？`
+    });
+    if (!ok) return;
+    const prog = $('#shadowProg'); prog.textContent = '正在删除…';
+    trimBtn.disabled = true; if (allBtn) allBtn.disabled = true;
+    try { const r = await B.call('sys.deleteShadows', { mode: 'keepNewest' }); toast(r.message); renderSysSpace(); }
+    catch (e) { await alertDlg('删除还原点', e.message); prog.textContent = ''; trimBtn.disabled = noAdmin; if (allBtn) allBtn.disabled = noAdmin; }
+  };
+  if (allBtn) allBtn.onclick = async () => {
+    const ok1 = await showModal({
+      title: '全部删除还原点', iconName: 'warn', danger: true, okText: '继续',
+      body: `将删除全部 ${sh.copies.length} 个还原点（卷影存储已用 ${sh.usedText || '—'}）。\n\n删完之后，系统出问题时就无法再用还原点回滚到过去的时间点，只能靠重装或重置。这个操作不可逆。`
+    });
+    if (!ok1) return;
+    const ok2 = await showModal({
+      title: '再确认一次', iconName: 'warn', danger: true, okText: '全部删除',
+      body: '最后确认：真的要把所有还原点都删掉吗？删除会记入「历史」，但还原点本身删了就找不回来。'
+    });
+    if (!ok2) return;
+    const prog = $('#shadowProg'); prog.textContent = '正在删除…';
+    allBtn.disabled = true; if (trimBtn) trimBtn.disabled = true;
+    try { const r = await B.call('sys.deleteShadows', { mode: 'all' }); toast(r.message); renderSysSpace(); }
+    catch (e) { await alertDlg('删除还原点', e.message); prog.textContent = ''; allBtn.disabled = noAdmin; if (trimBtn) trimBtn.disabled = noAdmin || sh.copies.length < 2; }
   };
 }
 
