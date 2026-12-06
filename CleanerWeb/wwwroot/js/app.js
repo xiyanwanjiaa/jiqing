@@ -1614,6 +1614,7 @@ async function loadCamBox(noAdmin, ep) {
 // 外链（项目地址/检查更新）一律走宿主 app.openUrl → 系统默认浏览器打开；
 // 检查更新纯手动——点一下才开浏览器，程序没有任何后台自动检查更新的行为。
 const RELEASE_NOTES = [
+  ['v0.3.7.5', '图标补齐：新增云朵图标，阿里云盘、夸克、百度网盘、迅雷看看、坚果云、OneDrive、Dropbox、Google Drive 等网盘类卡片不再共用通用盒子；WPS 归入文档类图标。空间分析的「自定义文件夹」改成独立一行（路径全文＋选择按钮），修掉选中后下拉下方冒出灰色重复框压住提示行的问题；关于页做宽屏适配（宽屏双列，不再只占左侧窄列）。'],
   ['v0.3.7.4', '再修切页假死：空间分析页改骨架先行（页面先立住、数据后台分段到达）；分析会话门加超时与持门者留痕，任何一步卡住都降级为空态并在日志里点名；目录占用/占用图支持双击放大；空间对比两榜改上下堆叠全宽，数值不再贴边裁切。'],
   ['v0.3.7.3', '修切页假死：空间分析页激活路径全面异步化（整树取色改一遍聚合、桥接重活离开 UI 线程、异步装载加代际校验）；新增「关于」页；空间分析页排版收口（窄宽堆叠、表格列可收缩、占用图随面板尺寸重排）。'],
   ['v0.3.7.1', '修残留识别页假死（整树收集改后台＋可取消＋进度）；全站图标线宽统一；盘点导出丢数修复。'],
@@ -1623,13 +1624,13 @@ const RELEASE_NOTES = [
   ['v0.3.5.0', '系统空间新增还原点管理；开发缓存规则一批（Cargo/Go/Maven/NuGet 等）；设置页加正式鸣谢。规则 103 条。'],
   ['v0.3.4.7', '残留识别文案打磨（外部评审意见修订）。'],
   ['v0.3.4.6', '规则交叉验证修订：微信规则收窄到 msg\\file 子目录、补媒体子目录；飞书登录态拆为独立二档项。'],
-  ['v0.3.4.5', '规则扩容至 96 条：Steam、JetBrains、哔哩哔哩 PC、Epic、战网、VS Code、Docker 日志等。']
 ];
 function renderAbout() {
   const view = $('#view');
   const ver = (S.init && S.init.version) || '';
   view.innerHTML = `
   <div class="view-head"><h1>关于</h1></div>
+  <div class="about-grid">
   <div class="set-group about-group">
     <div class="about-name">极清</div>
     <div class="about-slogan">简单型磁盘文件清理分析器</div>
@@ -1640,11 +1641,12 @@ function renderAbout() {
     <div class="set-row"><label>开源协议</label><span>GPLv3（GNU 通用公共许可证第 3 版）</span></div>
     <div class="set-row"><label>运行前置</label><span class="hint">需要 .NET 8 桌面运行时（框架依赖发布）；缺失时双击会有系统提示，照提示去微软官网装一次即可。</span></div>
   </div>
-  <div class="set-group about-group"><h2>更新记录</h2>
+  <div class="set-group about-group about-notes"><h2>更新记录</h2>
     ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span><span class="rel-text">${esc(r[1])}</span></div>`).join('')}
   </div>
   <div class="set-group about-group"><h2>鸣谢</h2>
     <div class="hint" style="line-height:1.75">部分清理规则的路径参考了肥鱼清理、winapp2、BleachBit 等公开资料，均经交叉核对后收录；规则的取舍、分档与安全边界由极清自定，代码与规则组织为原创。另感谢外部 AI 交叉验证对 v0.3.4.6 规则修订的贡献。</div>
+  </div>
   </div>`;
   const open = async (url) => {
     const msg = $('#abUrlMsg');

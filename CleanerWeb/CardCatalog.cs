@@ -247,12 +247,22 @@ public static class CardCatalog
         // v0.3.7.1 图标统一补对位：视频站/视频应用归 video、日志归 doc，不再落组兜底
         "media.bilibili.cache" or "media.tencentvideo.cache" => "video",
         "media.spotify" => "music",
-        "app.riot.logs" or "app.onedrive.logs" or "app.nutstore.logs" => "doc",
+        "app.riot.logs" => "doc",
         "app.zoom.cache" => "video",
         "app.obs.logs" => "video",
         "app.vlc.cache" => "video",
         "app.teamviewer.logs" or "app.anydesk.logs" => "monitor",
-        "app.dropbox.logs" or "app.googledrive.cache" => "archive",
+        // v0.3.7.5 网盘/云存储成组归云朵：此前五条落应用缓存组盒子、两条
+        // 顶 doc、两条顶 archive，用户点名「阿里云盘缓存」问网盘没图标。
+        // 坚果云/OneDrive 虽是日志条目，产品身份是云盘，与同类同图优先于
+        // 按文件形态归 doc；Dropbox/Google Drive 同理离 archive 归云朵。
+        "app.aliyundrive.cache" or "app.quark.cache" or "app.quark.profilecache"
+            or "app.baidunetdisk.cache" or "app.thunder.vodcache"
+            or "app.onedrive.logs" or "app.nutstore.logs"
+            or "app.dropbox.logs" or "app.googledrive.cache" => "cloud",
+        // v0.3.7.5 WPS 归文档类：与 LibreOffice/Foxit/Sumatra 三条 doc 同组，
+        // 不再单独落应用缓存组盒子（办公文档类自此全组同图）
+        "app.wps.webcache" => "doc",
         "app.sumatra.cache" or "app.foxit.cache" or "app.libreoffice.cache" => "doc",
         "app.claudecode.cache" => "code",
         "app.samsungmagician.cache" => "drive",

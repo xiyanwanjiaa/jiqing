@@ -289,7 +289,18 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .set-group h2 { font-size: 14.5px; font-weight: 600; margin-bottom: 12px; }
 /* 关于页（v0.3.7.3）：借 .set-group 卡面，宽度上限比设置表单略宽放更新记录；
    版本行 flex 排布，版本号不缩、说明可折行，窄宽下不溢出。 */
+/* 宽屏适配（v0.3.7.5）：860px 上限在 4K 宽屏上把三张卡压在左侧窄列、右
+   侧 2/3 全空（用户实测点名）——与系统空间/设置页 v0.2.3.1 同病同治：
+   三卡包进 .about-grid，断点同为 min-width:1440px；断点以下维持单列
+   860px 现状一字不变，断点以上走双列去上限：左列基本信息＋鸣谢（上下
+   排），右列更新记录跨两行（它条目最多、最长）。 */
 .about-group { max-width: 860px; }
+.about-grid { display: grid; grid-template-columns: 1fr; align-items: start; }
+@media (min-width: 1440px) {
+  .about-grid { grid-template-columns: 1fr 1fr; gap: 12px; }
+  .about-grid .about-group { max-width: none; margin-bottom: 0; }
+  .about-grid .about-notes { grid-column: 2; grid-row: 1 / span 2; }
+}
 .about-name { font-size: 24px; font-weight: 700; }
 .about-slogan { color: var(--muted); font-size: 13.5px; margin: 2px 0 14px; }
 .rel-row { display: flex; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; align-items: baseline; }
@@ -348,9 +359,18 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .toast { background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 10px; padding: 9px 18px; font-size: 13px; max-width: 70vw; }
 
 /* ---------- 空间分析 ---------- */
-.an-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.an-toolbar select { background: var(--input-bg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; }
+.an-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.an-toolbar select { background: var(--input-bg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; max-width: 300px; }
 .an-route { color: var(--faint); font-size: 12px; }
+/* 自定义文件夹专属行（v0.3.7.5）：独立成行——标签＋路径全文＋选择按钮，
+   与工具条、提示行各占各的版面，永不重叠；路径可断行显示全貌。
+   旧实现借道 select 哨兵选项，模态框回来后原生控件脸面被重绘成压在
+   提示行上的灰色重复框（真机截图为据），改形后触发条件不复存在。 */
+.an-customrow { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; font-size: 12.5px; }
+.an-custom-label { color: var(--faint); flex: none; }
+.an-custom-path { color: var(--text); word-break: break-all; min-width: 0; }
+.an-custom-path.none { color: var(--faint); }
+.an-customrow .btn { flex: none; margin-left: auto; }
 .an-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 /* 面板可收缩（v0.3.7.3 排版收口）：旧版左列写死 minmax(430px,…) 下限、面板
    又没有 min-width:0，内容区稍窄整行就被撑出视口——右缘连数值带按钮一起
@@ -362,7 +382,7 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
    大窗口下半截整块空白（用户全宽截图为据）。填充模式下 #view 不再整页滚动，
    滚动收进各面板内部；窗口变矮时面板内部滚动，不挤压内容。 */
 #view.fill { overflow: hidden; display: flex; flex-direction: column; }
-#view.fill .view-head, #view.fill .an-toolbar { flex: none; }
+#view.fill .view-head, #view.fill .an-toolbar, #view.fill .an-customrow { flex: none; }
 #view.fill .an-grid { flex: 1.15; min-height: 170px; align-items: stretch; }
 #view.fill .an-bottom { flex: 1; min-height: 150px; }
 #view.fill .an-panel { display: flex; flex-direction: column; min-height: 0; }

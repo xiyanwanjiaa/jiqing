@@ -65,6 +65,11 @@ window.AnalysisView = (function () {
       <label class="check-line" title="导出给 AI 看的报告时，把路径里的 Windows 用户名换成占位符"><input type="checkbox" id="anRedact" checked> 导出时隐藏用户名</label>
       <span class="an-route" id="anRoute">正在读取分析状态…</span>
     </div>
+    <div class="an-customrow" id="anCustomRow">
+      <span class="an-custom-label">自定义文件夹</span>
+      <span class="an-custom-path none" id="anCustomPath">未选择（点右侧按钮选一个文件夹作分析根目录）</span>
+      <button class="btn small" id="anPickFolder">选择文件夹…</button>
+    </div>
     <div class="an-compare" id="anCompare" style="display:none"></div>
     <div class="an-compare" id="anResidue" style="display:none"></div>
     <div class="an-grid">
@@ -106,30 +111,16 @@ window.AnalysisView = (function () {
       </div>
     </div>`;
     $('#anStart').onclick = startAnalysis;
-    // 自定义文件夹（v0.3.2）：下拉末尾的「自定义文件夹…」打开系统文件夹选择框；
-    // 选中后把该路径变成一个正式选项并立即以它为根开始分析；取消则回落原选择。
-    // 选项由 activate() 后填（骨架阶段下拉是空的），回落值存 A._lastDriveSel。
-    {
-      const selEl = $('#anDrive');
-      selEl.addEventListener('change', async () => {
-        if (selEl.value !== '__custom__') { A._lastDriveSel = selEl.value; return; }
-        try {
-          const r = await B.call('analysis.pickFolder');
-          if (r && r.path) {
-            let opt = [...selEl.options].find((o) => o.value === r.path);
-            if (!opt) {
-              opt = new Option(r.path + '（自定义文件夹）', r.path);
-              selEl.add(opt, selEl.options[selEl.options.length - 1]);   // 插在「自定义文件夹…」之前
-            }
-            selEl.value = r.path;
-            A._lastDriveSel = r.path;
-            startAnalysis();
-          } else {
-            selEl.value = A._lastDriveSel || '';
-          }
-        } catch (e) { toast(e.message); selEl.value = A._lastDriveSel || ''; }
-      });
-    }
+    // 自定义文件夹（v0.3.2 起，v0.3.7.5 改形）：独立一行——路径文本＋
+    // 「选择文件夹…」按钮，不再借道盘符下拉的哨兵选项。旧实现把
+    // 「自定义文件夹…」做成 select 的一个 option：点它之后，原生 select
+    // 的脸面在模态文件夹框弹出期间停在该哨兵文案上，框关回来时 WebView2
+    // 把这张脸在下拉下方又重绘了一份（真机截图：灰色重复框压住提示行），
+    // 且选中路径只能挤在 select 脸面里、长路径看不全。现 select 只装真实
+    // 根目录（盘符＋已选过的自定义路径），选文件夹走普通 HTML 按钮：
+    // 原生控件脸上永远不会出现哨兵文案，路径在专属行里完整可见。
+    $('#anDrive').addEventListener('change', () => { A._lastDriveSel = $('#anDrive').value; });
+    $('#anPickFolder').onclick = pickCustomFolder;
     $('#anCancel').onclick = () => B.call('analysis.cancel');
     $('#anExport').onclick = exportReport;
     $('#anUp').onclick = async () => { applyState(await B.call('analysis.up')); };
@@ -188,9 +179,35 @@ window.AnalysisView = (function () {
     loadCompare(); loadResidue();
   }
 
-  // 盘符下拉的选项填充（activate 取到数据后调用）：与旧版模板内联拼选项
-  // 同口径——系统盘标注、已有结果的盘预选、自定义根目录补一项、末尾恒有
-  // 「自定义文件夹…」。
+  // 自定义文件夹行（v0.3.7.5）：路径全文写专属行（可断行、带 title 悬停），
+  // 选完立刻可见全貌；取消选择框则整行纹丝不动，不存在「回落」一说。
+  function setCustomPath(path) {
+    const el = $('#anCustomPath');
+    if (!el) return;
+    el.textContent = path;
+    el.title = path;
+    el.classList.remove('none');
+  }
+  async function pickCustomFolder() {
+    try {
+      const r = await B.call('analysis.pickFolder');
+      if (!r || !r.path) return;   // 取消：选择与路径行都不变
+      const selEl = $('#anDrive');
+      let opt = [...selEl.options].find((o) => o.value === r.path);
+      if (!opt) {
+        opt = new Option(r.path + '（自定义文件夹）', r.path);
+        selEl.add(opt);   // 追加为正式选项（下拉里从此能直接再选它）
+      }
+      selEl.value = r.path;
+      A._lastDriveSel = r.path;
+      setCustomPath(r.path);
+      startAnalysis();
+    } catch (e) { toast(e.message); }
+  }
+
+  // 盘符下拉的选项填充（activate 取到数据后调用）：系统盘标注、已有结果
+  // 的盘预选、自定义根目录补一项并同步到自定义文件夹行（v0.3.7.5：下拉
+  // 不再有「自定义文件夹…」哨兵项，选文件夹走工具条下方的专属行按钮）。
   function fillDriveOptions(drives, cur) {
     const selEl = $('#anDrive');
     if (!selEl) return;
@@ -198,8 +215,9 @@ window.AnalysisView = (function () {
     const opts = list.map((d) => `<option value="${esc(d.name)}" ${cur.hasResult && cur.drive === d.name ? 'selected' : ''}>${esc(d.name)}${d.isSystem ? '（系统盘）' : ''}</option>`).join('');
     const custom = cur.hasResult && cur.drive && !list.some((d) => d.name === cur.drive)
       ? `<option value="${esc(cur.drive)}" selected>${esc(cur.drive)}（自定义文件夹）</option>` : '';
-    selEl.innerHTML = `${opts}${custom}<option value="__custom__">自定义文件夹…</option>`;
+    selEl.innerHTML = `${opts}${custom}`;
     A._lastDriveSel = selEl.value;
+    if (custom) setCustomPath(cur.drive);
   }
 
   // ---------------- 面板放大（v0.3.7.4） ----------------
