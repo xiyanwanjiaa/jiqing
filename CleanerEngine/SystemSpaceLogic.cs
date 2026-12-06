@@ -251,7 +251,7 @@ public static class SystemSpaceLogic
     }
 
     /// <summary>
-    /// 构建搜索 URL：engine 只认 "baidu" / "bing"，其余返回 null；
+    /// 构建搜索 URL：engine 只认 "baidu" / "bing" / "google"，其余返回 null；
     /// 查询词只用名字并做 URL 编码。名字为空返回 null。
     /// </summary>
     public static string? BuildSearchUrl(string engine, string pathOrName)
@@ -263,6 +263,7 @@ public static class SystemSpaceLogic
         {
             "baidu" => "https://www.baidu.com/s?wd=" + q,
             "bing" => "https://www.bing.com/search?q=" + q,
+            "google" => "https://www.google.com/search?q=" + q,
             _ => null
         };
     }

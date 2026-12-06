@@ -889,7 +889,9 @@ var su = SystemSpaceLogic.BuildSearchUrl("baidu", @"C:\Users\SomeOne\a b.log");
 Check("search-url-baidu", su != null && su.StartsWith("https://www.baidu.com/s?wd=") && su.Contains("a%20b.log") && !su.Contains("SomeOne") && !su.Contains("%5C"), su ?? "null");
 var sb = SystemSpaceLogic.BuildSearchUrl("bing", "pagefile.sys");
 Check("search-url-bing", sb == "https://www.bing.com/search?q=pagefile.sys", sb ?? "null");
-Check("search-url-bad-engine", SystemSpaceLogic.BuildSearchUrl("google", "x.log") == null);
+var sg = SystemSpaceLogic.BuildSearchUrl("google", @"C:\Users\SomeOne\a b.log");
+Check("search-url-google", sg != null && sg.StartsWith("https://www.google.com/search?q=") && sg.Contains("a%20b.log") && !sg.Contains("SomeOne") && !sg.Contains("%5C"), sg ?? "null");
+Check("search-url-bad-engine", SystemSpaceLogic.BuildSearchUrl("yandex", "x.log") == null);
 Check("search-url-empty", SystemSpaceLogic.BuildSearchUrl("baidu", "  ") == null);
 // 导出报告脱敏：Users 段一律换占位符，系统路径不误伤
 Check("redact-basic", SystemSpaceLogic.RedactUserPaths(@"C:\Users\SomeOne\AppData\Local\Temp") == @"C:\Users\<用户>\AppData\Local\Temp");

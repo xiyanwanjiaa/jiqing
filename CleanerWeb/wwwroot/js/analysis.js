@@ -967,7 +967,8 @@ window.AnalysisView = (function () {
   function searchItems(path) {
     return [
       { label: '百度搜索（联网）', icon: 'search', action: () => webSearch('baidu', path) },
-      { label: '必应搜索（联网）', icon: 'search', action: () => webSearch('bing', path) }
+      { label: '必应搜索（联网）', icon: 'search', action: () => webSearch('bing', path) },
+      { label: '谷歌搜索（联网）', icon: 'search', action: () => webSearch('google', path) }
     ];
   }
   function nodeMenu(x, y, path, isDir) {
