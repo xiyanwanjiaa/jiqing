@@ -470,7 +470,7 @@ tr.more-row:hover td { text-decoration: underline; }
 #view.fill .an-compare { flex: none; }
 .cmp-hint { background: var(--card); border: 1px dashed var(--border); border-radius: 12px; padding: 10px 13px; color: var(--muted); font-size: 12.5px; }
 .cmp-dates { color: var(--faint); font-weight: 400; font-size: 12px; }
-.cmp-body { padding: 9px 13px 11px; max-height: 208px; overflow-y: auto; overflow-x: hidden; }
+.cmp-body { padding: 11px 13px 13px; max-height: 340px; overflow-y: auto; overflow-x: hidden; }
 .cmp-note { color: var(--warn); font-size: 12px; margin-bottom: 8px; }
 .cmp-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 22px; }
 @media (max-width: 1080px) { .cmp-cols { grid-template-columns: 1fr; } }
@@ -493,6 +493,29 @@ tr.more-row:hover td { text-decoration: underline; }
 .cmp-tag.del { color: var(--faint); }
 .cmp-empty { color: var(--muted); font-size: 12.5px; padding: 2px 0 6px; }
 .cmp-more { color: var(--faint); font-size: 11.5px; padding-top: 4px; }
+/* 对比两榜新布局（v0.3.7.4）：有数据时上下堆叠、各占全宽独立成块。
+   旧版 .cmp-cols 两列并排，名称/「旧 → 新」/增量挤在半宽行里、数值贴边。
+   现每榜一个带边框的块，行是三列网格：名称列 minmax(0,1fr) 可缩可省略
+   （让位顺序：名称先让，数值永不让）、「旧 → 新」auto 列整串不截、
+   增量列保底 104px 右对齐＋等宽数字，逐行对齐易读；行距 7px 比旧表松。 */
+.cmp-lists { display: flex; flex-direction: column; gap: 16px; }
+.cmp-list-h { font-weight: 600; font-size: 12.5px; margin-bottom: 6px; display: flex; align-items: baseline; gap: 9px; }
+.cmp-list-h .cmp-count { color: var(--faint); font-weight: 400; font-size: 11.5px; }
+.cmp-rows { border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; }
+.cmp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(104px, auto); gap: 6px 16px; align-items: center; padding: 7px 12px; border-bottom: 1px solid var(--border-soft); font-size: 12.5px; }
+.cmp-row:last-child { border-bottom: none; }
+.cmp-row .cmp-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cmp-row .cmp-delta-cell { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* 面板放大（v0.3.7.4）：#view 带 zoom-dirs/zoom-map 时，被放大的面板独占
+   内容区——同排的另一面板、底部两榜、对比/残留两节全部让位，主网格改
+   单列；填充模式下主网格吃满剩余高度，树表/画布随之全宽全高。元素本身
+   不搬家（只切 class），展开/选中状态天然共用，还原零成本。 */
+#view.zoom-dirs .an-compare, #view.zoom-map .an-compare { display: none; }
+#view.zoom-dirs .an-bottom, #view.zoom-map .an-bottom { display: none; }
+#view.zoom-dirs .tm-panel, #view.zoom-map .dirs-panel { display: none; }
+#view.zoom-dirs .an-grid, #view.zoom-map .an-grid { grid-template-columns: 1fr; }
+#view.fill.zoom-dirs .an-grid, #view.fill.zoom-map .an-grid { flex: 1; }
 
 /* 窗口缩放边缘不在前端实现（v0.2.0.4 已删旧 .rz 死元素）：缩放由宿主窗体自有
    边带＋原生 WM_NCHITTEST 处理，见 MainForm 的 ResizeBand 说明。 */

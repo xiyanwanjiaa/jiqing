@@ -47,28 +47,30 @@ window.AnalysisView = (function () {
     A._epoch = ep;
     const view = $('#view');
     view.classList.add('fill');   // 整高填充模式（v0.2.2）：面板随窗口拉伸，离页时 app.js switchView 撤掉
-    let drives = { drives: [] };
-    try { drives = await B.call('drives.list'); } catch (_) {}
-    const cur = await withTimeout(B.call('analysis.getCurrent'), 10000, '读取分析状态').catch(() => ({ hasResult: false }));
-    // 两个桥接往返期间用户已切走：收手——再往 #view 写就是盖掉当前页
-    // （v0.3.7.1 假死截图里「导航已切换、内容还停在旧页」正是这类时序问题）。
-    if (!epochAlive(ep)) return;
+    A.zoomed = null;
+    view.classList.remove('zoom-dirs'); view.classList.remove('zoom-map');
+    // 骨架先行（v0.3.7.4）：进页第一件事是把页面本体写出来并绑好所有交互，
+    // 然后立刻返回——switchView 的「[切页] 完成」只等骨架。盘符与分析状态
+    // 改由 activate() 在后台慢慢取、取到再填（每段打细分面包屑）。旧版
+    // （≤v0.3.7.3）先 await drives.list＋getCurrent 才写 innerHTML，宿主侧
+    // 任一调用卡住，页面永远停在旧页、完成行永不出现（v0.3.7.3 笔记本
+    // 真机实证：日志止于「[切页] 开始 analysis」、窗口未响应）。
     view.innerHTML = `
     <div class="view-head"><h1>空间分析</h1><span class="sub">看清每个盘里到底是什么在占地方</span></div>
     <div class="an-toolbar">
-      <select id="anDrive">${drives.drives.map((d) => `<option value="${esc(d.name)}" ${cur.hasResult && cur.drive === d.name ? 'selected' : ''}>${esc(d.name)}${d.isSystem ? '（系统盘）' : ''}</option>`).join('')}${cur.hasResult && cur.drive && !drives.drives.some((d) => d.name === cur.drive) ? `<option value="${esc(cur.drive)}" selected>${esc(cur.drive)}（自定义文件夹）</option>` : ''}<option value="__custom__">自定义文件夹…</option></select>
+      <select id="anDrive"></select>
       <button class="btn primary" id="anStart">${icon('chart')}开始分析</button>
       <button class="btn" id="anCancel" style="display:none">取消</button>
       <button class="btn" id="anExport">${icon('export')}导出报告 · 给 AI 分析</button>
       <label class="check-line" title="导出给 AI 看的报告时，把路径里的 Windows 用户名换成占位符"><input type="checkbox" id="anRedact" checked> 导出时隐藏用户名</label>
-      <span class="an-route" id="anRoute">${cur.hasResult ? esc(cur.routeNote) : '选一个盘，点「开始分析」。管理员身份下 NTFS 盘走 MFT 直读，快得多。'}</span>
+      <span class="an-route" id="anRoute">正在读取分析状态…</span>
     </div>
     <div class="an-compare" id="anCompare" style="display:none"></div>
     <div class="an-compare" id="anResidue" style="display:none"></div>
     <div class="an-grid">
-      <div class="an-panel">
+      <div class="an-panel dirs-panel">
         <div class="p-head">目录占用
-          <span class="right"><button class="btn small" id="anUp">${icon('up')}返回上级</button></span>
+          <span class="right"><button class="btn small" id="anZoomDirs">放大</button><button class="btn small" id="anUp">${icon('up')}返回上级</button></span>
         </div>
         <div class="crumbs" id="anCrumbs"></div>
         <div class="grid-scroll"><table class="grid" id="anTree">
@@ -79,8 +81,8 @@ window.AnalysisView = (function () {
           <tbody></tbody>
         </table></div>
       </div>
-      <div class="an-panel">
-        <div class="p-head">占用图（当前目录）<span class="right" style="color:var(--faint);font-weight:400;font-size:12px">点目录块下钻 · 空白处右键返回上级</span></div>
+      <div class="an-panel tm-panel">
+        <div class="p-head">占用图（当前目录）<span class="right" style="color:var(--faint);font-weight:400;font-size:12px">点目录块下钻 · 空白处右键返回上级</span><span class="right"><button class="btn small" id="anZoomMap">放大</button></span></div>
         <canvas id="treemapCanvas"></canvas>
       </div>
     </div>
@@ -106,11 +108,11 @@ window.AnalysisView = (function () {
     $('#anStart').onclick = startAnalysis;
     // 自定义文件夹（v0.3.2）：下拉末尾的「自定义文件夹…」打开系统文件夹选择框；
     // 选中后把该路径变成一个正式选项并立即以它为根开始分析；取消则回落原选择。
+    // 选项由 activate() 后填（骨架阶段下拉是空的），回落值存 A._lastDriveSel。
     {
       const selEl = $('#anDrive');
-      let lastSel = selEl.value;
       selEl.addEventListener('change', async () => {
-        if (selEl.value !== '__custom__') { lastSel = selEl.value; return; }
+        if (selEl.value !== '__custom__') { A._lastDriveSel = selEl.value; return; }
         try {
           const r = await B.call('analysis.pickFolder');
           if (r && r.path) {
@@ -120,12 +122,12 @@ window.AnalysisView = (function () {
               selEl.add(opt, selEl.options[selEl.options.length - 1]);   // 插在「自定义文件夹…」之前
             }
             selEl.value = r.path;
-            lastSel = r.path;
+            A._lastDriveSel = r.path;
             startAnalysis();
           } else {
-            selEl.value = lastSel;
+            selEl.value = A._lastDriveSel || '';
           }
-        } catch (e) { toast(e.message); selEl.value = lastSel; }
+        } catch (e) { toast(e.message); selEl.value = A._lastDriveSel || ''; }
       });
     }
     $('#anCancel').onclick = () => B.call('analysis.cancel');
@@ -137,6 +139,7 @@ window.AnalysisView = (function () {
       try { const r = await B.call('analysis.setSort', { key: th.dataset.k }); A.state.sortKey = r.sortKey; A.state.sortDesc = r.sortDesc; if (A.rootEntry) A.rootEntry.dirRows = r.children || []; A.rootShowAll = false; paintRoot(); markSort(); } catch (e) { toast(e.message); }
     });
     bindTreemap();
+    bindZoom();
     // 占用图尺寸自愈（v0.3.7.3）：画布位图按测量当刻的 clientWidth 一次性算定，
     // 之后面板宽度再变（窗口缩放、布局重排）位图就与显示盒对不上、右半被裁。
     // 挂 ResizeObserver 盯住画布，尺寸一变就重排——不管当初是什么原因变的，
@@ -153,13 +156,87 @@ window.AnalysisView = (function () {
         A._tmObs.observe(tmCv);
       }
     }
-    if (cur.hasResult) { applyState(cur); loadCompare(); loadResidue(); }
-    else { A.rootEntry = { dirRows: [], fileRows: [] }; A.rootShowAll = false; paintRoot(); }
+    A.rootEntry = { dirRows: [], fileRows: [] }; A.rootShowAll = false; paintRoot();
     // resize 监听只注册一次（v0.2.0.4）：旧写法每次进本页都叠加一个，切换页面
     // 次数越多，一次 resize 触发的树图刷新（桥接往返）就越多。
     if (!A._resizeBound) {
       A._resizeBound = true;
       window.addEventListener('resize', debounce(() => { if (window.AnalysisView && $('#treemapCanvas')) refreshTreemap(); }, 200));
+    }
+    activate(ep);   // 数据段：即发即忘，骨架不等它（见 activate 注释）
+  }
+
+  // 激活第二段（v0.3.7.4）：盘符与会话状态在后台取，取到一段填一段，
+  // 每段之间打细分面包屑——下次再卡，日志停在哪一段就点名哪一段。
+  // 两个调用都有前端超时（8s/10s）兜底：最坏情况降级为「无结果」空态，
+  // 页面本体已经立住，用户随时能切走，不再有「完成行永不出现」。
+  async function activate(ep) {
+    let drives = { drives: [] };
+    try { drives = await withTimeout(B.call('drives.list'), 8000, '读取盘符'); } catch (_) {}
+    let cur = { hasResult: false };
+    try { cur = await withTimeout(B.call('analysis.getCurrent'), 10000, '读取分析状态'); } catch (_) {}
+    if (window.B && B.stage) B.stage('[切页] 数据就绪 analysis');
+    if (!epochAlive(ep)) return;
+    fillDriveOptions(drives, cur);
+    if (!cur.hasResult) {
+      const rt = $('#anRoute');
+      if (rt) rt.textContent = '选一个盘，点「开始分析」。管理员身份下 NTFS 盘走 MFT 直读，快得多。';
+      return;
+    }
+    applyState(cur);
+    if (window.B && B.stage) B.stage('[切页] 首帧完成 analysis');
+    loadCompare(); loadResidue();
+  }
+
+  // 盘符下拉的选项填充（activate 取到数据后调用）：与旧版模板内联拼选项
+  // 同口径——系统盘标注、已有结果的盘预选、自定义根目录补一项、末尾恒有
+  // 「自定义文件夹…」。
+  function fillDriveOptions(drives, cur) {
+    const selEl = $('#anDrive');
+    if (!selEl) return;
+    const list = drives.drives || [];
+    const opts = list.map((d) => `<option value="${esc(d.name)}" ${cur.hasResult && cur.drive === d.name ? 'selected' : ''}>${esc(d.name)}${d.isSystem ? '（系统盘）' : ''}</option>`).join('');
+    const custom = cur.hasResult && cur.drive && !list.some((d) => d.name === cur.drive)
+      ? `<option value="${esc(cur.drive)}" selected>${esc(cur.drive)}（自定义文件夹）</option>` : '';
+    selEl.innerHTML = `${opts}${custom}<option value="__custom__">自定义文件夹…</option>`;
+    A._lastDriveSel = selEl.value;
+  }
+
+  // ---------------- 面板放大（v0.3.7.4） ----------------
+  // 目录占用/占用图在分析页里各占一角，细看时双击面板头（或点「放大」钮）
+  // 把该面板撑满整个内容区。同一个 DOM 元素靠 CSS 原地放大——树表的展开/
+  // 选中状态就在原元素上，不重建、不重取数据、不重新分析；再双击面板头、
+  // 点「还原」或按 Esc 回原位。进入/还原各打一条 [放大] 面包屑。
+  function setZoom(kind) {
+    const prev = A.zoomed;
+    if (prev === kind) return;
+    A.zoomed = kind;
+    const view = $('#view');
+    if (!view) return;
+    view.classList.toggle('zoom-dirs', kind === 'dirs');
+    view.classList.toggle('zoom-map', kind === 'map');
+    const zd = $('#anZoomDirs'); if (zd) zd.textContent = kind === 'dirs' ? '还原' : '放大';
+    const zm = $('#anZoomMap'); if (zm) zm.textContent = kind === 'map' ? '还原' : '放大';
+    if (window.B && B.stage) {
+      if (kind) B.stage(`[放大] ${kind === 'dirs' ? '目录占用' : '占用图'} 进入`);
+      else if (prev) B.stage(`[放大] ${prev === 'dirs' ? '目录占用' : '占用图'} 还原`);
+    }
+    // 画布尺寸随布局变：进占用图放大、出任何放大都要重排一次（其自带的
+    // ResizeObserver 也会兜一遍）；进目录占用放大时画布被藏起来，不量它。
+    if (kind !== 'dirs') refreshTreemap();
+  }
+  function bindZoom() {
+    const zd = $('#anZoomDirs'); if (zd) zd.onclick = () => setZoom(A.zoomed === 'dirs' ? null : 'dirs');
+    const zm = $('#anZoomMap'); if (zm) zm.onclick = () => setZoom(A.zoomed === 'map' ? null : 'map');
+    const dh = document.querySelector('#view .dirs-panel .p-head');
+    if (dh) dh.addEventListener('dblclick', (e) => { if (e.target.closest('button')) return; setZoom(A.zoomed === 'dirs' ? null : 'dirs'); });
+    const mh = document.querySelector('#view .tm-panel .p-head');
+    if (mh) mh.addEventListener('dblclick', (e) => { if (e.target.closest('button')) return; setZoom(A.zoomed === 'map' ? null : 'map'); });
+    if (!A._escBound) {
+      A._escBound = true;
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && A.zoomed && document.querySelector('#view.zoom-dirs, #view.zoom-map')) setZoom(null);
+      });
     }
   }
 
@@ -266,23 +343,28 @@ window.AnalysisView = (function () {
       box.innerHTML = `<div class="cmp-hint">空间对比：这次分析的快照已经存下了。从<strong>下次分析</strong>起，这里会列出这段时间「谁长大了」。</div>`;
       return;
     }
+    // 有数据布局（v0.3.7.4 重排）：两榜改上下堆叠、各占全宽独立成块。
+    // 旧版两列并排，名称/「旧 → 新」/增量三样挤在半宽的表格行里，行距
+    // 局促、数值贴边。现每行是三列网格：名称列可缩可省略（悬停看全
+    // 路径）、「旧 → 新」整串不截、增量固定列宽右对齐＋等宽数字，
+    // 任何宽度下数值完整；两榜之间留足间距。无数据/首次状态不变。
     const rowHtml = (e, addLabel) => {
       const tag = e.kind === 'added' ? `<span class="cmp-tag add">${addLabel}</span>`
         : e.kind === 'removed' ? '<span class="cmp-tag del">已消失</span>' : '';
       const cls = e.kind === 'removed' ? 'gone' : (e.delta > 0 ? 'up' : 'down');
-      return `<tr>
-        <td class="nm-cell"><span class="nm"><span title="${esc(e.path)}">${esc(e.name)}</span></span></td>
-        <td class="cmp-trans">${esc(e.oldText)} → ${esc(e.newText)}</td>
-        <td class="num"><span class="cmp-delta ${cls}">${esc(e.deltaText)}</span>${tag}</td></tr>`;
+      return `<div class="cmp-row">
+        <span class="cmp-nm" title="${esc(e.path)}">${esc(e.name)}</span>
+        <span class="cmp-trans">${esc(e.oldText)} → ${esc(e.newText)}</span>
+        <span class="cmp-delta-cell"><span class="cmp-delta ${cls}">${esc(e.deltaText)}</span>${tag}</span></div>`;
     };
     const listHtml = (title, list, total, addLabel) => `
-      <div class="cmp-col">
-        <div class="cmp-col-h">${title}</div>
+      <section class="cmp-list">
+        <div class="cmp-list-h">${title}${total ? `<span class="cmp-count">共 ${total} 项有变化</span>` : ''}</div>
         ${list.length
-          ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${list.map((e) => rowHtml(e, addLabel)).join('')}</tbody></table></div>`
+          ? `<div class="cmp-rows">${list.map((e) => rowHtml(e, addLabel)).join('')}</div>`
           : '<div class="cmp-empty">没有变化。</div>'}
-        ${total > list.length ? `<div class="cmp-more">共 ${total} 项有变化，按涨幅只列前 ${list.length} 项。</div>` : ''}
-      </div>`;
+        ${total > list.length ? `<div class="cmp-more">按涨幅只列前 ${list.length} 项。</div>` : ''}
+      </section>`;
     const noChange = cmp.dirTotal === 0 && cmp.fileTotal === 0;
     box.innerHTML = `
     <div class="an-panel cmp-panel">
@@ -292,7 +374,7 @@ window.AnalysisView = (function () {
         ${cmp.routeNote ? `<div class="cmp-note">${esc(cmp.routeNote)}</div>` : ''}
         ${noChange
           ? '<div class="cmp-empty" style="padding:4px 0">这段时间，文件夹和大文件都没有大小变化。</div>'
-          : `<div class="cmp-cols">${listHtml('文件夹 · 谁长大了', cmp.dirs, cmp.dirTotal, '新增')}${listHtml('大文件 · 谁长大了', cmp.files, cmp.fileTotal, '新上榜')}</div>`}
+          : `<div class="cmp-lists">${listHtml('文件夹 · 谁长大了', cmp.dirs, cmp.dirTotal, '新增')}${listHtml('大文件 · 谁长大了', cmp.files, cmp.fileTotal, '新上榜')}</div>`}
       </div>
     </div>`;
     // 展开钮在 box 子树里 scoped 查（不再现查全文档）：元素与写入目标同属

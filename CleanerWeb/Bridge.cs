@@ -19,28 +19,76 @@ public sealed class Bridge
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _analysisCts;
 
-    // 分析会话门（v0.3.7.3）：v0.3.7.1 以前所有桥接处理都串行跑在 UI 线程上，
-    // 会话天然不并发——但整树重活堵 UI 线程正是切页假死的根因。本版把分析类
-    // 重活搬到线程池（AnalysisRunAsync），会话状态改由这把信号量门串行化：
-    // 分发臂级别取门，会话内部方法一律不重复取门（信号量不可重入）。
-    // analysis.cancel 不取门（它只 Cancel 令牌，必须随时能进）。
+    // 分析会话门（v0.3.7.3 引入；v0.3.7.4 加超时＋持门者留痕）：会话状态由这把
+    // 信号量门串行化——分发臂级别取门，会话内部方法一律不重复取门（信号量
+    // 不可重入）；analysis.cancel 不取门（它只 Cancel 令牌，必须随时能进）。
+    // ★ v0.3.7.4 教训（v0.3.7.3 笔记本真机复现）：旧版轻臂走 InAnalysis 在
+    // UI 线程上同步 Wait() 无限等门——门一旦被占住（无论被谁、为何），
+    // UI 线程当场停摆、窗口未响应，前端连超时兜底都跑不了（JS 侧 withTimeout
+    // 只能救前端自己的等待，救不了宿主 UI 线程）。本版起所有取门一律
+    // WaitAsync＋超时：等不到就把「哪个臂在等、持门者是谁、已持有多久」
+    // 写进诊断日志并回人话错误，前端降级为空态——任何一环都不许无限等。
     private readonly SemaphoreSlim _analysisGate = new(1, 1);
+    private readonly object _gateBookLock = new();
+    private string _gateHolder = "";
+    private long _gateSinceTick;
+
+    private static readonly TimeSpan LightGateTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan HeavyGateTimeout = TimeSpan.FromSeconds(120);
 
     public Bridge(MainForm form) => _form = form;
 
-    /// <summary>在分析门内同步执行（UI 线程上的轻量会话操作用）。</summary>
-    private T InAnalysis<T>(Func<T> f)
+    /// <summary>取门（带超时）：成功记持门者；超时把现场（等待臂/持门者/已持有
+    /// 时长）落诊断日志后回 false，调用方降级——下次再卡，日志直接点名。</summary>
+    private async Task<bool> AcquireAnalysisGateAsync(string arm, TimeSpan timeout)
     {
-        _analysisGate.Wait();
-        try { return f(); } finally { _analysisGate.Release(); }
+        if (await _analysisGate.WaitAsync(timeout))
+        {
+            lock (_gateBookLock) { _gateHolder = arm; _gateSinceTick = Environment.TickCount64; }
+            return true;
+        }
+        string holder; long heldMs;
+        lock (_gateBookLock) { holder = _gateHolder; heldMs = Environment.TickCount64 - _gateSinceTick; }
+        StartupLog.PageSwitch($"[分析门] 等待超时 arm={arm} 持门者={(holder.Length > 0 ? holder : "未知")} 已持有约 {heldMs}ms，本次调用已降级");
+        return false;
     }
 
-    /// <summary>在分析门内、线程池上执行（整树枚举/布局/WMI 级别的重活走这里，
-    /// UI 线程只收回复、不等计算）。</summary>
-    private async Task<object?> AnalysisRunAsync(Func<object?> f)
+    private void ReleaseAnalysisGate()
     {
-        await _analysisGate.WaitAsync();
-        try { return await Task.Run(f); } finally { _analysisGate.Release(); }
+        lock (_gateBookLock) { _gateHolder = ""; }
+        _analysisGate.Release();
+    }
+
+    /// <summary>轻臂（会话状态读写，本身毫秒级）：门内在当前线程执行——取门走
+    /// WaitAsync 不堵 UI 线程，拿到门后要么本就在 UI 线程、要么由 UI 线程的
+    /// 同步上下文续体回来，碰对话框的臂（导出/选目录/属性）语义与旧版一致。</summary>
+    private async Task<object?> AnalysisLightAsync(string arm, Func<object?> f)
+    {
+        if (!await AcquireAnalysisGateAsync(arm, LightGateTimeout))
+            throw new Exception("分析正忙（另一项分析操作还没结束），请稍等一下再试。");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try { return f(); }
+        finally
+        {
+            ReleaseAnalysisGate();
+            if (sw.ElapsedMilliseconds > 1500)
+                StartupLog.PageSwitch($"[分析门] {arm} 慢完成 {sw.ElapsedMilliseconds}ms");
+        }
+    }
+
+    /// <summary>重臂（整树枚举/布局级别）：门内、线程池上执行，UI 线程只收回复。</summary>
+    private async Task<object?> AnalysisHeavyAsync(string arm, Func<object?> f)
+    {
+        if (!await AcquireAnalysisGateAsync(arm, HeavyGateTimeout))
+            throw new Exception("分析正忙（另一项分析操作还没结束），请稍等一下再试。");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try { return await Task.Run(f); }
+        finally
+        {
+            ReleaseAnalysisGate();
+            if (sw.ElapsedMilliseconds > 1500)
+                StartupLog.PageSwitch($"[分析门] {arm} 慢完成 {sw.ElapsedMilliseconds}ms");
+        }
     }
 
     // ---------------- 基础设施 ----------------
@@ -147,34 +195,34 @@ public sealed class Bridge
         "settings.get" => SettingsGet(),
         "settings.save" => SettingsSave(p),
         "settings.pickQuarantineDir" => PickQuarantineDir(),
-        "drives.list" => DrivesList(),
+        "drives.list" => await Task.Run(() => DrivesList()),
         "analysis.start" => await AnalysisStartAsync(p),
         "analysis.cancel" => AnalysisCancel(),
-        "analysis.getCurrent" => InAnalysis(() => AnalysisState()),
-        "analysis.setSort" => InAnalysis(() => AnalysisSetSort(p)),
-        "analysis.children" => await AnalysisRunAsync(() => AnalysisChildren(p)),
-        "analysis.localFiles" => await AnalysisRunAsync(() => AnalysisLocalFiles(p)),
+        "analysis.getCurrent" => await AnalysisLightAsync("analysis.getCurrent", () => AnalysisState()),
+        "analysis.setSort" => await AnalysisLightAsync("analysis.setSort", () => AnalysisSetSort(p)),
+        "analysis.children" => await AnalysisHeavyAsync("analysis.children", () => AnalysisChildren(p)),
+        "analysis.localFiles" => await AnalysisHeavyAsync("analysis.localFiles", () => AnalysisLocalFiles(p)),
         "file.icons" => await Task.Run(() => FileIcons(p)),
         "folder.icons" => await Task.Run(() => FolderIcons(p)),
-        "analysis.setCurrent" => await AnalysisRunAsync(() => AnalysisSetCurrent(p)),
-        "analysis.up" => InAnalysis(() => AnalysisUp()),
-        "analysis.files" => await AnalysisRunAsync(() => AnalysisFiles(p)),
-        "analysis.extStats" => await AnalysisRunAsync(() => new { rows = _analysis.ExtStats() }),
-        "analysis.compare" => await AnalysisRunAsync(() => AnalysisCompare()),
-        "analysis.residue" => await AnalysisRunAsync(() => _analysis.BuildResidue()),
-        "analysis.cachePreview" => await AnalysisRunAsync(() => AnalysisCachePreview(p)),
-        "analysis.treemap" => await AnalysisRunAsync(() => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) }),
-        "analysis.export" => InAnalysis(() => AnalysisExport(p)),
+        "analysis.setCurrent" => await AnalysisHeavyAsync("analysis.setCurrent", () => AnalysisSetCurrent(p)),
+        "analysis.up" => await AnalysisLightAsync("analysis.up", () => AnalysisUp()),
+        "analysis.files" => await AnalysisHeavyAsync("analysis.files", () => AnalysisFiles(p)),
+        "analysis.extStats" => await AnalysisHeavyAsync("analysis.extStats", () => new { rows = _analysis.ExtStats() }),
+        "analysis.compare" => await AnalysisHeavyAsync("analysis.compare", () => AnalysisCompare()),
+        "analysis.residue" => await AnalysisHeavyAsync("analysis.residue", () => _analysis.BuildResidue()),
+        "analysis.cachePreview" => await AnalysisHeavyAsync("analysis.cachePreview", () => AnalysisCachePreview(p)),
+        "analysis.treemap" => await AnalysisHeavyAsync("analysis.treemap", () => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) }),
+        "analysis.export" => await AnalysisLightAsync("analysis.export", () => AnalysisExport(p)),
         "analysis.pickFolder" => AnalysisPickFolder(),
-        "analysis.exportItem" => InAnalysis(() => AnalysisExportItem(p)),
-        "node.open" => InAnalysis(() => NodeOpen(p)),
-        "node.openInExplorer" => InAnalysis(() => NodeOpenInExplorer(p)),
-        "node.locateInExplorer" => InAnalysis(() => NodeLocate(p)),
-        "node.properties" => InAnalysis(() => NodeProperties(p)),
-        "node.rename" => InAnalysis(() => NodeRename(p)),
-        "node.deletePreview" => await AnalysisRunAsync(() => NodeDeletePreview(p)),
-        "node.deleteCommit" => await AnalysisRunAsync(() => NodeDeleteCommit(p)),
-        "node.sendToClean" => await AnalysisRunAsync(() => NodeSendToClean(p)),
+        "analysis.exportItem" => await AnalysisLightAsync("analysis.exportItem", () => AnalysisExportItem(p)),
+        "node.open" => await AnalysisLightAsync("node.open", () => NodeOpen(p)),
+        "node.openInExplorer" => await AnalysisLightAsync("node.openInExplorer", () => NodeOpenInExplorer(p)),
+        "node.locateInExplorer" => await AnalysisLightAsync("node.locateInExplorer", () => NodeLocate(p)),
+        "node.properties" => await AnalysisLightAsync("node.properties", () => NodeProperties(p)),
+        "node.rename" => await AnalysisLightAsync("node.rename", () => NodeRename(p)),
+        "node.deletePreview" => await AnalysisHeavyAsync("node.deletePreview", () => NodeDeletePreview(p)),
+        "node.deleteCommit" => await AnalysisHeavyAsync("node.deleteCommit", () => NodeDeleteCommit(p)),
+        "node.sendToClean" => await AnalysisHeavyAsync("node.sendToClean", () => NodeSendToClean(p)),
         "sys.getState" => SystemSpace.GetState(),
         "sys.setPageFile" => SystemSpace.SetPageFile(PS(p, "drive"), PS(p, "mode"), (long)PD(p, "initialMB"), (long)PD(p, "maxMB")),
         "sys.setHibernate" => SystemSpace.SetHibernate(PB(p, "on")),
@@ -772,13 +820,16 @@ public sealed class Bridge
         // 扫描全程持门（v0.3.7.3）：StartAsync 会整体换掉会话结果树，期间不许
         // 其它分析臂读到半成品；扫描期间前端停在进度态、本就不会发其它分析
         // 调用，持门不挡任何人。取消走 AnalysisCancel（不取门）照常生效。
-        await _analysisGate.WaitAsync();
+        // 取门同样走带超时的入口（v0.3.7.4）：万一门被占死，分析起不来也只是
+        // 回一句人话，不许把 UI 线程拖进无限等。
+        if (!await AcquireAnalysisGateAsync("analysis.start", HeavyGateTimeout))
+            throw new Exception("分析正忙（另一项分析操作还没结束），请稍等一下再试。");
         try
         {
             await _analysis.StartAsync(PS(p, "drive", "C:\\"), _analysisCts.Token);
             return AnalysisState();
         }
-        finally { _analysisGate.Release(); _analysisCts.Dispose(); _analysisCts = null; }
+        finally { ReleaseAnalysisGate(); _analysisCts.Dispose(); _analysisCts = null; }
     }
 
     private object AnalysisCancel() { _analysisCts?.Cancel(); return new { ok = true }; }
