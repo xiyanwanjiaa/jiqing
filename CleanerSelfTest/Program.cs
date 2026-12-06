@@ -886,6 +886,11 @@ Check("redact-basic", SystemSpaceLogic.RedactUserPaths(@"C:\Users\SomeOne\AppDat
 Check("redact-case-insensitive", SystemSpaceLogic.RedactUserPaths(@"c:\users\someone\a") == @"c:\users\<用户>\a");
 Check("redact-system-path-untouched", SystemSpaceLogic.RedactUserPaths(@"C:\Windows\System32\pagefile.sys") == @"C:\Windows\System32\pagefile.sys");
 Check("redact-multi", SystemSpaceLogic.RedactUserPaths(@"C:\Users\A\x 与 C:\Users\B\y") == @"C:\Users\<用户>\x 与 C:\Users\<用户>\y");
+// v0.3.7.1 回归钉：盘点导出行是「路径｜大小」同行排版，脱敏不许把全角竖线后的
+// 数字吞进用户名段（真机实证一行只剩「C:\Users\<用户> GB」、大小数字丢失）
+Check("redact-bar-keeps-size", SystemSpaceLogic.RedactUserPaths(@"C:\Users\SomeOne｜7.25 GB") == @"C:\Users\<用户>｜7.25 GB");
+Check("redact-slash-bar-keeps-size", SystemSpaceLogic.RedactUserPaths("/Users/SomeOne｜7.25 GB") == "/Users/<用户>｜7.25 GB");
+Check("redact-bar-deep-path", SystemSpaceLogic.RedactUserPaths(@"C:\Users\SomeOne\Downloads｜591.90 MB") == @"C:\Users\<用户>\Downloads｜591.90 MB");
 // 还原点（v0.3.5.0）：新→旧排序（同刻按 ID 定序）、删旧留新的保留判定、时间格式
 var scp = new[]
 {
@@ -1730,6 +1735,45 @@ Check("census-package-growing-flag", pkg.Contains("big.dmp") && pkg.Contains("�
 var pkgRedacted = AiAdvisor.BuildCensusPackage(censusData, redact: true);
 Check("census-package-redact", !pkgRedacted.Contains("Somebody") && pkgRedacted.Contains("<用户>")
     && pkg.Contains("Somebody"));
+// v0.3.7.1 回归钉（真机实证）：Top 列表里含「用户配置根目录本身」一行时，
+// 脱敏后该行大小不许丢——每行都必须带完整大小（数字＋单位）
+var censusRoot = new AiAdvisor.CensusData
+{
+    DriveLabel = "C:", DriveTotalBytes = 500 * GiB, DriveFreeBytes = 100 * GiB,
+    NowLocal = new DateTime(2026, 12, 6, 12, 0, 0), RecentDays = 7,
+};
+censusRoot.TopDirs.Add(new AiAdvisor.CensusDirItem(@"C:\Users\Somebody", 7 * GiB + 512 * 1024 * 1024));
+censusRoot.TopDirs.Add(new AiAdvisor.CensusDirItem(@"C:\Windows", 8 * GiB));
+censusRoot.TopFiles.Add(new AiAdvisor.CensusFileItem(@"C:\Users\Somebody\Downloads\setup.exe", 256 * 1024 * 1024, new DateTime(2026, 12, 1, 8, 0, 0)));
+var pkgRoot = AiAdvisor.BuildCensusPackage(censusRoot, redact: true);
+var sizeRe = new System.Text.RegularExpressions.Regex(@"\d+\.\d+ (B|KB|MB|GB|TB)");
+string[] SectionLines(string pkgText, string header)
+{
+    var seg = pkgText.Split(new[] { header }, StringSplitOptions.None)[1];
+    var end = seg.IndexOf("## ", StringComparison.Ordinal);
+    if (end >= 0) seg = seg[..end];
+    return seg.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("- ")).ToArray();
+}
+var rootDirLines = SectionLines(pkgRoot, "## 最大的文件夹（Top 20，实测）");
+Check("census-topdirs-every-line-has-size", rootDirLines.Length == 2 && rootDirLines.All(l => sizeRe.IsMatch(l)),
+    string.Join(" / ", rootDirLines));
+Check("census-topdirs-profile-root-line-intact", rootDirLines.Any(l => l == @"- C:\Users\<用户>｜7.50 GB"),
+    string.Join(" / ", rootDirLines));
+var rootFileLines = SectionLines(pkgRoot, "## 最大的单个文件（Top 20，实测）");
+Check("census-topfiles-every-line-has-size", rootFileLines.Length == 1 && rootFileLines.All(l => sizeRe.IsMatch(l)),
+    string.Join(" / ", rootFileLines));
+// 整树收集的取消打点（v0.3.7.1 假死修复的引擎侧）：令牌先取消时必须立刻抛、不许把树走完
+var collectDir = Path.Combine(fx, "collect-cancel");
+Directory.CreateDirectory(Path.Combine(collectDir, "a", "b"));
+File.WriteAllText(Path.Combine(collectDir, "a", "f1.bin"), "x");
+File.WriteAllText(Path.Combine(collectDir, "a", "b", "f2.bin"), "y");
+Check("collect-tree-basic", Scanner.CollectTreeFiles(collectDir).Files.Count == 2);
+using var preCancelled = new CancellationTokenSource();
+preCancelled.Cancel();
+bool collectThrew = false;
+try { Scanner.CollectTreeFiles(collectDir, preCancelled.Token); }
+catch (OperationCanceledException) { collectThrew = true; }
+Check("collect-tree-cancelled-throws", collectThrew);
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

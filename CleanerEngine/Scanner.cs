@@ -156,11 +156,12 @@ public sealed class Scanner
         try { return Directory.GetLastWriteTimeUtc(dir); } catch { return DateTime.MinValue; }
     }
 
-    private void CollectFiles(string dir, bool recursive, RuleTarget target, double minAge, ItemScanResult result)
+    private void CollectFiles(string dir, bool recursive, RuleTarget target, double minAge, ItemScanResult result,
+                              CancellationToken ct = default)
     {
         // 按目录分组以便 KeepNewest（保留最新 N 份，如日志）
         var byDir = new Dictionary<string, List<FileHit>>(StringComparer.OrdinalIgnoreCase);
-        Walk(dir, recursive, target, minAge, result, byDir);
+        Walk(dir, recursive, target, minAge, result, byDir, ct);
         foreach (var (d, files) in byDir)
         {
             files.Sort((a, b) => b.LastWriteUtc.CompareTo(a.LastWriteUtc));
@@ -176,8 +177,11 @@ public sealed class Scanner
     }
 
     private void Walk(string dir, bool recursive, RuleTarget target, double minAge, ItemScanResult result,
-                      Dictionary<string, List<FileHit>> byDir)
+                      Dictionary<string, List<FileHit>> byDir, CancellationToken ct = default)
     {
+        // 取消检查按目录层打点：整树收集（如残留送清的逐夹量大小）可能走很久，
+        // 调用方给了令牌就必须能在中途停下，而不是把 UI 线程/任务拖到走完。
+        ct.ThrowIfCancellationRequested();
         IEnumerable<string> files;
         try { files = Directory.EnumerateFiles(dir); } catch { result.Skips.InUseOrDenied++; return; }
         foreach (var f in files)
@@ -196,7 +200,7 @@ public sealed class Scanner
         foreach (var sub in subs)
         {
             if (IsReparse(sub)) { result.Skips.ReparseSkipped++; continue; }
-            Walk(sub, recursive, target, minAge, result, byDir);
+            Walk(sub, recursive, target, minAge, result, byDir, ct);
         }
     }
 
@@ -211,8 +215,9 @@ public sealed class Scanner
         return new FileHit { Path = path, Size = fi.Length, LastWriteUtc = fi.LastWriteTimeUtc };
     }
 
-    /// <summary>把一个目录整体展开为文件命中（供特殊项复用：旧版本目录、回收站统计等）。仍走黑名单与链接不跟随。</summary>
-    public static (List<FileHit> Files, SkipStats Skips) CollectTreeFiles(string dir)
+    /// <summary>把一个目录整体展开为文件命中（供特殊项复用：旧版本目录、回收站统计等）。仍走黑名单与链接不跟随。
+    /// ct 可选：给了令牌时按目录层检查、可中途取消（长收集移出 UI 线程后由宿主调用）。</summary>
+    public static (List<FileHit> Files, SkipStats Skips) CollectTreeFiles(string dir, CancellationToken ct = default)
     {
         var scanner = new Scanner(new PathSafety(new Dictionary<string, string>()));
         var rule = new CleanRule { Id = "_collect", MinAgeHours = 0 };
@@ -220,7 +225,7 @@ public sealed class Scanner
         var result = new ItemScanResult { Rule = rule };
         // F1：根目录自身是链接时同样过闸（分析侧手动删除、旧版本目录收集都走这里）
         var guarded = scanner.GuardTargetDir(dir, dir, result);
-        if (guarded != null) scanner.CollectFiles(guarded, recursive: true, target, 0, result);
+        if (guarded != null) scanner.CollectFiles(guarded, recursive: true, target, 0, result, ct);
         return (result.Files, result.Skips);
     }
 

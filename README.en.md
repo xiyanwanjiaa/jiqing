@@ -8,6 +8,8 @@ Jiqing is a drive-C cleanup tool for Windows. Before cleaning anything, it spell
 
 ## Download
 
+> Prerequisite: .NET 8 Desktop Runtime (x64). If it is missing, Windows will prompt on launch — install it once from Microsoft and you are set.
+
 Grab the latest zip from [Releases](https://github.com/xiyanwanjiaa/jiqing/releases), unzip it and run. No installation needed.
 
 ## Cleanup

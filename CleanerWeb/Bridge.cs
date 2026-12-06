@@ -167,12 +167,13 @@ public sealed class Bridge
         "ai.ask" => await AiAskAsync(p),
         "userfiles.get" => await UserFilesGetAsync(),
         "userfiles.explain" => await UserFilesExplainAsync(),
-        "userfiles.sendToClean" => UserFilesSendToClean(p),
+        "userfiles.sendToClean" => await UserFilesSendToCleanAsync(p),
         "residue.scan" => await ResidueScanAsync(),
         "residue.explain" => await ResidueExplainAsync(),
         "residue.manualUnlock" => ResidueManualUnlock(),
         "residue.export" => ResidueExport(p),
-        "residue.sendToClean" => ResidueSendToClean(p),
+        "residue.sendToClean" => await ResidueSendToCleanAsync(p),
+        "residue.sendCancel" => ResidueSendCancel(),
         "web.search" => WebSearchOpen(p),
         "clipboard.setText" => ClipboardSet(p),
         _ => throw new Exception($"未知方法：{method}")
@@ -1016,10 +1017,18 @@ public sealed class Bridge
         return new { configured = AiService.Configured, ok = call.Ok, text = call.Text, error = call.Error, unlocked = AiService.UserFilesUnlocked };
     }
 
-    private object UserFilesSendToClean(JsonElement p)
+    /// <summary>
+    /// 用户文件送去清理（v0.3.7.1 同形修复）：与残留送清同一个形状——逐夹
+    /// CollectTreeFiles 全树收集，旧实现同步跑在 UI 线程，大文件夹同样能
+    /// 把界面拖死。移出 UI 线程＋面包屑，口径与残留侧一致。
+    /// </summary>
+    private async Task<object> UserFilesSendToCleanAsync(JsonElement p)
     {
-        var (ok, error, count) = AiService.SendUserFilesToClean(PList(p, "paths"));
+        var paths = PList(p, "paths");
+        StartupLog.Stage($"[用户文件] 送去清理开始：{paths.Count} 个路径");
+        var (ok, error, count) = await Task.Run(() => AiService.SendUserFilesToClean(paths));
         if (!ok) throw new Exception(error);
+        StartupLog.Stage($"[用户文件] 送去清理完成：共 {count} 个文件");
         return new { ok = true, count };
     }
 
@@ -1060,6 +1069,7 @@ public sealed class Bridge
     private async Task<object> ResidueScanAsync()
     {
         if (_residueCts != null) throw new Exception("残留扫描正在进行中。");
+        StartupLog.Stage("[残留] 扫描开始");
         _residueCts = new CancellationTokenSource();
         try
         {
@@ -1072,15 +1082,42 @@ public sealed class Bridge
 
     private async Task<object> ResidueExplainAsync()
     {
+        StartupLog.Stage("[残留] AI 讲解开始");
         var call = await ResidueService.ExplainResidueAsync();
+        StartupLog.Stage($"[残留] AI 讲解完成：{(call.Ok ? "成功，已解锁" : "失败/未解锁")}");
         return new { configured = AiService.Configured, ok = call.Ok, text = call.Text, error = call.Error, unlocked = ResidueService.ResidueUnlocked };
     }
 
-    private object ResidueSendToClean(JsonElement p)
+    private CancellationTokenSource? _residueSendCts;
+
+    /// <summary>
+    /// 残留送去清理（v0.3.7.1 假死修复）：旧实现同步在 UI 线程逐夹全树收集，
+    /// 大文件夹能把界面拖死（Win11 真机定案）。现走 Task.Run 移出 UI 线程，
+    /// 带进度推送（residue.sendProgress）与取消（residue.sendCancel），
+    /// 并发重入直接拒绝——双击叠加两趟收集同样是假死放大器。
+    /// </summary>
+    private async Task<object> ResidueSendToCleanAsync(JsonElement p)
     {
-        var (ok, error, count) = ResidueService.SendResidueToClean(PList(p, "paths"));
-        if (!ok) throw new Exception(error);
-        return new { ok = true, count };
+        if (_residueSendCts != null) throw new Exception("正在收集上一批残留的文件，请稍候。");
+        _residueSendCts = new CancellationTokenSource();
+        try
+        {
+            var paths = PList(p, "paths");
+            var progress = new Progress<string>(s => Push("residue.sendProgress", new { text = s }));
+            var (ok, error, count) = await Task.Run(
+                () => ResidueService.SendResidueToClean(paths, _residueSendCts.Token, progress),
+                _residueSendCts.Token);
+            if (!ok) throw new Exception(error);
+            return new { ok = true, count };
+        }
+        finally { var cts = _residueSendCts; _residueSendCts = null; cts?.Dispose(); }
+    }
+
+    private object ResidueSendCancel()
+    {
+        _residueSendCts?.Cancel();
+        StartupLog.Stage("[残留] 送去清理已取消（用户）");
+        return new { ok = true };
     }
 
     /// <summary>
@@ -1092,6 +1129,7 @@ public sealed class Bridge
     {
         var (ok, error) = ResidueService.ManualUnlock();
         if (!ok) throw new Exception(error);
+        StartupLog.Stage("[残留] 手动解锁完成");
         return ResidueDto();
     }
 
@@ -1105,6 +1143,7 @@ public sealed class Bridge
     {
         if (ResidueService.LastResidue.Count == 0)
             throw new Exception("还没有残留扫描结果：先点「扫描残留」。");
+        StartupLog.Stage("[残留] 导出报告开始");
         bool redact = PB(p, "redact", true);
         string? file = Ui(() =>
         {
@@ -1117,6 +1156,7 @@ public sealed class Bridge
         });
         if (file == null) return new { saved = false };
         File.WriteAllText(file, AiAdvisor.BuildResidueReport(ResidueService.LastResidue, redact));
+        StartupLog.Stage($"[残留] 导出报告完成：{Path.GetFileName(file)}");
         return new { saved = true, path = file };
     }
 

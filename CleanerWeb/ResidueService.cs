@@ -82,6 +82,8 @@ public static class ResidueService
             var apps = BuildInstalledApps();
             var scanner = new ResidueScanner();
             var result = scanner.Scan(ResidueRoots(), apps, ct, progress);
+            StartupLog.Stage($"[残留] 扫描完成：疑似残留 {result.Count(r => r.Kind == ResidueKind.Orphan)} 个、" +
+                             $"有主 {result.Count(r => r.Kind == ResidueKind.Owned)} 个、系统组件 {result.Count(r => r.Kind == ResidueKind.SystemComponent)} 个");
             LastResidue = result;
             ResidueUnlocked = false; // 重新扫描后旧解锁作废（讲解/手动都一样），要重新解锁才能勾
             ResidueUnlockVia = "";
@@ -130,9 +132,17 @@ public static class ResidueService
     /// 把勾选的疑似残留送去清理：双重把关——必须已解锁，且路径必须命中最近
     /// 一次扫描里的疑似残留（前端传什么都不许越过这份名单）；逐个再过黑名单，
     /// 收集文件拼成普通手动项进 LastScan，后续照常确认＋隔离区。
+    ///
+    /// v0.3.7.1 假死修复：逐夹 CollectTreeFiles 是全树递归＋逐文件 FileInfo，
+    /// 大文件夹能走几分钟——旧实现被桥接在 UI 线程同步调用，真机（Win11）
+    /// 假死定案。本方法现在只许在后台线程调用（桥接已改 Task.Run），并接
+    /// 令牌（按目录层取消）与进度；关键步骤打 [残留] 面包屑进诊断日志，
+    /// 再假死时日志能定位到卡在哪个文件夹。
     /// </summary>
-    public static (bool Ok, string Error, int Count) SendResidueToClean(IReadOnlyList<string> paths)
+    public static (bool Ok, string Error, int Count) SendResidueToClean(
+        IReadOnlyList<string> paths, CancellationToken ct = default, IProgress<string>? progress = null)
     {
+        StartupLog.Stage($"[残留] 送去清理开始：{paths.Count} 个路径");
         if (!ResidueUnlocked)
             return (false, "还没解锁：先让 AI 讲一遍这些残留是什么，或者手动解锁确认风险，这次才能勾选。", 0);
         var orphanPaths = LastResidue.Where(r => r.Kind == ResidueKind.Orphan)
@@ -140,14 +150,18 @@ public static class ResidueService
         var hits = new List<FileHit>();
         foreach (var path in paths)
         {
+            ct.ThrowIfCancellationRequested();
             if (!orphanPaths.Contains(PathSafety.Normalize(path)))
                 return (false, $"「{path}」不在这次扫出的疑似残留名单里，不能送去清理。", 0);
             if (PathSafety.IsBlacklisted(path, out var reason))
                 return (false, $"「{path}」命中硬保护，不能清理：{reason}", 0);
             if (Directory.Exists(path))
             {
-                var (files, _) = Scanner.CollectTreeFiles(path);
+                progress?.Report($"正在收集：{Path.GetFileName(path)}");
+                StartupLog.Stage($"[残留] 收集开始：{path}");
+                var (files, _) = Scanner.CollectTreeFiles(path, ct);
                 hits.AddRange(files);
+                StartupLog.Stage($"[残留] 收集完成：{path}（{files.Count} 个文件）");
             }
             else if (File.Exists(path))
             {
@@ -156,6 +170,7 @@ public static class ResidueService
             }
         }
         if (hits.Count == 0) return (false, "勾选的残留里没有可清理的文件（可能已被移动或删除）。", 0);
+        StartupLog.Stage($"[残留] 送去清理完成：共 {hits.Count} 个文件");
         var rule = new CleanRule
         {
             Id = "manual.residue", Name = "手动选择（来自残留识别）", Group = "手动清理", Tier = Tier.Two,

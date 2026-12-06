@@ -9,6 +9,8 @@
 
 ## 下载
 
+> 运行前置：需要 .NET 8 桌面运行时（x64）。没装的话双击会弹窗提示，去微软官网搜「.NET Desktop Runtime 8」装一次即可，之后不用再装。
+
 到 [Releases](https://github.com/xiyanwanjiaa/jiqing/releases) 下载最新版压缩包，解压后直接运行，不用安装。
 
 ## 清理

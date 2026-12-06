@@ -164,8 +164,11 @@ public static class SystemSpaceLogic
     public static string RedactUserPaths(string text)
     {
         if (string.IsNullOrEmpty(text)) return text ?? "";
-        var t = Regex.Replace(text, @"(\\Users\\)[^\\/:*?""<>|\s]+", "$1<用户>", RegexOptions.IgnoreCase);
-        t = Regex.Replace(t, @"(/Users/)[^/\s]+", "$1<用户>", RegexOptions.IgnoreCase);
+        // 用户名段的终止符必须含全角竖线「｜」：盘点导出行是「路径｜大小」同行
+        // 排版，旧字符类不排除它、又只在空格处停，会把「｜7.25」连数字一起
+        // 吞进用户名段（真机实证：一行只剩「C:\Users\<用户> GB」、数字没了）。
+        var t = Regex.Replace(text, @"(\\Users\\)[^\\/:*?""<>|｜\s]+", "$1<用户>", RegexOptions.IgnoreCase);
+        t = Regex.Replace(t, @"(/Users/)[^/｜\s]+", "$1<用户>", RegexOptions.IgnoreCase);
         return t;
     }
 

@@ -156,7 +156,7 @@ public sealed class ResidueScanner
                 var name = Path.GetFileName(dir);
                 progress?.Report($"正在认亲：{name}");
                 var (kind, matched) = ResidueMatcher.Classify(name, apps);
-                var (files, _) = Scanner.CollectTreeFiles(dir);
+                var (files, _) = Scanner.CollectTreeFiles(dir, ct);
                 result.Add(new ResidueFolderInfo
                 {
                     Path = dir,

@@ -186,13 +186,24 @@ public static class CardCatalog
         return string.Join("\n\n", parts);
     }
 
+    /// <summary>
+    /// 分组兜底图标（v0.3.7.1 图标统一）：一组一图、按内容对位——系统=齿轮、
+    /// 浏览器=地球、缓存=盒子、显卡=显卡、游戏=手柄、社交=气泡；不再出现
+    /// 「浏览器顶着文件图标」「游戏/显卡/应用缓存全落文件夹」的错位。
+    /// </summary>
     private static string IconForGroup(string group) => group switch
     {
         "系统" or "系统更新" => "system",
-        "浏览器" => "doc",
+        "浏览器" => "globe",
         "开发缓存" => "code",
         "影音娱乐" => "music",
+        "显卡缓存" => "gpu",
+        "游戏" => "game",
+        "应用缓存" => "box",
+        "应用" => "app",
         "残留" => "hidden",
+        "微信" or "QQ" or "Discord" or "LINE" or "Slack" or "Teams" or "Telegram"
+            or "WhatsApp" or "企业微信" or "钉钉" or "飞书" => "chat",
         _ => "folder"
     };
 
@@ -205,15 +216,15 @@ public static class CardCatalog
         "temp.user" or "temp.system" => "temp",
         "logs.system" => "doc",
         "logs.oversized" => "doc",
-        "dumps.oversized" => "doc",
-        "prefetch" => "zap",
+        "dumps.oversized" => "memory",
+        "prefetch" => "system",
         "wu.download" => "update",
         "deliveryopt" => "download",
         "dev.vscode.ipch" => "code",
         "app.adobe.mediacache" => "video",
         "app.jianying.cache" => "video",
         "app.capcut.cache" => "video",
-        "app.crash" => "warn",
+        "app.crash" => "memory",
         "recyclebin" => "trash",
         "thumbcache" => "image",
         "shortcuts.invalid" => "link",
@@ -221,7 +232,7 @@ public static class CardCatalog
         "versions.old" => "history",
         "empty.dirs" => "folder",
         "windows.old" => "system",
-        "sys.dumps" => "chip",
+        "sys.dumps" => "memory",
         "sys.fontcache" => "font",
         "sys.searchindex" => "search",
         "sys.rdpcache" => "monitor",
@@ -230,9 +241,13 @@ public static class CardCatalog
         "sys.dlprogfiles" => "download",
         "app.doubao.update" => "update",
         "app.lghub.depots" => "archive",
-        "app.lghub.cache" => "folder",
+        "app.lghub.cache" => "box",
         // v0.3.6 吸收批：日志类 doc、远控类 monitor、播放/会议类 video，其余按内容对位
-        "app.powertoys.logs" => "zap",
+        "app.powertoys.logs" => "doc",
+        // v0.3.7.1 图标统一补对位：视频站/视频应用归 video、日志归 doc，不再落组兜底
+        "media.bilibili.cache" or "media.tencentvideo.cache" => "video",
+        "media.spotify" => "music",
+        "app.riot.logs" or "app.onedrive.logs" or "app.nutstore.logs" => "doc",
         "app.zoom.cache" => "video",
         "app.obs.logs" => "video",
         "app.vlc.cache" => "video",

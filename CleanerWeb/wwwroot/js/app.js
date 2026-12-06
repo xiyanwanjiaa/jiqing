@@ -104,7 +104,7 @@ const S = {
   ai: null, uf: null, ufChecked: new Set(), ufText: '',
   // 残留识别（v0.3.4）：res＝最近一次扫描结果，resChecked＝本次勾选，
   // resText＝AI 讲解原文；解锁口径与用户文件区一致（讲解成功才解锁、关软件失效）
-  res: null, resChecked: new Set(), resText: '', resScanning: false
+  res: null, resChecked: new Set(), resText: '', resScanning: false, resSending: false, ufSending: false
 };
 
 // ---------------- 多主题（v0.2.4） ----------------
@@ -557,7 +557,7 @@ function paintResidue() {
         : '已解锁（关掉软件就失效，下次要重新听讲解）';
       h += `${S.resText ? `<div class="ai-text">${esc(S.resText)}</div>` : ''}
         <div class="ai-note">${viaNote}：勾选后送去清理，之后回首页在列表里勾选「手动选择（来自残留识别）」按普通流程清理——文件先进隔离区，可还原。</div>
-        <div class="ai-actions"><button class="btn primary" id="btnResSend">把勾选的送去清理</button></div>`;
+        <div class="ai-actions"><button class="btn primary" id="btnResSend">把勾选的送去清理</button><button class="btn" id="btnResSendCancel" style="display:none">取消收集</button><span class="ai-note" id="resSendState"></span></div>`;
     }
   }
   body.innerHTML = h;
@@ -566,9 +566,11 @@ function paintResidue() {
   });
   const ex = $('#btnResExplain', body); if (ex) ex.onclick = doResidueExplain;
   const sd = $('#btnResSend', body); if (sd) sd.onclick = doResidueSend;
+  const sc = $('#btnResSendCancel', body); if (sc) sc.onclick = () => { B.call('residue.sendCancel').catch(() => {}); };
   const eb = $('#btnResExport', body); if (eb) eb.onclick = doResidueExport;
   const mu = $('#btnResManualUnlock', body); if (mu) mu.onclick = doResidueManualUnlock;
 }
+B.on('residue.sendProgress', (d) => { const s = $('#resSendState'); if (s && S.resSending) s.textContent = d.text || ''; });
 async function doResidueExplain() {
   const st = $('#resExplainState');
   if (st) st.textContent = '正在问 AI…（只发疑似残留的名称和大小，在装清单不外传）';
@@ -615,6 +617,7 @@ async function doResidueExport() {
   } catch (e) { toast(e.message); }
 }
 async function doResidueSend() {
+  if (S.resSending) return; // 收集进行中不许重入：两趟全树收集叠加是假死放大器
   const paths = [...S.resChecked];
   if (!paths.length) { toast('先勾选要清理的残留。'); return; }
   const ok = await showModal({
@@ -622,6 +625,12 @@ async function doResidueSend() {
     body: `将把勾选的 ${paths.length} 个疑似残留送到首页的清理列表里（这一步还不会删任何东西）。\n\n送完会自动跳到首页，之后勾选「手动选择（来自残留识别）」并点清理，照常确认、先进隔离区。继续吗？`
   });
   if (!ok) return;
+  // 收集走后台线程（v0.3.7.1 假死修复）：大文件夹要逐个量文件，可能等一会儿，
+  // 期间界面照常能动，进度显示在按钮旁，可随时取消。
+  S.resSending = true;
+  const btn = $('#btnResSend'); if (btn) { btn.disabled = true; btn.textContent = '正在收集文件…'; }
+  const cc = $('#btnResSendCancel'); if (cc) cc.style.display = '';
+  const st = $('#resSendState'); if (st) st.textContent = '正在逐个收集勾选文件夹的文件…';
   try {
     const sd = await B.call('residue.sendToClean', { paths });
     const last = await B.call('scan.getLast');
@@ -630,9 +639,16 @@ async function doResidueSend() {
     toast(`已送到首页清理列表（共 ${sd.count} 个文件），勾选后点清理。`);
     switchView('home');
   } catch (e) { toast(e.message); }
+  finally {
+    S.resSending = false;
+    const b2 = $('#btnResSend'); if (b2) { b2.disabled = false; b2.textContent = '把勾选的送去清理'; }
+    const c2 = $('#btnResSendCancel'); if (c2) c2.style.display = 'none';
+    const s2 = $('#resSendState'); if (s2) s2.textContent = '';
+  }
 }
 
 async function doUfSend() {
+  if (S.ufSending) return; // 同残留侧：收集进行中不许重入
   const paths = [...S.ufChecked];
   if (!paths.length) { toast('先勾选要清理的文件。'); return; }
   const ok = await showModal({
@@ -640,6 +656,7 @@ async function doUfSend() {
     body: `将把勾选的 ${paths.length} 项送到上面的清理列表里（这一步还不会删任何东西）。\n\n之后勾选「手动选择（来自用户文件）」并点清理，照常确认、先进隔离区。继续吗？`
   });
   if (!ok) return;
+  S.ufSending = true;
   try {
     const sd = await B.call('userfiles.sendToClean', { paths });
     toast(`已送去清理（共 ${sd.count} 个文件），在上面的列表里勾选后清理。`);
@@ -649,6 +666,7 @@ async function doUfSend() {
     refreshCardsAndBar();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (e) { toast(e.message); }
+  finally { S.ufSending = false; }
 }
 
 function cardsHtml() {
