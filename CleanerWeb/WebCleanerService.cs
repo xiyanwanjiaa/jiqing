@@ -675,15 +675,13 @@ public static class WebCleanerService
     // ---------------- 清理执行 ----------------
 
     /// <summary>
-    /// 读某盘可用空间，读不到回 -1（v0.3.7.7 设备隔离）：清理前后的实测差
-    /// 只是报告的一项读数，设备异常时宁可记「未测得」，不许为它把整场
-    /// 清理（尤其已经干完的那一头）赔进去。
+    /// 读某盘可用空间，读不到回 -1（v0.3.7.7 设备隔离；v0.3.7.8 改走
+    /// 探活中枢）：清理前后的实测差只是报告的一项读数，设备异常时宁可
+    /// 记「未测得」，不许为它把整场清理（尤其已经干完的那一头）赔进去。
+    /// 实现在 DriveProbeHub.SafeFreeSpace：缓存有结算用缓存、没有才在
+    /// 这条后台链路上直读一次并回喂缓存。
     /// </summary>
-    private static long SafeFreeSpace(string root)
-    {
-        try { return new DriveInfo(root).AvailableFreeSpace; }
-        catch (Exception ex) { StartupLog.LogException($"[设备] 读 {root} 可用空间失败（按未测得处理）", ex); return -1; }
-    }
+    private static long SafeFreeSpace(string root) => DriveProbeHub.SafeFreeSpace(root);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? rootPath, uint flags);
@@ -883,6 +881,9 @@ public static class WebCleanerService
                 try { WebState.Quarantine.Purge(batch); report.BatchId = ""; } catch { }
             }
 
+            // 清理后空间已变：先作废缓存结算再量，否则前后两次都读同一条
+            // 缓存会把实测差抹成 0（v0.3.7.8 缓存口径的配套动作）。
+            DriveProbeHub.Invalidate(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
             long freeAfter = SafeFreeSpace(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
             // 隔离在同盘时空间不会立即释放；实测差只在隔离位于其他盘或直清项时有意义，仍如实记录。
             // 任一头读不到（设备异常）就如实记 null（未测得），不许为一个读数把干完的清理报告赔进去。

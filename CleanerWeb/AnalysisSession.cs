@@ -677,16 +677,18 @@ public sealed class AnalysisSession
     {
         var r = Result!;
         var root = r.Root;
-        // 容量读取隔离（v0.3.7.7）：分析完盘被拔掉/掉线时导出报告不许跟着
-        // 死——读不到就按「没读到」出报告，概况行自动省略容量数字。
+        // 容量走探活缓存（v0.3.7.8；.7.7 是同步直读＋try 包裹）：分析完
+        // 盘被拔掉/掉线时导出报告不许跟着死、更不许垫付冷探活——缓存
+        // 有结算用结算，没有就按「没读到」出报告，概况行自动省略容量
+        // 数字；同时后台补一轮探活，下次导出多半就有数了。
         bool driveOk = false;
         long total = 0, free = 0;
-        try
+        var facts = DriveProbeHub.Facts(Path.GetPathRoot(Drive) ?? Drive);
+        if (facts is { HasFacts: true } && facts.Facts.IsReady && facts.Facts.TotalBytes > 0)
         {
-            var di = new DriveInfo(Drive);
-            if (di.IsReady) { total = di.TotalSize; free = di.AvailableFreeSpace; driveOk = true; }
+            total = facts.Facts.TotalBytes; free = facts.Facts.FreeBytes; driveOk = true;
         }
-        catch (Exception ex) { StartupLog.LogException($"[设备] 导出报告时读 {Drive} 容量失败（按未读到处理）", ex); }
+        DriveProbeHub.RequestRefresh();
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("# 我的电脑磁盘占用报告（请 AI 帮我分析）");
         sb.AppendLine();

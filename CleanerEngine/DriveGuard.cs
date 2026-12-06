@@ -53,8 +53,10 @@ public static class DriveGuard
         return outcomes;
     }
 
-    /// <summary>一次探活取齐的盘面事实（避免为不同字段反复探活、反复卡）。</summary>
-    public readonly record struct DriveFacts(bool IsFixed, bool IsReady, long FreeBytes);
+    /// <summary>一次探活取齐的盘面事实（避免为不同字段反复探活、反复卡）。
+    /// TotalBytes 是 v0.3.7.8 追加的第四字段（首页/盘点/报告要总容量），
+    /// 带默认值——.7.7 的三参构造点与自测不受影响。</summary>
+    public readonly record struct DriveFacts(bool IsFixed, bool IsReady, long FreeBytes, long TotalBytes = 0);
 
     /// <summary>
     /// 从探活结果里挑「空间最宽裕的固定且就绪盘」的盘名（隔离区选盘口径）：

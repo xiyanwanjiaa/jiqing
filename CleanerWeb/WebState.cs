@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using CleanerEngine;
 
@@ -114,27 +115,57 @@ public static class WebState
 
     private static string SettingsPath => Path.Combine(DataDir, "settings.json");
 
+    /// <summary>隔离区位置是本轮启动按默认口径选的（设置里原本没有）——
+    /// 供启动后的异步选盘复核判断要不要留一条对比日志（见 DriveProbeHub.WarmUp）。</summary>
+    public static bool QuarantineRootWasDefaulted { get; private set; }
+
     public static void Init()
     {
-        DataDir = ResolveDataDir();
+        // 子步计时面包屑（v0.3.7.8）：Init 每一步耗时都落 [启动] 日志——
+        // .7.7 在这一步里同步探盘、被未就绪的映射盘堵过 45 秒而日志只
+        // 停在一行「配置与规则加载」上；本版起哪一步慢，日志直接点名。
+        var total = Stopwatch.StartNew();
+        DataDir = Timed("数据目录定位", ResolveDataDir);
         Directory.CreateDirectory(DataDir);
-        LoadSettings();
-        if (string.IsNullOrWhiteSpace(Settings.QuarantineRoot)) Settings.QuarantineRoot = DefaultQuarantineRoot();
-        Quarantine = new QuarantineStore(Settings.QuarantineRoot);
-        History = new HistoryStore(DataDir);
-        var exeDir = AppContext.BaseDirectory;
-        try
+        Timed("设置加载", () => { LoadSettings(); return 0; });
+        if (string.IsNullOrWhiteSpace(Settings.QuarantineRoot))
         {
-            Rules = RuleLoader.Load(Path.Combine(exeDir, "rules.json"), out var src);
-            RulesSource = src;
+            Settings.QuarantineRoot = Timed("隔离区选盘（本地口径）", DefaultQuarantineRoot);
+            QuarantineRootWasDefaulted = true;
         }
-        catch (Exception ex)
+        Timed("隔离区与历史存储", () =>
         {
-            // 同目录 rules.json 损坏/被改坏时不许拖死启动：回落内嵌规则并在启动日志留据
-            StartupLog.LogException("外部 rules.json 加载失败，已回落内嵌规则", ex);
-            Rules = RuleLoader.LoadEmbedded();
-            RulesSource = "embedded (external rules.json failed)";
-        }
+            Quarantine = new QuarantineStore(Settings.QuarantineRoot);
+            History = new HistoryStore(DataDir);
+            return 0;
+        });
+        Timed("规则加载", () =>
+        {
+            var exeDir = AppContext.BaseDirectory;
+            try
+            {
+                Rules = RuleLoader.Load(Path.Combine(exeDir, "rules.json"), out var src);
+                RulesSource = src;
+            }
+            catch (Exception ex)
+            {
+                // 同目录 rules.json 损坏/被改坏时不许拖死启动：回落内嵌规则并在启动日志留据
+                StartupLog.LogException("外部 rules.json 加载失败，已回落内嵌规则", ex);
+                Rules = RuleLoader.LoadEmbedded();
+                RulesSource = "embedded (external rules.json failed)";
+            }
+            return 0;
+        });
+        StartupLog.Stage($"[启动] Init 合计 {total.ElapsedMilliseconds}ms（规则来源：{RulesSource}）");
+    }
+
+    /// <summary>Init 子步计时：执行并把耗时打成 [启动] 面包屑后原样返回。</summary>
+    private static T Timed<T>(string step, Func<T> f)
+    {
+        var sw = Stopwatch.StartNew();
+        var r = f();
+        StartupLog.Stage($"[启动] {step} {sw.ElapsedMilliseconds}ms");
+        return r;
     }
 
     /// <summary>便携优先：exe 同目录可写则用之，否则 %LocalAppData%\CDiskCleaner。</summary>
@@ -154,37 +185,34 @@ public static class WebState
         }
     }
 
-    /// <summary>隔离区默认放空间最宽裕的非系统盘；只有系统盘时用系统盘并由界面提示。</summary>
+    /// <summary>隔离区默认放非系统固定盘（按盘符顺序第一块）；只有系统盘时用系统盘并由界面提示。</summary>
     private static string DefaultQuarantineRoot()
     {
         var sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
-        // 逐盘隔离（v0.3.7.7）：旧版循环逐盘读 IsReady/AvailableFreeSpace
-        // 全无包裹，而 Init 在调用处裸奔——一个怪设备（掉线的外置盘/坏
-        // U 盘）在首次启动选盘时抛错，就能让程序起不来还不留痕。改走
-        // 引擎 DriveGuard 逐盘探活：抛错只跳过它自己并打 [设备] 日志，
-        // 全军覆没回落系统盘，Init 永不因选盘失败。
-        var probes = new List<DriveGuard.Probe<DriveGuard.DriveFacts>>();
-        try
+        // 启动零同步探活（v0.3.7.8）：.7.7 在这里同步逐盘探就绪状态与
+        // 可用空间——真机实证未就绪的映射盘 Z: 冷探活
+        // 在系统层等 45 秒，Init 当场堵死、连开三次才靠系统负缓存放行。
+        // 本版选盘只用逻辑清单＋盘类型（本地判断、不触发设备往返，纯
+        // 逻辑在引擎 DriveSelection），候选盘只做一次「目录能不能建」
+        // 的本地验证：建不出（盘不在/没权限）立刻回落系统盘。哪块盘
+        // 其实最宽裕，留给启动后的后台探活复核（DriveProbeHub.WarmUp）
+        // ——只记日志、不自动搬家。
+        var picked = DriveSelection.PickStartupDrive(
+            DriveProbeHub.LogicalNames(),
+            name => { try { return new DriveInfo(name).DriveType; } catch { return null; } },
+            sysRoot);
+        var root = Path.Combine(picked, "CDiskCleanerQuarantine");
+        if (!string.Equals(picked, sysRoot, StringComparison.OrdinalIgnoreCase))
         {
-            foreach (var d in DriveInfo.GetDrives())
+            try { Directory.CreateDirectory(root); }
+            catch (Exception ex)
             {
-                string name;
-                try { name = d.Name; } catch { continue; }
-                var captured = d;
-                probes.Add(new DriveGuard.Probe<DriveGuard.DriveFacts>(name, () =>
-                {
-                    bool ready = captured.IsReady;
-                    return new DriveGuard.DriveFacts(captured.DriveType == DriveType.Fixed, ready,
-                        ready ? captured.AvailableFreeSpace : 0);
-                }));
+                StartupLog.LogException($"[设备] 隔离区候选盘 {picked} 建目录失败，回落系统盘", ex);
+                root = Path.Combine(sysRoot, "CDiskCleanerQuarantine");
             }
         }
-        catch (Exception ex) { StartupLog.LogException("[设备] 隔离区选盘枚举失败，回落系统盘", ex); }
-        var outcomes = DriveGuard.ProbeAll(probes);
-        foreach (var o in outcomes.Where(o => !o.Ok))
-            StartupLog.Stage($"[设备] 隔离区选盘{o.SkipText}");
-        var root = DriveGuard.PickRoomiestFixed(outcomes) ?? sysRoot;
-        return Path.Combine(root, "CDiskCleanerQuarantine");
+        StartupLog.Stage($"[启动] 隔离区默认位置：{root}（本地口径选盘，未探就绪/容量）");
+        return root;
     }
 
     public static bool QuarantineOnSystemDrive =>

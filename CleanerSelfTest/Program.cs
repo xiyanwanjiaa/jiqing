@@ -1939,6 +1939,80 @@ catch (OperationCanceledException) { runsCancelled = true; }
 Check("mft-readviaruns-cancelled", runsCancelled);
 Check("mft-readall-empty-ok", MftParser.ReadAll(new MemoryStream(Array.Empty<byte>()), 1024).Count == 0);
 
+// ============ DriveProbeCache：探活缓存与调度策略（v0.3.7.8） ============
+// 「探活全异步、界面永不等盘」的策略钉死：假探活永久阻塞（开一轮永不
+// 结算）时，其他盘的探活/读缓存/启动选盘全部照常；负结果 TTL 内不重
+// 复冷探；超时放弃后的迟到结果按代际丢弃。时钟全用假时间注入。
+Console.WriteLine("[DriveProbeCache]");
+var pcT0 = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+var pc = new DriveProbeCache();
+// 在飞去重：同一盘同时只许一轮
+Check("cache-begin-first-ok", pc.TryBeginProbe(@"C:\", pcT0, false, out var pcGenC1) && pcGenC1 > 0);
+Check("cache-begin-duplicate-blocked", !pc.TryBeginProbe(@"C:\", pcT0, false, out _));
+// 假探活永久阻塞：Z: 开一轮永不结算——其他盘的探活与结算不受任何影响
+Check("cache-blocked-z-begins", pc.TryBeginProbe(@"Z:\", pcT0, false, out var pcGenZ1));
+Check("cache-blocked-others-still-work", pc.TryBeginProbe(@"D:\", pcT0, false, out var pcGenD1)
+    && pc.CompleteProbe(@"D:\", pcGenD1, new DriveGuard.DriveFacts(true, true, 500, 1000), 3, pcT0)
+    && pc.GetLastKnown(@"D:\") is { HasFacts: true } e1 && e1.Facts.FreeBytes == 500 && e1.Facts.TotalBytes == 1000);
+Check("cache-blocked-z-no-entry-yet", pc.GetLastKnown(@"Z:\") == null && pc.IsInFlight(@"Z:\"));
+// 正 TTL：60 秒内算新鲜、不许重探；显式刷新可绕过正 TTL
+Check("cache-complete-c", pc.CompleteProbe(@"C:\", pcGenC1, new DriveGuard.DriveFacts(true, true, 700, 2000), 5, pcT0));
+Check("cache-positive-ttl-blocks", !pc.TryBeginProbe(@"C:\", pcT0.AddSeconds(30), false, out _));
+Check("cache-positive-ttl-bypassable", pc.TryBeginProbe(@"C:\", pcT0.AddSeconds(30), true, out var pcGenC2) && pcGenC2 != pcGenC1);
+Check("cache-complete-c2", pc.CompleteProbe(@"C:\", pcGenC2, new DriveGuard.DriveFacts(true, true, 650, 2000), 4, pcT0.AddSeconds(30)));
+// 正 TTL 过期：62 秒后（距上次结算 32 秒……以结算点 +61s 验）可重探，且旧结算仍可读
+Check("cache-positive-expired-reprobe", pc.TryBeginProbe(@"C:\", pcT0.AddSeconds(30).AddSeconds(61), false, out _));
+Check("cache-lastknown-survives-expiry", pc.GetLastKnown(@"C:\") is { HasFacts: true });
+// 负 TTL：失败结算后 5 分钟内绝不重探——显式刷新（bypass）也绕不过去
+var pc2 = new DriveProbeCache();
+Check("cache-neg-begin", pc2.TryBeginProbe(@"Z:\", pcT0, false, out var pc2GenZ1));
+Check("cache-neg-fail", pc2.FailProbe(@"Z:\", pc2GenZ1, "IOException", "设备未就绪", 21049, pcT0));
+Check("cache-negative-ttl-blocks", !pc2.TryBeginProbe(@"Z:\", pcT0.AddMinutes(1), false, out _));
+Check("cache-negative-ttl-not-bypassable", !pc2.TryBeginProbe(@"Z:\", pcT0.AddMinutes(1), true, out _));
+Check("cache-negative-expired-reprobe", pc2.TryBeginProbe(@"Z:\", pcT0.AddMinutes(5).AddSeconds(1), false, out var pc2GenZ2) && pc2GenZ2 != pc2GenZ1);
+// 超时放弃后的迟到结果：宿主以 ProbeTimeout 先落负账（代际 2 已在飞时，
+// 旧代际 1 的成功结算必须被丢弃，账本保持代际 2 的状态）
+var pc3 = new DriveProbeCache();
+pc3.TryBeginProbe(@"Z:\", pcT0, false, out var pc3Gen1);
+Check("cache-timeout-abandon", pc3.FailProbe(@"Z:\", pc3Gen1, "ProbeTimeout", "探活超过 30 秒未返回", 30000, pcT0.AddSeconds(30)));
+Check("cache-late-result-discarded", !pc3.CompleteProbe(@"Z:\", pc3Gen1, new DriveGuard.DriveFacts(false, true, 1, 2), 45000, pcT0.AddSeconds(45))
+    && pc3.GetLastKnown(@"Z:\") is { Failed: true } e3 && e3.ErrorType == "ProbeTimeout");
+// 未就绪也是负口径：探成功但 IsReady=false 的盘同样受负 TTL 压制
+var pc4 = new DriveProbeCache();
+pc4.TryBeginProbe(@"E:\", pcT0, false, out var pc4Gen);
+pc4.CompleteProbe(@"E:\", pc4Gen, new DriveGuard.DriveFacts(false, false, 0, 0), 21000, pcT0);
+Check("cache-notready-negative-ttl", !pc4.TryBeginProbe(@"E:\", pcT0.AddMinutes(2), true, out _)
+    && pc4.TryBeginProbe(@"E:\", pcT0.AddMinutes(6), false, out _));
+// Observe：在飞时不抢、空闲时喂缓存；Invalidate 后旧结算消失
+var pc5 = new DriveProbeCache();
+pc5.TryBeginProbe(@"C:\", pcT0, false, out var pc5Gen);
+pc5.Observe(@"C:\", new DriveGuard.DriveFacts(true, true, 111, 222), 1, pcT0);
+Check("cache-observe-blocked-while-inflight", pc5.GetLastKnown(@"C:\") == null);
+pc5.CompleteProbe(@"C:\", pc5Gen, new DriveGuard.DriveFacts(true, true, 333, 444), 2, pcT0);
+pc5.Observe(@"D:\", new DriveGuard.DriveFacts(true, true, 555, 666), 1, pcT0);
+Check("cache-observe-stores", pc5.GetLastKnown(@"D:\") is { HasFacts: true } e5 && e5.Facts.FreeBytes == 555);
+pc5.Invalidate(@"C:\");
+Check("cache-invalidate-clears", pc5.GetLastKnown(@"C:\") == null && pc5.GetLastKnown(@"D:\") != null);
+
+// ============ DriveSelection：启动选盘纯逻辑（v0.3.7.8） ============
+// 启动路径零同步探活的结构钉死：选盘函数只收「逻辑清单＋盘类型」——
+// 盘类型判断抛错只跳过自己；全部候选都坏/都不是固定盘时有界回落系统盘。
+Console.WriteLine("[DriveSelection]");
+var selDrives = new List<string> { @"C:\", @"D:\", @"E:\" };
+Func<string, DriveType?> selTypes = n => n switch
+{
+    @"E:\" => DriveType.Network,
+    _ => DriveType.Fixed,
+};
+Check("selection-first-fixed-nonsystem", DriveSelection.PickStartupDrive(selDrives, selTypes, @"C:\") == @"D:\");
+Func<string, DriveType?> selThrowing = n => n == @"D:\" ? throw new IOException("盘不在") : DriveType.Fixed;
+Check("selection-thrower-skipped", DriveSelection.PickStartupDrive(selDrives, selThrowing, @"C:\") == @"E:\");
+Func<string, DriveType?> selAllBad = _ => throw new IOException("全坏");
+Check("selection-all-bad-system-fallback", DriveSelection.PickStartupDrive(selDrives, selAllBad, @"C:\") == @"C:\");
+Func<string, DriveType?> selNoneFixed = _ => DriveType.Removable;
+Check("selection-none-fixed-system-fallback", DriveSelection.PickStartupDrive(selDrives, selNoneFixed, "C:") == @"C:\");
+Check("selection-empty-list-system-fallback", DriveSelection.PickStartupDrive(new List<string>(), selTypes, null) == @"C:\");
+
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
 if (failures.Count > 0) { Console.WriteLine("FAILED: " + string.Join(", ", failures)); return 1; }

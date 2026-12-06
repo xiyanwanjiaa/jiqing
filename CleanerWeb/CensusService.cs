@@ -21,15 +21,16 @@ public static class CensusService
             NowLocal = DateTime.Now,
             DriveLabel = driveRoot.TrimEnd('\\'),
         };
-        // 容量读取隔离（v0.3.7.7）：读不到就按未知（0）继续盘点，不许为
-        // 一个读数把整场只读盘点赔进去。
-        try
+        // 容量走探活缓存（v0.3.7.8；.7.7 是同步直读＋try 包裹）：盘点是
+        // 后台长任务，但冷探活的 21 秒同样不该由它垫付——缓存有结算用
+        // 结算，没有就按未知（0）继续盘点并在后台补一轮探活。
+        var facts = DriveProbeHub.Facts(driveRoot);
+        if (facts is { HasFacts: true } && facts.Facts.IsReady && facts.Facts.TotalBytes > 0)
         {
-            var di = new DriveInfo(driveRoot);
-            data.DriveTotalBytes = di.TotalSize;
-            data.DriveFreeBytes = di.AvailableFreeSpace;
+            data.DriveTotalBytes = facts.Facts.TotalBytes;
+            data.DriveFreeBytes = facts.Facts.FreeBytes;
         }
-        catch (Exception ex) { StartupLog.LogException("[设备] 一键盘点读系统盘容量失败（按未知处理）", ex); }
+        DriveProbeHub.RequestRefresh();
 
         var outcome = await WebCleanerService.AnalyzeAsync(driveRoot, ct);
         var result = outcome.Result;

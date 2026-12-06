@@ -50,6 +50,11 @@ internal static class Program
             StartupLog.Stage("配置与规则加载（WebState.Init）");
             WebState.Init();
 
+            // 探活预热（v0.3.7.8）：Init 已按零同步探活口径走完，这里才
+            // 把后台探活轮转起来——用户点开任何页面时缓存多半已热；
+            // 隔离区位置若是本轮默认选的，再挂一个只记日志的选盘复核。
+            DriveProbeHub.WarmUp(WebState.Settings.QuarantineRoot, WebState.QuarantineRootWasDefaulted);
+
             StartupLog.Stage("隔离区到期清理");
             PurgeExpiredQuarantine();
 

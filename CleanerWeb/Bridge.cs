@@ -36,7 +36,14 @@ public sealed class Bridge
     private static readonly TimeSpan LightGateTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan HeavyGateTimeout = TimeSpan.FromSeconds(120);
 
-    public Bridge(MainForm form) => _form = form;
+    public Bridge(MainForm form)
+    {
+        _form = form;
+        // 探活增量刷新（v0.3.7.8）：后台探活有新结算时推一个空事件，
+        // 前端相关页面（空间分析盘符下拉、系统空间）收到后自己再来取
+        // 一次——取的仍是缓存快照，瞬时返回。推送只作信号，不带数据。
+        DriveProbeHub.Updated += () => Push("drives.updated", new { });
+    }
 
     /// <summary>取门（带超时）：成功记持门者；超时把现场（等待臂/持门者/已持有
     /// 时长）落诊断日志后回 false，调用方降级——下次再卡，日志直接点名。</summary>
@@ -200,7 +207,7 @@ public sealed class Bridge
         "settings.get" => SettingsGet(),
         "settings.save" => SettingsSave(p),
         "settings.pickQuarantineDir" => PickQuarantineDir(),
-        "drives.list" => await Task.Run(() => DrivesList()),
+        "drives.list" => DrivesList(),
         "analysis.start" => await AnalysisStartAsync(p),
         "analysis.cancel" => AnalysisCancel(),
         "analysis.getCurrent" => await AnalysisLightAsync("analysis.getCurrent", () => AnalysisState()),
@@ -228,7 +235,7 @@ public sealed class Bridge
         "node.deletePreview" => await AnalysisHeavyAsync("node.deletePreview", () => NodeDeletePreview(p)),
         "node.deleteCommit" => await AnalysisHeavyAsync("node.deleteCommit", () => NodeDeleteCommit(p)),
         "node.sendToClean" => await AnalysisHeavyAsync("node.sendToClean", () => NodeSendToClean(p)),
-        "sys.getState" => SystemSpace.GetState(),
+        "sys.getState" => await Task.Run(() => SystemSpace.GetState()),
         "sys.setPageFile" => SystemSpace.SetPageFile(PS(p, "drive"), PS(p, "mode"), (long)PD(p, "initialMB"), (long)PD(p, "maxMB")),
         "sys.setHibernate" => SystemSpace.SetHibernate(PB(p, "on")),
         "sys.dismAnalyze" => await SystemSpace.DismAnalyzeAsync(),
@@ -408,16 +415,17 @@ public sealed class Bridge
     private object GetHome()
     {
         var root = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
-        // 容量读取隔离（v0.3.7.7）：读不到按未知处理，首页其余内容照常出，
-        // 不许为一个 DriveInfo 读数把整页拖灭。
+        // 容量走探活缓存（v0.3.7.8；.7.7 是同步直读＋try 包裹）：缓存有
+        // 结算就用结算，没结算按未知出页面、后台补一轮探活——首页这条
+        // 同步桥接臂上不许再出现任何 DriveInfo 直读。
         long driveTotal = 0, driveFree = 0;
-        try
+        var facts = DriveProbeHub.Facts(root);
+        if (facts is { HasFacts: true } && facts.Facts.IsReady && facts.Facts.TotalBytes > 0)
         {
-            var di = new DriveInfo(root);
-            driveTotal = di.TotalSize;
-            driveFree = di.AvailableFreeSpace;
+            driveTotal = facts.Facts.TotalBytes;
+            driveFree = facts.Facts.FreeBytes;
         }
-        catch (Exception ex) { StartupLog.LogException("[设备] 首页读系统盘容量失败（按未知处理）", ex); }
+        DriveProbeHub.RequestRefresh();
         var warnings = new List<string>();
         if (WebState.QuarantineOnSystemDrive)
             warnings.Add("隔离区在系统盘：文件移入隔离区不会立即释放空间，要等保留期满删除后才真正腾出。");
@@ -831,14 +839,15 @@ public sealed class Bridge
         return new { path = picked };
     }
 
-    // ---------------- 盘符清单（v0.3.7.6 重构） ----------------
-    // 两层口径：①同步层 LogicalDriveChoices——GetLogicalDrives 纯清单、
-    // 不探就绪、毫秒级，app.init 随启动给前端做进页直填；②精查层
-    // DrivesList——逐个探 IsReady 过滤未就绪盘，但单个盘抛错只跳过它
-    // 自己（旧版一个 LINQ Where 里探全部，任一盘抛错整表全灭、前端静默
-    // 吞成空清单——慢机/精简系统上就是这么把下拉饿空的）。精查结果为空
-    // 时回落同步层、再空回落系统盘根：**返回清单永不为空**，且每次调用
-    // 把原始返回与默认项写进日志，下次同类问题一眼定案。
+    // ---------------- 盘符清单（v0.3.7.6 重构；v0.3.7.8 改异步探活） ----------------
+    // 三层口径：①同步层 LogicalDriveChoices——GetLogicalDrives 纯清单、
+    // 不探就绪、毫秒级，app.init 随启动给前端做进页直填；②快照层
+    // DrivesList（v0.3.7.8）——只读 DriveProbeHub 的探活缓存结算拼清单，
+    // 瞬时返回、永不为空（回落链：快照→逻辑清单→系统盘根）；③探活层
+    // DriveProbeHub——后台专用线程逐盘探活＋TTL 缓存，结算后推
+    // drives.updated 让前端增量刷新。.7.6/.7.7 的教训：精查放在桥接
+    // 调用里同步做，单个慢盘（未就绪映射盘冷探活 21 秒）既拖垮整表、
+    // 又饿死桥接消息泵——本版起桥接路径上不许出现任何同步探活。
 
     private static string SystemRoot() => Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
 
@@ -861,36 +870,19 @@ public sealed class Bridge
 
     private object DrivesList()
     {
+        // 缓存快照直读（v0.3.7.8）：本方法只读逻辑清单＋探活缓存的最近
+        // 结算（纯内存、毫秒级），同时在后台发起一轮探活刷新——探活再
+        // 慢（未就绪映射盘冷探活实测 21 秒）也只慢它自己的专用线程，
+        // 结算后经 drives.updated 事件让前端再来取。旧版（.7.6/.7.7）
+        // 在这里同步逐盘探 IsReady：单个慢盘就能把整表拖到前端超时，
+        // 还连带饿死排在桥接消息泵后面的其他调用（诊断包 1114 定案）。
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var choices = new List<AnalysisTarget.DriveChoice>();
-        var skipped = new List<string>();
-        try
-        {
-            foreach (var d in DriveInfo.GetDrives())
-            {
-                string name;
-                try { name = d.Name; } catch { continue; }
-                bool ready;
-                try { ready = d.IsReady; }
-                catch (Exception ex) { skipped.Add($"{name}（探测出错：{ex.GetType().Name}）"); continue; }
-                if (!ready) { skipped.Add($"{name}（未就绪）"); continue; }
-                choices.Add(new AnalysisTarget.DriveChoice(name, IsSystemDrive(name)));
-            }
-        }
-        catch (Exception ex)
-        {
-            StartupLog.LogException("drives.list 枚举盘符失败，改走逻辑盘符兜底", ex);
-        }
-        if (choices.Count == 0)
-        {
-            choices = LogicalDriveChoices();
-            if (choices.Count == 0) choices.Add(new AnalysisTarget.DriveChoice(SystemRoot(), true));
-        }
+        var choices = DriveProbeHub.SnapshotChoices();
         var preferred = _analysis.HasResult ? _analysis.Drive : null;
         var def = AnalysisTarget.EnsureDefaultDrive(choices, preferred, SystemRoot());
+        DriveProbeHub.RequestRefresh();
         var n = Interlocked.Increment(ref _drivesListCalls);
-        StartupLog.Stage($"[盘符] drives.list 第{n}次：返回 {choices.Count} 项 [{string.Join(", ", choices.Select(c => c.Name))}]，默认 {def}，耗时 {sw.ElapsedMilliseconds}ms"
-            + (skipped.Count > 0 ? $"；跳过 {string.Join(", ", skipped)}" : ""));
+        StartupLog.Stage($"[盘符] drives.list 第{n}次：返回 {choices.Count} 项 [{string.Join(", ", choices.Select(c => c.Name))}]，默认 {def}，耗时 {sw.ElapsedMilliseconds}ms（缓存快照，探活走后台）");
         return new
         {
             drives = choices.Select(c => new { name = c.Name, isSystem = c.IsSystem }).ToList(),

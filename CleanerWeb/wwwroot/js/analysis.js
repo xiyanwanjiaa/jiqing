@@ -160,6 +160,16 @@ window.AnalysisView = (function () {
       A._resizeBound = true;
       window.addEventListener('resize', debounce(() => { if (window.AnalysisView && $('#treemapCanvas')) refreshTreemap(); }, 200));
     }
+    // 探活增量刷新（v0.3.7.8）：宿主后台探活有新结算时推 drives.updated——
+    // 本页在场就再取一次 drives.list（读的是缓存快照、瞬时返回）把下拉
+    // 按最新就绪状态重填；fillDriveOptions 会保住用户当前选择，刷新不抢。
+    if (!A._drivesUpdBound) {
+      A._drivesUpdBound = true;
+      B.on('drives.updated', async () => {
+        if (!$('#anDrive')) return;
+        try { const d = await B.call('drives.list'); if (d && $('#anDrive')) fillDriveOptions(d, null); } catch (_) {}
+      });
+    }
     activate(ep);   // 数据段：即发即忘，骨架不等它（见 activate 注释）
   }
 
