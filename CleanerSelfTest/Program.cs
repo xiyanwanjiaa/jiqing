@@ -178,7 +178,12 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     // v0.3.8.1 新增：双源狩猎 8 条（B 站二轮 5＋GitHub 扫尾 3；传递优化不另立、商店 LocalCache 不重复立项）
     ["app.dropbox.cache"] = (2, false), ["app.teamviewer.cache"] = (1, true), ["app.riot.crashes"] = (1, true),
     ["app.photoshop.cache"] = (2, false), ["app.itunes.cache"] = (2, false), ["store.statecache"] = (2, false),
-    ["app.office.otele"] = (2, false), ["sys.actioncenter.cache"] = (2, false)
+    ["app.office.otele"] = (2, false), ["sys.actioncenter.cache"] = (2, false),
+    // v0.3.8.4 新增：录屏/录像堆积报告批 7 条（全部三档仅报告——录屏是用户成果，
+    // 只报大小、永不给删除入口；大视频兜底与膨胀日志/转储同机制但定三档）
+    ["steam.gamerecordings"] = (3, false), ["gamebar.captures"] = (3, false), ["amd.relive"] = (3, false),
+    ["bandicam.output"] = (3, false), ["lol.replays"] = (3, false), ["lol.highlights"] = (3, false),
+    ["videos.oversized"] = (3, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -2233,11 +2238,12 @@ Check("exp-cloudsave-hit", ExperienceRules.Match(@"C:\Users\x\AppData\Local\UU\C
 // ============ 14. v0.3.8.1：双源规则入仓 + 审计清账（F11/F14/F15/F22-a/F28/F29/F30） ============
 Console.WriteLine("[v0.3.8.1]");
 
-// ---- 规则：总数与档位分布（159 = 一档 80 / 二档 71 / 三档 8） ----
-Check("rules-tier-dist-159", rules.Count == 159
+// ---- 规则：总数与档位分布（v0.3.8.1 立 159 = 80/71/8；v0.3.8.4 录屏报告批
+// 全进三档后同步为 166 = 一档 80 / 二档 71 / 三档 15） ----
+Check("rules-tier-dist-166", rules.Count == 166
     && rules.Count(r => r.Tier == Tier.One) == 80
     && rules.Count(r => r.Tier == Tier.Two) == 71
-    && rules.Count(r => r.Tier == Tier.Three) == 8,
+    && rules.Count(r => r.Tier == Tier.Three) == 15,
     $"total={rules.Count} t1={rules.Count(r => r.Tier == Tier.One)} t2={rules.Count(r => r.Tier == Tier.Two)} t3={rules.Count(r => r.Tier == Tier.Three)}");
 
 // ---- 新规则形状与边界 ----
@@ -2417,6 +2423,67 @@ Console.WriteLine("[v0.3.8.2 UpdateCheck]");
     Check("upd-prompt-next-version", UpdateCheck.ShouldPrompt("v0.3.10", "0.3.8.2", "v0.3.9"));
     Check("upd-prompt-not-newer", !UpdateCheck.ShouldPrompt("v0.3.8.2", "0.3.8.2", ""));
 }
+
+// ============ 16. v0.3.8.4：录屏/录像堆积报告批（七条三档仅报告） ============
+Console.WriteLine("[v0.3.8.4 Recording Reports]");
+// ---- 规则形状：六条目录型只报告——Special 在场、零路径目标（删除入口从数据层就不存在） ----
+var recSpecials = new Dictionary<string, string>
+{
+    ["steam.gamerecordings"] = "steam-gamerecordings",
+    ["gamebar.captures"] = "gamebar-captures",
+    ["amd.relive"] = "amd-relive",
+    ["bandicam.output"] = "bandicam-output",
+    ["lol.replays"] = "lol-replays",
+    ["lol.highlights"] = "lol-highlights",
+};
+foreach (var (rid, sp) in recSpecials)
+{
+    var rr = rules.First(r => r.Id == rid);
+    Check($"rec-shape-{rid}", rr.Tier == Tier.Three && rr.Special == sp && rr.Targets.Count == 0
+        && !rr.DefaultChecked && !rr.SeparateConfirm, $"tier={(int)rr.Tier} special={rr.Special} targets={rr.Targets.Count}");
+}
+// ---- 大视频兜底形状：与 big-logs/big-dumps 同为全盘 Special，但定三档、
+// 绝不单独确认、绝不进清理链——这是与两位兄长最要紧的差别，钉死 ----
+var vidRule = rules.First(r => r.Id == "videos.oversized");
+Check("videos-rule-shape", vidRule.Tier == Tier.Three && vidRule.Special == "big-videos"
+    && vidRule.Targets.Count == 0 && vidRule.Group == "系统" && !vidRule.SeparateConfirm && !vidRule.NoQuarantine);
+
+// ---- 视频名判定：九种后缀全收（大小写不敏感），近似名/备份名/源码名一律不收 ----
+Check("videos-name-all", new[] { "a.mp4", "a.mkv", "a.mov", "a.avi", "a.flv", "a.wmv", "a.webm", "a.m4v", "a.ts" }
+    .All(n => SpecialJudges.IsOversizedVideoName(n)));
+Check("videos-name-case", SpecialJudges.IsOversizedVideoName("CLIP.MP4") && SpecialJudges.IsOversizedVideoName("Movie.MkV"));
+Check("videos-name-not-lookalike", !SpecialJudges.IsOversizedVideoName("a.mp4.bak") && !SpecialJudges.IsOversizedVideoName("a.mkvx")
+    && !SpecialJudges.IsOversizedVideoName("a.tsx") && !SpecialJudges.IsOversizedVideoName("a.mpeg")
+    && !SpecialJudges.IsOversizedVideoName("mp4") && !SpecialJudges.IsOversizedVideoName("") && !SpecialJudges.IsOversizedVideoName(null));
+// ---- 阈值边界：1 GiB 整（含）命中、差 1 字节不命中；名字不对再大也不命中 ----
+Check("videos-threshold", SpecialJudges.OversizedVideoThresholdBytes == GiB
+    && SpecialJudges.IsOversizedVideo(GiB, "a.mp4") && !SpecialJudges.IsOversizedVideo(GiB - 1, "a.mp4")
+    && !SpecialJudges.IsOversizedVideo(50 * GiB, "a.log") && !SpecialJudges.IsOversizedVideo(50 * GiB, "a.dmp"));
+// ---- 选择逻辑：命中/覆盖排除（专项目录不重复计）/黑名单/去重/小文件漏/目录跳过/降序 ----
+var vidCovered = new[] { @"C:\Users\x\Videos\Captures", @"C:\Users\x\Documents\League of Legends\Highlights" };
+var vidEntries = new List<RawEntry>
+{
+    new() { FullPath = @"C:\Users\x\Videos\movie.mp4", Size = 3 * GiB },
+    new() { FullPath = @"C:\Users\x\Videos\movie.mp4", Size = 3 * GiB },
+    new() { FullPath = @"C:\Users\x\Videos\Captures\clip.mp4", Size = 2 * GiB },
+    new() { FullPath = @"C:\Users\x\Documents\League of Legends\Highlights\h.mp4", Size = 1536 * MiB },
+    new() { FullPath = @"C:\Windows\WinSxS\big.mp4", Size = 4 * GiB },
+    new() { FullPath = @"C:\Temp\small.mp4", Size = 100 * MiB },
+    new() { FullPath = @"C:\Temp\dir.mp4", Size = 5 * GiB, IsDir = true },
+    new() { FullPath = @"C:\a\film.MKV", Size = 2 * GiB },
+    new() { FullPath = @"C:\a\notes.txt", Size = 9 * GiB },
+};
+var (vidHits, vidBlack, vidCoveredCount) = SpecialJudges.SelectOversizedVideos(vidEntries, vidCovered);
+Check("videos-select-count", vidHits.Count == 2, $"hits={vidHits.Count}");
+Check("videos-select-order", vidHits.Count == 2 && vidHits[0].FullPath.EndsWith("movie.mp4") && vidHits[1].FullPath.EndsWith("film.MKV"));
+Check("videos-select-covered", vidCoveredCount == 2, $"covered={vidCoveredCount}");
+Check("videos-select-blacklisted", vidBlack == 1, $"black={vidBlack}");
+// 覆盖目录只认目录内：同前缀的隔壁目录（Captures2）不许被误吞
+var (vidSibling, _, vidSiblingCovered) = SpecialJudges.SelectOversizedVideos(new List<RawEntry>
+{
+    new() { FullPath = @"C:\Users\x\Videos\Captures2\a.mp4", Size = 2 * GiB },
+}, vidCovered);
+Check("videos-select-sibling-not-covered", vidSibling.Count == 1 && vidSiblingCovered == 0);
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

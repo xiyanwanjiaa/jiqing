@@ -61,6 +61,13 @@ public static class WebCleanerService
                         "ollama-models" => ScanOllamaModels(rule, ct),
                         "jianying-drafts" => ScanJianyingDrafts(rule, ct),
                         "wps-cloud-files" => ScanWpsCloudFiles(rule, ct),
+                        "steam-gamerecordings" => ScanSteamGameRecordings(rule, ct),
+                        "gamebar-captures" => ScanGameBarCaptures(rule, ct),
+                        "amd-relive" => ScanAmdRelive(rule, ct),
+                        "bandicam-output" => ScanBandicamOutput(rule, ct),
+                        "lol-replays" => ScanLolReplays(rule, ct),
+                        "lol-highlights" => ScanLolHighlights(rule, ct),
+                        "big-videos" => ScanBigVideos(rule, ct),
                         _ => scanner.ScanRule(rule, ct)
                     };
                 }
@@ -485,6 +492,172 @@ public static class WebCleanerService
         {
             item.ReportBytes = total;
             item.Note = "这是 WPS 云文档在本地的同步副本，极清只报大小、不提供删除入口——里面可能混着只在本地、还没同步上云的文件，手工删了就是真丢。想腾空间：先在 WPS 里确认云文档都同步完了，再到 WPS 的云文档设置里清本地缓存，或者把云文档位置改到别的盘。";
+        }
+        return item;
+    }
+
+    // ---------------- 录屏/录像只报告批（v0.3.8.4，三档） ----------------
+    // 录屏全是用户成果：本批七条（含大视频兜底）只进 ReportLines/
+    // ReportBytes 纯展示口径，永远不给 Files、永远没有删除入口；清理
+    // 执行对三档整项跳过，是数据层之外的第二重保险。
+
+    /// <summary>
+    /// 只报告目录批的共用量测：候选收敛走引擎 SelectReportDirs（不存在
+    /// 丢弃/同目录去重/父子防重复计），逐个量大小进 ReportLines 与
+    /// ReportBytes——与 MobileSync/剪映/WPS 三项同一红线。note 只在
+    /// 量到内容时才挂（没量到就是干净，不刷说明）。
+    /// </summary>
+    private static ItemScanResult ScanReportDirs(CleanRule rule, List<(string Label, string Dir)> candidates, string note, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var picked = SpecialJudges.SelectReportDirs(candidates, p => Directory.Exists(p));
+        long total = 0;
+        foreach (var (label, d) in picked)
+        {
+            long bytes = MeasureDirBytes(d, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{label}：{d}｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = note;
+        }
+        return item;
+    }
+
+    /// <summary>Steam 游戏录制候选：&lt;Steam&gt;\userdata\&lt;账号ID&gt;\gamerecordings，
+    /// 每个账号一条。安装目录与引擎 %Steam% 同源（PathSafety 构造时从注册表
+    /// 注入）；读不到（未装 Steam）返回空表、整项不报。账号段只认纯数字
+    /// （Steam 账号目录即数字 ID），其余子目录不猜。</summary>
+    private static List<(string Label, string Dir)> SteamGameRecordingDirs()
+    {
+        var list = new List<(string Label, string Dir)>();
+        var steam = new PathSafety().GetVar("Steam");
+        if (string.IsNullOrWhiteSpace(steam)) return list;
+        var userdata = Path.Combine(steam, "userdata");
+        if (!Directory.Exists(userdata)) return list;
+        List<string> accounts;
+        try { accounts = Directory.EnumerateDirectories(userdata).ToList(); }
+        catch { return list; }
+        foreach (var acc in accounts)
+        {
+            var id = Path.GetFileName(acc);
+            if (id.Length == 0 || !id.All(char.IsDigit)) continue;
+            list.Add(($"Steam 账号 {id} 的游戏录制目录", Path.Combine(acc, "gamerecordings")));
+        }
+        return list;
+    }
+
+    /// <summary>Game Bar 录像候选：视频文件夹下的 Captures（SpecialFolder
+    /// 跟随用户对「视频」库的重定向，默认即 %USERPROFILE%\Videos）。</summary>
+    private static List<(string Label, string Dir)> GameBarCaptureDirs()
+    {
+        var videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (videos.Length == 0) return new List<(string Label, string Dir)>();
+        return new() { ("Game Bar 录像目录", Path.Combine(videos, "Captures")) };
+    }
+
+    /// <summary>AMD ReLive 录像候选：视频文件夹下的 Radeon ReLive。</summary>
+    private static List<(string Label, string Dir)> AmdReliveDirs()
+    {
+        var videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (videos.Length == 0) return new List<(string Label, string Dir)>();
+        return new() { ("AMD ReLive 录像目录", Path.Combine(videos, "Radeon ReLive")) };
+    }
+
+    /// <summary>Bandicam 录像候选：文档文件夹下的 Bandicam（默认即
+    /// %USERPROFILE%\Documents\Bandicam）。</summary>
+    private static List<(string Label, string Dir)> BandicamDirs()
+    {
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (docs.Length == 0) return new List<(string Label, string Dir)>();
+        return new() { ("Bandicam 录像目录", Path.Combine(docs, "Bandicam")) };
+    }
+
+    /// <summary>LoL 候选：文档下 League of Legends 与 LeagueofLegends 两种
+    /// 拼写各一条，leaf 为 Replays/Highlights，purpose 只喂展示标签。</summary>
+    private static List<(string Label, string Dir)> LolDirs(string leaf, string purpose)
+    {
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (docs.Length == 0) return new List<(string Label, string Dir)>();
+        return new()
+        {
+            ($"英雄联盟{purpose}目录（League of Legends）", Path.Combine(docs, "League of Legends", leaf)),
+            ($"英雄联盟{purpose}目录（LeagueofLegends）", Path.Combine(docs, "LeagueofLegends", leaf)),
+        };
+    }
+
+    private static ItemScanResult ScanSteamGameRecordings(CleanRule rule, CancellationToken ct)
+        => ScanReportDirs(rule, SteamGameRecordingDirs(),
+            "这些是 Steam 游戏录制的录像（含后台滚动录制留下的原始会话），极清只报大小、不提供删除入口。想清：打开 Steam，在录制片段库里删不要的，或到「设置 → 游戏录制」关掉后台录制/改小保留时长——注意在资源管理器里删掉导出的剪辑后，原始录制会话可能还留着，得在 Steam 里处理才会释放。", ct);
+
+    private static ItemScanResult ScanGameBarCaptures(CleanRule rule, CancellationToken ct)
+        => ScanReportDirs(rule, GameBarCaptureDirs(),
+            "这些是 Xbox Game Bar 录下的游戏片段，极清只报大小、不提供删除入口。想清：打开 Game Bar 的「图库」删不要的片段，或到「设置 → 游戏 → 捕获」把保存位置改到别的盘。", ct);
+
+    private static ItemScanResult ScanAmdRelive(CleanRule rule, CancellationToken ct)
+        => ScanReportDirs(rule, AmdReliveDirs(),
+            "这些是 AMD ReLive 录下的视频，极清只报大小、不提供删除入口。想清：在 AMD Software 的录制设置里删不要的/改保存位置；用不上即时回放的话顺手关掉——它一直在后台滚动录。", ct);
+
+    private static ItemScanResult ScanBandicamOutput(CleanRule rule, CancellationToken ct)
+        => ScanReportDirs(rule, BandicamDirs(),
+            "这些是 Bandicam 的录屏输出，极清只报大小、不提供删除入口。想清：在 Bandicam 里确认不要的自行删除，或到「常规 → 输出文件夹」把落点改到别的盘。", ct);
+
+    private static ItemScanResult ScanLolReplays(CleanRule rule, CancellationToken ct)
+        => ScanReportDirs(rule, LolDirs("Replays", "回放"),
+            "这些是英雄联盟的对局回放（.rofl 观战数据），极清只报大小、不提供删除入口。游戏版本一更新，旧回放基本就打不开了——确认不要了可以在资源管理器里自行删除；不想再攒，可以在客户端设置里关掉自动保存回放。", ct);
+
+    private static ItemScanResult ScanLolHighlights(CleanRule rule, CancellationToken ct)
+        => ScanReportDirs(rule, LolDirs("Highlights", "精彩集锦"),
+            "这些是英雄联盟精彩集锦录下来的视频，极清只报大小、不提供删除入口。想清：在游戏客户端的「精彩集锦」里删不要的，或在资源管理器里确认后自行删除。", ct);
+
+    /// <summary>六条专项录屏规则的候选目录全集（大视频兜底的覆盖排除
+    /// 范围）：与各 Scan 方法同一批构建器现算，不依赖扫描顺序与彼此的
+    /// 扫描结果——哪条规则先跑、跑没跑，都不影响排除口径。</summary>
+    private static List<string> RecordingCoveredDirs()
+    {
+        var dirs = new List<string>();
+        void Add(List<(string Label, string Dir)> c) { foreach (var (_, d) in c) dirs.Add(d); }
+        Add(SteamGameRecordingDirs());
+        Add(GameBarCaptureDirs());
+        Add(AmdReliveDirs());
+        Add(BandicamDirs());
+        Add(LolDirs("Replays", "回放"));
+        Add(LolDirs("Highlights", "精彩集锦"));
+        return dirs;
+    }
+
+    /// <summary>
+    /// 异常占地的大视频文件（v0.3.8.4，膨胀日志/转储的姊妹项、三档只
+    /// 报告）：借全盘记录按名+大小兜底，边界由引擎 SelectOversizedVideos
+    /// 先行排除——六条专项录屏规则已按目录报过的范围不重复计（覆盖计数
+    /// 在警告行里如实报出）。命中只进 ReportLines/ReportBytes，永远不进
+    /// Files：视频是用户成果，本项从数据层就没有删除入口。命中文件逐个
+    /// 用 Scanner.IsReparse 复查（与大日志/大转储同口径），链接不跟随。
+    /// </summary>
+    private static ItemScanResult ScanBigVideos(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var driveRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+        var (raw, routeNote) = ReadDriveEntries(driveRoot, ct);
+        var (hits, blacklisted, covered) = SpecialJudges.SelectOversizedVideos(raw, RecordingCoveredDirs());
+        long total = 0;
+        int reparse = 0;
+        foreach (var h in hits)
+        {
+            if (Scanner.IsReparse(h.FullPath)) { reparse++; continue; }
+            total += h.Size;
+            item.ReportLines.Add($"{h.FullPath}｜{Format.Bytes(h.Size)}");
+        }
+        item.Skips.Blacklisted += blacklisted;
+        item.Skips.ReparseSkipped += reparse;
+        item.Warnings.Add($"扫描路线：{routeNote}；范围为系统盘全盘，只报单个 ≥ 1 GB 的视频文件；专项录屏规则已报过的目录不重复计（{covered} 个）");
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这些大视频只报告、不提供删除入口——都是你自己的录屏/录像，确认不要了请到资源管理器里自行处理。";
         }
         return item;
     }

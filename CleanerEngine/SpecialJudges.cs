@@ -272,6 +272,68 @@ public static class SpecialJudges
         return (hits, blacklisted, systemExcluded);
     }
 
+    // ---------- M4 异常占地的大视频文件（按大小兜底只报告，v0.3.8.4） ----------
+    /// <summary>命中阈值：单个视频文件 ≥ 1 GB。录屏/录像单文件本来就大，
+    /// 定低了会把正常拍摄的短视频也报出来刷屏；1 GB 起步命中的基本是
+    /// 长录制与没人管的堆积（Steam 后台录制一例就 30 GB）。本项与膨胀
+    /// 日志/转储最大的不同：三档只报告——视频是用户成果，大小只进
+    /// ReportBytes 展示口径，永远不给删除入口、不进 Files。</summary>
+    public const long OversizedVideoThresholdBytes = 1024L * 1024 * 1024;
+
+    /// <summary>认的视频后缀（小写、带点）：mp4/mkv/mov/avi/flv/wmv/webm/
+    /// m4v/ts。.ts 虽与 TypeScript 源码同后缀，但 1 GB 的源码文件现实中
+    /// 不存在，大小闸已把误报挡死；.rmvb/.mpg 等老格式没实证、不贪。</summary>
+    private static readonly string[] OversizedVideoExtensions =
+        { ".mp4", ".mkv", ".mov", ".avi", ".flv", ".wmv", ".webm", ".m4v", ".ts" };
+
+    /// <summary>文件名是否是视频名：只认上面九种后缀（大小写不敏感）。</summary>
+    public static bool IsOversizedVideoName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        foreach (var ext in OversizedVideoExtensions)
+            if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>大小与名字都达标才算异常占地的大视频。</summary>
+    public static bool IsOversizedVideo(long size, string? fileName)
+        => size >= OversizedVideoThresholdBytes && IsOversizedVideoName(fileName);
+
+    /// <summary>
+    /// 从全盘原始记录里挑异常占地的大视频，边界先于大小判定（与大转储
+    /// 同口径，同一个文件不许被两项重复计数）：
+    /// - 专项录屏规则（Steam 录制/Game Bar/AMD ReLive/Bandicam/LoL 回放
+    ///   与集锦）已按目录报过的范围 → 覆盖排除计数，宿主把六条规则的
+    ///   候选目录展开后传入（前缀按规范化路径比较，含目录本身与其下
+    ///   任意深度）；
+    /// - 路径黑名单命中（WinSxS 等）→ 黑名单计数，系统目录里的大视频
+    ///   也不碰。
+    /// 其余口径与 SelectOversizedLogs 一致：跳过目录、去重、按大小降序。
+    /// </summary>
+    public static (List<RawEntry> Hits, int BlacklistedCount, int CoveredCount) SelectOversizedVideos(
+        IEnumerable<RawEntry> entries, IReadOnlyCollection<string> coveredDirs)
+    {
+        var dirList = coveredDirs.Select(PathSafety.Normalize).ToList();
+        var hits = new List<RawEntry>();
+        int blacklisted = 0, covered = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+        {
+            if (e.IsDir) continue;
+            var p = e.FullPath;
+            int cut = Math.Max(p.LastIndexOf('\\'), p.LastIndexOf('/'));
+            var name = cut >= 0 ? p[(cut + 1)..] : p;
+            if (!IsOversizedVideo(e.Size, name)) continue;
+            if (!seen.Add(PathSafety.Normalize(p))) continue;
+            var np = PathSafety.Normalize(p);
+            if (dirList.Any(d => PathSafety.IsWithin(np, d))) { covered++; continue; }
+            if (PathSafety.IsBlacklisted(p, out _)) { blacklisted++; continue; }
+            hits.Add(e);
+        }
+        hits.Sort((a, b) => b.Size.CompareTo(a.Size));
+        return (hits, blacklisted, covered);
+    }
+
     // ---------- N1 只报告项的目录判定（v0.3.7：Dell 快照 / 模拟器数据） ----------
 
     /// <summary>
