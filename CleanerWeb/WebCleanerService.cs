@@ -175,25 +175,33 @@ public static class WebCleanerService
     /// </summary>
     private static (List<RawEntry> Raw, string RouteNote) ReadDriveEntries(string driveRoot, CancellationToken ct)
     {
-        var fs = new DriveInfo(driveRoot).DriveFormat;
+        // 与 AnalyzeAsync 同口径（v0.3.7.7）：格式读不到不许炸整项扫描，
+        // 按未知格式走遍历降级；MFT 读取带取消令牌，取消不许伪装成失败。
+        string fs = "";
+        try { fs = new DriveInfo(driveRoot).DriveFormat; }
+        catch (Exception ex) { StartupLog.LogException($"[设备] 全盘兜底扫描读不到 {driveRoot} 的分区格式，按未知格式走目录遍历", ex); }
         if (string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase) && IsElevated())
         {
             try
             {
                 var stats = new MftScanStats();
-                var raw = NtfsMftVolumeReader.ReadDrive(driveRoot, stats);
+                var raw = NtfsMftVolumeReader.ReadDrive(driveRoot, stats, ct);
                 return (raw, "直读 NTFS MFT");
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
+                if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                 return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
                     $"目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）");
             }
         }
         return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
-            string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase)
-                ? "目录遍历（MFT 需管理员权限，当前未提权，个别受保护目录可能扫不到）"
-                : $"目录遍历（分区格式 {fs}，非 NTFS）");
+            fs == ""
+                ? "目录遍历（读不到该盘的分区格式，设备可能未就绪）"
+                : string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase)
+                    ? "目录遍历（MFT 需管理员权限，当前未提权，个别受保护目录可能扫不到）"
+                    : $"目录遍历（分区格式 {fs}，非 NTFS）");
     }
 
     /// <summary>
@@ -666,6 +674,17 @@ public static class WebCleanerService
 
     // ---------------- 清理执行 ----------------
 
+    /// <summary>
+    /// 读某盘可用空间，读不到回 -1（v0.3.7.7 设备隔离）：清理前后的实测差
+    /// 只是报告的一项读数，设备异常时宁可记「未测得」，不许为它把整场
+    /// 清理（尤其已经干完的那一头）赔进去。
+    /// </summary>
+    private static long SafeFreeSpace(string root)
+    {
+        try { return new DriveInfo(root).AvailableFreeSpace; }
+        catch (Exception ex) { StartupLog.LogException($"[设备] 读 {root} 可用空间失败（按未测得处理）", ex); return -1; }
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? rootPath, uint flags);
     private const uint SHERB_NOCONFIRMATION = 0x1, SHERB_NOPROGRESSUI = 0x2, SHERB_NOSOUND = 0x4;
@@ -675,8 +694,7 @@ public static class WebCleanerService
         return await Task.Run(() =>
         {
             var report = new CleanReport { TimeUtc = DateTime.UtcNow, DryRun = dryRun };
-            var sysDrive = new DriveInfo(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
-            long freeBefore = sysDrive.AvailableFreeSpace;
+            long freeBefore = SafeFreeSpace(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
             report.EstimatedBytes = selected.Where(s => !s.Rule.NoQuarantine).Sum(s => s.TotalSize);
 
             var elevated = IsElevated();
@@ -865,14 +883,15 @@ public static class WebCleanerService
                 try { WebState.Quarantine.Purge(batch); report.BatchId = ""; } catch { }
             }
 
-            long freeAfter = new DriveInfo(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\").AvailableFreeSpace;
-            // 隔离在同盘时空间不会立即释放；实测差只在隔离位于其他盘或直清项时有意义，仍如实记录
-            report.MeasuredFreedBytes = Math.Max(0, freeAfter - freeBefore);
+            long freeAfter = SafeFreeSpace(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
+            // 隔离在同盘时空间不会立即释放；实测差只在隔离位于其他盘或直清项时有意义，仍如实记录。
+            // 任一头读不到（设备异常）就如实记 null（未测得），不许为一个读数把干完的清理报告赔进去。
+            report.MeasuredFreedBytes = freeBefore >= 0 && freeAfter >= 0 ? Math.Max(0, freeAfter - freeBefore) : null;
             WebState.History.Append(new HistoryStore.Record
             {
                 TimeUtc = DateTime.UtcNow,
                 Kind = dryRun ? "clean-dryrun" : "clean",
-                Summary = $"清理完成：处理 {report.ProcessedFiles} 个文件，跳过 {report.SkippedFiles}，实测释放 {Format.Bytes(report.MeasuredFreedBytes.Value)}",
+                Summary = $"清理完成：处理 {report.ProcessedFiles} 个文件，跳过 {report.SkippedFiles}，实测释放 {(report.MeasuredFreedBytes is long mb ? Format.Bytes(mb) : "未测得")}",
                 Bytes = report.EstimatedBytes,
                 MeasuredFreeDelta = report.MeasuredFreedBytes,
                 BatchId = report.BatchId,
@@ -958,7 +977,14 @@ public static class WebCleanerService
             var rootNorm = PathSafety.Normalize(rootPath);
             var driveRoot = Path.GetPathRoot(rootNorm) ?? rootNorm;
             bool isDriveRoot = string.Equals(rootNorm.TrimEnd('\\'), driveRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
-            var fs = new DriveInfo(driveRoot).DriveFormat;
+            // 分区格式读取也要隔离（v0.3.7.7）：目标盘中途掉线/未就绪时
+            // DriveFormat 直接抛错，旧版整场分析就此以通用错误告终。读不到
+            // 格式按「未知」走目录遍历降级（遍历自带逐目录容错与取消），
+            // 并打 [设备] 日志留痕是哪块盘、哪一步。
+            string fs = "";
+            try { fs = new DriveInfo(driveRoot).DriveFormat; }
+            catch (Exception ex) { StartupLog.LogException($"[设备] 分析目标 {driveRoot} 读不到分区格式，按未知格式走目录遍历", ex); }
+            StartupLog.Stage($"[设备] 分析开始：目标 {rootNorm}（所在盘 {driveRoot}，格式 {(fs == "" ? "未知" : fs)}）");
             if (string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase) && IsElevated())
             {
                 try
@@ -966,13 +992,16 @@ public static class WebCleanerService
                     mftStats = new MftScanStats();
                     deletedSink = new List<DeletedMftRecord>();
                     liveSink = new List<MftEntry>();
-                    raw = NtfsMftVolumeReader.ReadDrive(driveRoot, mftStats, deletedSink, liveSink);
+                    raw = NtfsMftVolumeReader.ReadDrive(driveRoot, mftStats, deletedSink, liveSink, ct);
                     if (!isDriveRoot) raw = FilterToRoot(raw, rootNorm);
                     route = AnalysisRoute.Mft;
                     note = isDriveRoot ? "本次路线：直读 NTFS MFT" : "本次路线：直读 NTFS MFT（所在盘整盘读取后按此文件夹过滤）";
                 }
+                catch (OperationCanceledException) { throw; } // 取消不许伪装成 MFT 失败再去遍历一遍
                 catch (Exception ex)
                 {
+                    if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+                    StartupLog.LogException($"[设备] {driveRoot} MFT 读取失败，已降级目录遍历", ex);
                     raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct);
                     route = AnalysisRoute.Walk;
                     note = $"本次路线：目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）";
@@ -982,11 +1011,15 @@ public static class WebCleanerService
             {
                 raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct);
                 route = AnalysisRoute.Walk;
-                note = string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase)
-                    ? "本次路线：目录遍历（MFT 需管理员权限，当前未提权）"
-                    : $"本次路线：目录遍历（分区格式 {fs}，非 NTFS）";
+                note = fs == ""
+                    ? "本次路线：目录遍历（读不到该盘的分区格式，设备可能未就绪）"
+                    : string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase)
+                        ? "本次路线：目录遍历（MFT 需管理员权限，当前未提权）"
+                        : $"本次路线：目录遍历（分区格式 {fs}，非 NTFS）";
             }
             sw.Stop();
+            if (sw.Elapsed.TotalSeconds >= 30)
+                StartupLog.Stage($"[设备] 分析耗时较长：{driveRoot} 用了 {sw.Elapsed.TotalSeconds:F0} 秒（路线 {route}）——慢盘/坏盘上属常见，真卡死时看 [设备] 分析开始行定位");
             var rootNode = SpaceAnalyzer.BuildTree(rootNorm, raw);
             var result = new AnalysisResult { Root = rootNode, Route = route, Elapsed = sw.Elapsed };
             // 残留全景只对整盘 MFT 分析成立：文件夹根是整盘读后过滤的子集，

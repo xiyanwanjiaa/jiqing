@@ -24,9 +24,32 @@ public static class SystemSpace
     public static SysStateDto GetState()
     {
         var entries = SystemSpaceLogic.ParsePageFileEntries(ReadPagingFilesRaw());
-        var drives = DriveInfo.GetDrives()
-            .Where(d => d.DriveType == DriveType.Fixed && d.IsReady)
-            .Select(d => d.Name.TrimEnd('\\'))   // "C:"
+        // 逐盘隔离（v0.3.7.7）：旧版一个 LINQ 里探全部盘的 DriveType/IsReady，
+        // 任一怪设备（坏 U 盘/空读卡器/虚拟盘）抛错就把整个 GetState 拖灭、
+        // 系统空间整页打不开。改走引擎 DriveGuard 逐盘探活：抛错只跳过它
+        // 自己并打 [设备] 日志，剩下的健康盘照常出列表。
+        var probes = new List<DriveGuard.Probe<DriveGuard.DriveFacts>>();
+        try
+        {
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                string name;
+                try { name = d.Name; } catch { continue; }
+                var captured = d;
+                probes.Add(new DriveGuard.Probe<DriveGuard.DriveFacts>(name, () =>
+                {
+                    bool ready = captured.IsReady;
+                    return new DriveGuard.DriveFacts(captured.DriveType == DriveType.Fixed, ready, 0);
+                }));
+            }
+        }
+        catch (Exception ex) { StartupLog.LogException("[设备] 系统空间枚举盘符失败（页面文件列表按空处理）", ex); }
+        var driveOutcomes = DriveGuard.ProbeAll(probes);
+        foreach (var o in driveOutcomes.Where(o => !o.Ok))
+            StartupLog.Stage($"[设备] 系统空间盘符探活{o.SkipText}");
+        var drives = driveOutcomes
+            .Where(o => o.Ok && o.Value.IsFixed && o.Value.IsReady)
+            .Select(o => o.Name.TrimEnd('\\'))   // "C:"
             .ToList();
         var rows = drives.Select(drive =>
         {

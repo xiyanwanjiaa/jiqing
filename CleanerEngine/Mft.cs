@@ -635,13 +635,14 @@ public static class MftParser
     }
 
     /// <summary>从 MFT 流顺序读出全部在用条目（连续流，仅供单测与小卷）。逐槽出片段后统一组装（v0.3.2 拼合）。</summary>
-    public static List<MftEntry> ReadAll(Stream stream, int recordSize = 1024, MftScanStats? stats = null, int clusterSize = 4096, List<DeletedMftRecord>? deletedSink = null)
+    public static List<MftEntry> ReadAll(Stream stream, int recordSize = 1024, MftScanStats? stats = null, int clusterSize = 4096, List<DeletedMftRecord>? deletedSink = null, CancellationToken ct = default)
     {
         var fragments = new List<RecordFragment>();
         var buffer = new byte[recordSize];
         long recNo = 0;
         while (true)
         {
+            ct.ThrowIfCancellationRequested();
             int read = 0;
             while (read < recordSize)
             {
@@ -668,14 +669,20 @@ public static class MftParser
     /// $MFT 内的字节偏移推算（与区段在盘上的位置无关）。这是修复漏扫的主通道：
     /// 旧实现把 $MFT 当连续字节线性读，第二区段起全是别的文件的数据、整片丢失。
     /// </summary>
-    public static List<MftEntry> ReadViaRuns(Stream volume, IReadOnlyList<MftRun> runs, int bytesPerCluster, int recordSize, long validBytes, MftScanStats? stats = null, List<DeletedMftRecord>? deletedSink = null)
+    public static List<MftEntry> ReadViaRuns(Stream volume, IReadOnlyList<MftRun> runs, int bytesPerCluster, int recordSize, long validBytes, MftScanStats? stats = null, List<DeletedMftRecord>? deletedSink = null, CancellationToken ct = default)
     {
+        // 取消口径（v0.3.7.7）：逐区段、逐块（64 条记录）查一次令牌——慢盘/
+        // 坏盘（坏 U 盘、外置盘）上读 MFT 可能拖很久，用户点取消必须能在
+        // 下一块就停，而不是等整盘读完；真卡死在单次内核 ReadFile 里仍救
+        // 不回来，那种情况靠宿主的 [设备] 面包屑定位是哪块盘。
+        ct.ThrowIfCancellationRequested();
         var fragments = new List<RecordFragment>();
         if (stats != null) stats.ExtentCount = runs.Count;
         var ordered = runs.OrderBy(r => r.StartVcn).ToList();
         var buffer = new byte[recordSize * 64];
         foreach (var run in ordered)
         {
+            ct.ThrowIfCancellationRequested();
             long runMftBytes = run.LengthClusters * (long)bytesPerCluster;
             long mftStartByte = run.StartVcn * (long)bytesPerCluster;
             long toReadTotal = Math.Min(runMftBytes, Math.Max(0, validBytes - mftStartByte));
@@ -689,6 +696,7 @@ public static class MftParser
             long done = 0;
             while (done < toReadTotal)
             {
+                ct.ThrowIfCancellationRequested();
                 int want = (int)Math.Min(buffer.Length, toReadTotal - done);
                 int got = 0;
                 while (got < want)
@@ -935,15 +943,16 @@ public static class NtfsMftVolumeReader
 
     public static List<RawEntry> ReadDrive(string driveRoot) => ReadDrive(driveRoot, null);
 
-    public static List<RawEntry> ReadDrive(string driveRoot, MftScanStats? stats)
-        => ReadDrive(driveRoot, stats, null, null);
+    public static List<RawEntry> ReadDrive(string driveRoot, MftScanStats? stats, CancellationToken ct = default)
+        => ReadDrive(driveRoot, stats, null, null, ct);
 
     /// <summary>
     /// 带残留全景旁路的整盘读取（v0.3.6）：deletedSink 收已删记录（只读统计，
     /// 见 MftParser 的 CollectDeleted），liveSink 收组装后的活条目（供残留
     /// 汇总拼父链目录名）。两个 sink 都可为 null，旧调用方行为逐字不变。
+    /// ct（v0.3.7.7）：一路穿到区段/块读取循环，慢盘/坏盘上可取消。
     /// </summary>
-    public static List<RawEntry> ReadDrive(string driveRoot, MftScanStats? stats, List<DeletedMftRecord>? deletedSink, List<MftEntry>? liveSink)
+    public static List<RawEntry> ReadDrive(string driveRoot, MftScanStats? stats, List<DeletedMftRecord>? deletedSink, List<MftEntry>? liveSink, CancellationToken ct = default)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("MFT 读取仅支持 Windows");
         var letter = char.ToUpperInvariant(PathSafety.Normalize(driveRoot)[0]);
@@ -963,7 +972,7 @@ public static class NtfsMftVolumeReader
 
         long mftStartByte = mftStartLcn * (long)bytesPerCluster;
         var runs = MftParser.ReadMftLayout(volume, mftStartByte, bytesPerCluster, recordSize, stats);
-        var entries = MftParser.ReadViaRuns(volume, runs, bytesPerCluster, recordSize, mftValid, stats, deletedSink);
+        var entries = MftParser.ReadViaRuns(volume, runs, bytesPerCluster, recordSize, mftValid, stats, deletedSink, ct);
         if (liveSink != null) liveSink.AddRange(entries);
         return MftParser.ToRawEntries(entries, driveRoot);
     }

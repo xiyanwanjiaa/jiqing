@@ -1872,6 +1872,73 @@ var rawSamples = new[]
 };
 Check("guard-samples-all-clean", rawSamples.All(s => !HumanError.LooksRaw(HumanError.Sanitize(s))));
 
+// ============ DriveGuard：设备探活隔离（v0.3.7.7） ============
+Console.WriteLine("[DriveGuard]");
+// 全部健康：顺序与值原样回来
+var okProbes = DriveGuard.ProbeAll(new[]
+{
+    new DriveGuard.Probe<long>(@"C:\", () => 100),
+    new DriveGuard.Probe<long>(@"D:\", () => 200),
+});
+Check("guard-all-ok", okProbes.Count == 2 && okProbes.All(o => o.Ok) && okProbes[1].Value == 200);
+// 一项探活抛错：只跳过它自己，其余照常；失败项留痕（盘名＋异常类型）
+var mixedProbes = DriveGuard.ProbeAll(new[]
+{
+    new DriveGuard.Probe<long>(@"C:\", () => 100),
+    new DriveGuard.Probe<long>(@"E:\", () => throw new IOException("设备未就绪")),
+    new DriveGuard.Probe<long>(@"D:\", () => 200),
+});
+Check("guard-throw-isolated", mixedProbes.Count == 3 && mixedProbes[0].Ok && !mixedProbes[1].Ok && mixedProbes[2].Ok && mixedProbes[2].Value == 200);
+Check("guard-throw-trace", mixedProbes[1].ErrorType == "IOException" && mixedProbes[1].SkipText.Contains(@"E:\"));
+// 枚举中途消失：枚举时在、探活时已被拔出（抛错）——整表仍返回其余健康盘
+var vanishProbes = DriveGuard.ProbeAll(new[]
+{
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"C:\", () => new DriveGuard.DriveFacts(true, true, 500)),
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"F:\", () => throw new DriveNotFoundException("盘已被拔出")),
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"G:\", () => new DriveGuard.DriveFacts(false, false, 0)),
+});
+Check("guard-vanish-isolated", vanishProbes.Count == 3 && vanishProbes[0].Ok && !vanishProbes[1].Ok && vanishProbes[2].Ok && !vanishProbes[2].Value.IsReady && vanishProbes[0].Value.FreeBytes == 500);
+// 长耗时探活：耗时留痕、其余项照常回来（慢不传染，慢有账可查）
+var slowProbes = DriveGuard.ProbeAll(new[]
+{
+    new DriveGuard.Probe<int>(@"C:\", () => 1),
+    new DriveGuard.Probe<int>(@"H:\", () => { System.Threading.Thread.Sleep(150); return 2; }),
+    new DriveGuard.Probe<int>(@"D:\", () => 3),
+});
+Check("guard-slow-traced", slowProbes.All(o => o.Ok) && slowProbes[1].ElapsedMs >= 100 && slowProbes[2].Value == 3);
+// 选盘口径：坏盘跳过后选次优；可移动盘哪怕空间最大也不候选；全坏回 null（调用方回落系统盘）
+var pickOutcomes = DriveGuard.ProbeAll(new[]
+{
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"C:\", () => new DriveGuard.DriveFacts(true, true, 300)),
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"E:\", () => throw new IOException("坏盘")),
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"D:\", () => new DriveGuard.DriveFacts(true, true, 900)),
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"F:\", () => new DriveGuard.DriveFacts(false, true, 99999)),
+});
+Check("guard-pick-roomiest", DriveGuard.PickRoomiestFixed(pickOutcomes) == @"D:\");
+var allBadProbes = DriveGuard.ProbeAll(new[]
+{
+    new DriveGuard.Probe<DriveGuard.DriveFacts>(@"E:\", () => throw new IOException("坏盘")),
+});
+Check("guard-pick-none-null", DriveGuard.PickRoomiestFixed(allBadProbes) == null);
+// 与默认盘口径组合：坏盘被剔后，存活清单喂 EnsureDefaultDrive，默认系统盘仍在位
+var survivingChoices = pickOutcomes.Where(o => o.Ok)
+    .Select(o => new AnalysisTarget.DriveChoice(o.Name, o.Name == @"C:\")).ToList();
+Check("guard-default-drive-survives", AnalysisTarget.EnsureDefaultDrive(survivingChoices, null, @"C:\") == @"C:\");
+
+// ============ MFT 读取取消（v0.3.7.7） ============
+Console.WriteLine("[MftCancel]");
+using var mftCts = new System.Threading.CancellationTokenSource();
+mftCts.Cancel();
+bool readAllCancelled = false;
+try { MftParser.ReadAll(new MemoryStream(Array.Empty<byte>()), 1024, null, 4096, null, mftCts.Token); }
+catch (OperationCanceledException) { readAllCancelled = true; }
+Check("mft-readall-cancelled", readAllCancelled);
+bool runsCancelled = false;
+try { MftParser.ReadViaRuns(new MemoryStream(Array.Empty<byte>()), new List<MftRun>(), 4096, 1024, 0, null, null, mftCts.Token); }
+catch (OperationCanceledException) { runsCancelled = true; }
+Check("mft-readviaruns-cancelled", runsCancelled);
+Check("mft-readall-empty-ok", MftParser.ReadAll(new MemoryStream(Array.Empty<byte>()), 1024).Count == 0);
+
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
 if (failures.Count > 0) { Console.WriteLine("FAILED: " + string.Join(", ", failures)); return 1; }

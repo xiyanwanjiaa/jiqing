@@ -21,9 +21,15 @@ public static class CensusService
             NowLocal = DateTime.Now,
             DriveLabel = driveRoot.TrimEnd('\\'),
         };
-        var di = new DriveInfo(driveRoot);
-        data.DriveTotalBytes = di.TotalSize;
-        data.DriveFreeBytes = di.AvailableFreeSpace;
+        // 容量读取隔离（v0.3.7.7）：读不到就按未知（0）继续盘点，不许为
+        // 一个读数把整场只读盘点赔进去。
+        try
+        {
+            var di = new DriveInfo(driveRoot);
+            data.DriveTotalBytes = di.TotalSize;
+            data.DriveFreeBytes = di.AvailableFreeSpace;
+        }
+        catch (Exception ex) { StartupLog.LogException("[设备] 一键盘点读系统盘容量失败（按未知处理）", ex); }
 
         var outcome = await WebCleanerService.AnalyzeAsync(driveRoot, ct);
         var result = outcome.Result;

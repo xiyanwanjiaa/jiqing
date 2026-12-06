@@ -408,7 +408,16 @@ public sealed class Bridge
     private object GetHome()
     {
         var root = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
-        var di = new DriveInfo(root);
+        // 容量读取隔离（v0.3.7.7）：读不到按未知处理，首页其余内容照常出，
+        // 不许为一个 DriveInfo 读数把整页拖灭。
+        long driveTotal = 0, driveFree = 0;
+        try
+        {
+            var di = new DriveInfo(root);
+            driveTotal = di.TotalSize;
+            driveFree = di.AvailableFreeSpace;
+        }
+        catch (Exception ex) { StartupLog.LogException("[设备] 首页读系统盘容量失败（按未知处理）", ex); }
         var warnings = new List<string>();
         if (WebState.QuarantineOnSystemDrive)
             warnings.Add("隔离区在系统盘：文件移入隔离区不会立即释放空间，要等保留期满删除后才真正腾出。");
@@ -427,11 +436,13 @@ public sealed class Bridge
         return new
         {
             driveText = $"{root} 盘空间",
-            driveDetail = $"共 {Format.Bytes(di.TotalSize)} · 已用 {Format.Bytes(di.TotalSize - di.AvailableFreeSpace)} · 可用 {Format.Bytes(di.AvailableFreeSpace)}",
-            usedBytes = di.TotalSize - di.AvailableFreeSpace,
-            totalBytes = di.TotalSize,
-            usedPctText = $"{(di.TotalSize - di.AvailableFreeSpace) * 100.0 / di.TotalSize:F0}%",
-            totalText = Format.Bytes(di.TotalSize),
+            driveDetail = driveTotal > 0
+                ? $"共 {Format.Bytes(driveTotal)} · 已用 {Format.Bytes(driveTotal - driveFree)} · 可用 {Format.Bytes(driveFree)}"
+                : "这次没读到该盘的容量信息",
+            usedBytes = driveTotal - driveFree,
+            totalBytes = driveTotal,
+            usedPctText = driveTotal > 0 ? $"{(driveTotal - driveFree) * 100.0 / driveTotal:F0}%" : "",
+            totalText = Format.Bytes(driveTotal),
             warnings,
             lastCleanText = lastClean == null
                 ? "暂无清理记录。"
@@ -599,7 +610,9 @@ public sealed class Bridge
         var skipLines = r.SkipSummaryLines();
         var summary = r.DryRun
             ? $"演习完成：共 {r.ProcessedFiles} 个文件本应被移入隔离区（实际未动任何文件）。"
-            : $"实际释放空间（清理前后可用空间差）：{Format.Bytes(r.MeasuredFreedBytes ?? 0)}";
+            : r.MeasuredFreedBytes is long mfb
+                ? $"实际释放空间（清理前后可用空间差）：{Format.Bytes(mfb)}"
+                : "实际释放空间：这次没测得（清理前后没读到磁盘可用空间，清理本身已完成）。";
         return new { summary, lines, skipLines, failures = r.Failures, dryRun = r.DryRun, batchId = r.BatchId };
     }
 
@@ -848,6 +861,7 @@ public sealed class Bridge
 
     private object DrivesList()
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var choices = new List<AnalysisTarget.DriveChoice>();
         var skipped = new List<string>();
         try
@@ -875,7 +889,7 @@ public sealed class Bridge
         var preferred = _analysis.HasResult ? _analysis.Drive : null;
         var def = AnalysisTarget.EnsureDefaultDrive(choices, preferred, SystemRoot());
         var n = Interlocked.Increment(ref _drivesListCalls);
-        StartupLog.Stage($"[盘符] drives.list 第{n}次：返回 {choices.Count} 项 [{string.Join(", ", choices.Select(c => c.Name))}]，默认 {def}"
+        StartupLog.Stage($"[盘符] drives.list 第{n}次：返回 {choices.Count} 项 [{string.Join(", ", choices.Select(c => c.Name))}]，默认 {def}，耗时 {sw.ElapsedMilliseconds}ms"
             + (skipped.Count > 0 ? $"；跳过 {string.Join(", ", skipped)}" : ""));
         return new
         {

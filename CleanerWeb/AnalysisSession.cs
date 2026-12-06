@@ -677,10 +677,16 @@ public sealed class AnalysisSession
     {
         var r = Result!;
         var root = r.Root;
-        var di = new DriveInfo(Drive);
-        bool driveOk = di.IsReady;
-        long total = driveOk ? di.TotalSize : 0;
-        long free = driveOk ? di.AvailableFreeSpace : 0;
+        // 容量读取隔离（v0.3.7.7）：分析完盘被拔掉/掉线时导出报告不许跟着
+        // 死——读不到就按「没读到」出报告，概况行自动省略容量数字。
+        bool driveOk = false;
+        long total = 0, free = 0;
+        try
+        {
+            var di = new DriveInfo(Drive);
+            if (di.IsReady) { total = di.TotalSize; free = di.AvailableFreeSpace; driveOk = true; }
+        }
+        catch (Exception ex) { StartupLog.LogException($"[设备] 导出报告时读 {Drive} 容量失败（按未读到处理）", ex); }
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("# 我的电脑磁盘占用报告（请 AI 帮我分析）");
         sb.AppendLine();

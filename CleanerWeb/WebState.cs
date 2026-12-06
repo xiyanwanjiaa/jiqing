@@ -158,13 +158,32 @@ public static class WebState
     private static string DefaultQuarantineRoot()
     {
         var sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
-        DriveInfo? best = null;
-        foreach (var d in DriveInfo.GetDrives())
+        // 逐盘隔离（v0.3.7.7）：旧版循环逐盘读 IsReady/AvailableFreeSpace
+        // 全无包裹，而 Init 在调用处裸奔——一个怪设备（掉线的外置盘/坏
+        // U 盘）在首次启动选盘时抛错，就能让程序起不来还不留痕。改走
+        // 引擎 DriveGuard 逐盘探活：抛错只跳过它自己并打 [设备] 日志，
+        // 全军覆没回落系统盘，Init 永不因选盘失败。
+        var probes = new List<DriveGuard.Probe<DriveGuard.DriveFacts>>();
+        try
         {
-            if (d.DriveType != DriveType.Fixed || !d.IsReady) continue;
-            if (best == null || d.AvailableFreeSpace > best.AvailableFreeSpace) best = d;
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                string name;
+                try { name = d.Name; } catch { continue; }
+                var captured = d;
+                probes.Add(new DriveGuard.Probe<DriveGuard.DriveFacts>(name, () =>
+                {
+                    bool ready = captured.IsReady;
+                    return new DriveGuard.DriveFacts(captured.DriveType == DriveType.Fixed, ready,
+                        ready ? captured.AvailableFreeSpace : 0);
+                }));
+            }
         }
-        var root = best?.RootDirectory.FullName ?? sysRoot;
+        catch (Exception ex) { StartupLog.LogException("[设备] 隔离区选盘枚举失败，回落系统盘", ex); }
+        var outcomes = DriveGuard.ProbeAll(probes);
+        foreach (var o in outcomes.Where(o => !o.Ok))
+            StartupLog.Stage($"[设备] 隔离区选盘{o.SkipText}");
+        var root = DriveGuard.PickRoomiestFixed(outcomes) ?? sysRoot;
         return Path.Combine(root, "CDiskCleanerQuarantine");
     }
 
