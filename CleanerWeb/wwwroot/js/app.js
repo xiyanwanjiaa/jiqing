@@ -9,6 +9,7 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 function icon(name, cls) { return `<svg class="${cls || 'ic'}"><use href="#i-${name}"/></svg>`; }
+function extOf(name) { const m = /\.[^.\\]+$/.exec(name || ''); return m ? m[0].toLowerCase() : ''; }
 function badge(tier) {
   const t = tier === 1 ? ['t1', '放心清'] : tier === 2 ? ['t2', '需确认'] : ['t3', '仅报告'];
   return `<span class="badge ${t[0]}">${t[1]}</span>`;
@@ -509,7 +510,7 @@ function paintUserFiles() {
     h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">${esc(fo.label)}</span><span class="uf-root" title="${esc(fo.rootPath)}">${esc(fo.rootPath)}</span><span class="uf-total">${esc(fo.totalText)}</span></div>`;
     h += fo.items.length ? fo.items.map((it) => `
       <label class="uf-row"><input type="checkbox" data-ufpath="${esc(it.path)}" ${unlocked ? '' : 'disabled'} ${S.ufChecked.has(it.path) ? 'checked' : ''}>
-        <span class="uf-name" title="${esc(it.path)}">${icon(it.isDir ? 'folder' : 'other')}${esc(it.name)}</span>
+        <span class="uf-name" title="${esc(it.path)}">${it.isDir ? `<span class="d-ic" data-dpath="${esc(it.path)}">${icon('folder')}</span>` : `<span class="f-ic" data-fext="${esc(extOf(it.name))}" data-fpath="${esc(it.path)}">${icon('other')}</span>`}${esc(it.name)}</span>
         <span class="uf-size">${esc(it.sizeText)}</span><span class="uf-time">${esc(it.timeText)}</span></label>`).join('')
       : '<div class="uf-row"><span class="uf-name">（空的）</span></div>';
     h += '</div>';
@@ -524,6 +525,8 @@ function paintUserFiles() {
       <div class="ai-actions"><button class="btn primary" id="btnUfSend">把勾选的送去清理</button></div>`;
   }
   body.innerHTML = h;
+  hydrateDirIcons(body);
+  hydrateFileIcons(body);
   $$('input[data-ufpath]', body).forEach((cb) => cb.onchange = () => {
     if (cb.checked) S.ufChecked.add(cb.dataset.ufpath); else S.ufChecked.delete(cb.dataset.ufpath);
   });
@@ -670,14 +673,14 @@ function paintResidue() {
   h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">疑似残留</span><span class="uf-root">没认出在装软件还占着地方的文件夹</span><span class="uf-total">${esc(r.orphanTotalText)}</span></div>`;
   h += r.orphans.length ? r.orphans.map((it) => `
     <label class="uf-row"><input type="checkbox" data-respath="${esc(it.path)}" ${unlocked ? '' : 'disabled'} ${S.resChecked.has(it.path) ? 'checked' : ''}>
-      <span class="uf-name" title="${esc(it.path)}">${icon('folder')}<span class="uf-nm">${esc(it.name)}</span><span class="uf-sub"> · ${esc(it.rootLabel)}</span></span>
+      <span class="uf-name" title="${esc(it.path)}"><span class="d-ic" data-dpath="${esc(it.path)}">${icon('folder')}</span><span class="uf-nm">${esc(it.name)}</span><span class="uf-sub"> · ${esc(it.rootLabel)}</span></span>
       <span class="uf-size">${esc(it.sizeText)}</span><span class="uf-time">${it.fileCount} 个文件</span></label>`).join('')
     : '<div class="uf-row"><span class="uf-name">（没有——每个文件夹都认出了主人）</span></div>';
   h += '</div>';
   if (r.ownedBig && r.ownedBig.length) {
     h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">有主的大户</span><span class="uf-root">在装软件的数据，只报告、不动</span><span class="uf-total">${esc(r.ownedTotalText)}</span></div>`;
     h += r.ownedBig.map((it) => `
-      <div class="uf-row"><span class="uf-name" title="${esc(it.path)}">${icon('folder')}<span class="uf-nm">${esc(it.name)}</span><span class="uf-sub"> · ${esc(it.rootLabel)}${it.matchedApp ? ' · ' + esc(it.matchedApp) : ''}</span></span>
+      <div class="uf-row"><span class="uf-name" title="${esc(it.path)}"><span class="d-ic" data-dpath="${esc(it.path)}">${icon('folder')}</span><span class="uf-nm">${esc(it.name)}</span><span class="uf-sub"> · ${esc(it.rootLabel)}${it.matchedApp ? ' · ' + esc(it.matchedApp) : ''}</span></span>
         <span class="uf-size">${esc(it.sizeText)}</span></div>`).join('');
     h += '</div>';
   }
@@ -710,6 +713,7 @@ function paintResidue() {
     }
   }
   body.innerHTML = h;
+  hydrateDirIcons(body);
   $$('input[data-respath]', body).forEach((cb) => cb.onchange = () => {
     if (cb.checked) S.resChecked.add(cb.dataset.respath); else S.resChecked.delete(cb.dataset.respath);
   });
@@ -953,6 +957,44 @@ async function hydrateFolderIcons(root) {
     el.dataset.done = '1';
     const data = folderIconCache.get(el.dataset.fkey);
     if (data) el.innerHTML = `<img class="f-img" src="${data}" alt="">`;
+  });
+}
+// 文件夹系统图标（v0.3.8.5，用户拍板）：目录行本体换资源管理器同款系统
+// 图标——普通目录是黄色文件夹、特殊目录是专属图标；宿主 dir.icons 按真实
+// 路径提取，与 file/folder 图标共用缓存与上限纪律。只替换 .d-ic 里的线条
+// svg 本体，右下角的程序角标（badge-ic）不动；取不到就保留线条图标。
+const dirIconCache = new Map();
+async function hydrateDirIcons(root) {
+  const els = $$('.d-ic[data-dpath]', root || document).filter((el) => !el.dataset.done);
+  if (!els.length) return;
+  const want = new Map();
+  els.forEach((el) => {
+    const p = el.dataset.dpath;
+    const key = 'dir:' + p.toLowerCase();
+    el.dataset.fkey = key;
+    if (!dirIconCache.has(key) && !want.has(key)) want.set(key, { key, path: p });
+  });
+  const pending = [...want.values()];
+  for (let i = 0; i < pending.length; i += 60) {
+    const chunk = pending.slice(i, i + 60);
+    try {
+      const res = await B.call('dir.icons', { items: chunk });
+      (res.items || []).forEach((ic) => dirIconCache.set(ic.key, ic.data || null));
+    } catch (_) { /* 静默走兜底 */ }
+    chunk.forEach((c) => { if (!dirIconCache.has(c.key)) dirIconCache.set(c.key, null); });
+  }
+  trimIconCache(dirIconCache, 1024);
+  els.forEach((el) => {
+    el.dataset.done = '1';
+    const data = dirIconCache.get(el.dataset.fkey);
+    if (!data) return;
+    const svg = el.querySelector('svg');
+    if (!svg) return;
+    const img = document.createElement('img');
+    img.className = 'f-img';
+    img.src = data;
+    img.alt = '';
+    svg.replaceWith(img);
   });
 }
 function bindCards(view) {
@@ -1789,6 +1831,7 @@ async function loadCamBox(noAdmin, ep) {
 // v0.3.8.2 起另有启动一次性轻量检查：有新版时本页按钮旁标「有新版」、
 // 首页挂一行可关的提示；下载永远是点按钮去发布页手动完成，不自动下载。
 const RELEASE_NOTES = [
+  ['v0.3.8.5', '规则涨到 198 条：新增一批小众浏览器（2345/UC/搜狗/Arc/Helium/Zen 与 Floorp 等 Gecko 系）与 Electron 应用（Codex/Figma/Obsidian/Notion/Postman/Signal 等）的缓存，还有 Playwright/Puppeteer 等开发工具的下载缓存；微信直播版 OBS 的日志并入 OBS 那条。再加 4 条「只报告」：其他 AI 工具的模型目录、腾讯/优酷/爱奇艺的离线下载视频（读客户端自己的下载记录定位你自选的目录，只报大小）、下载目录里躺了 7 天以上的未完成残件、源码项目的构建产物（带 git 闸门：被 git 跟踪的一律不报）。更新检查换了通道：原先问的接口在部分网络下会被限流挡回（403），改走发布页的订阅源，提醒口径不变。顺手两件界面事：空间分析的「目录占用＋占用图」挪到最顶上，对账单紧随其后；目录与文件行换成资源管理器同款系统图标（文件夹就是黄色那个），取不到时回退原来的线条图标。'],
   ['v0.3.8.4', '新增 7 条「只报告」规则（共 166 条），专盯录屏/录像在 C 盘的堆积：Steam 游戏录制、Xbox Game Bar 录像、AMD ReLive 录像、Bandicam 录像、英雄联盟回放与精彩集锦，再加一条全盘兜底——单个 ≥ 1 GB 的大视频文件单独报出来（专项规则已报过的目录不重复计）。录屏都是你的成果，所以这批只报大小、永不给删除入口，报告里写了各自的正道清法。起因是评论区有人发现光 Steam 录屏就占了 30 GB，自己还不知道。'],
   ['v0.3.8.3', '联网搜索加了谷歌：不认识的文件/文件夹右键「联网搜索」，除了百度、必应，现在也能用谷歌搜——有些东西国内搜不到、谷歌能搜到。还是老规矩：只拿文件名去搜，完整路径和用户名绝不带出去。规则仍是 159 条。'],
   ['v0.3.8.2', '新增轻量更新提醒：每次启动时顺手查一次有没有新版（只问咱自己的 GitHub 发布页、只看版本号），有就在首页顶上挂一行小提示，点「查看」用浏览器打开下载页。不强制、不自动下载、不弹窗；把某个版本的提示关掉后，同一版本不再重复提，出了更新的版本才会再提示。查不到网就当没这回事，不报错、也不拖慢启动。规则仍是 159 条。'],
@@ -1798,7 +1841,6 @@ const RELEASE_NOTES = [
   ['v0.3.7.8', '探活全异步：所有查看磁盘状态的动作改走后台探活＋缓存，界面任何时候都不再等盘回应——修掉个别机器上（如挂着未就绪的网络盘/映射盘时）启动要多开几次、系统空间页读取超时的问题；探不通的盘会被记下来，几分钟内不重复去问，它恢复了又会自动认出来。'],
   ['v0.3.7.7', '设备硬化：任何一个怪设备（坏 U 盘、空读卡器、掉线的外置盘）不许拖死整表——全应用所有探盘的点改成逐盘隔离，坏盘只跳过它自己并记入日志；系统空间页与首次启动选隔离区盘不再被单个坏盘拖灭；空间分析扫慢盘/坏盘时取消能及时停，读不到分区格式自动降级目录遍历并说明原因。'],
   ['v0.3.7.6', '修空间分析盘符下拉在慢机器上变空的问题：盘符改由程序启动时同步备好、进页直接填充，进页必有默认系统盘；自定义文件夹的选择按钮回到路径旁边；未选位置点开始分析只给中文提示、不再弹英文报错；全部错误提示加人话守卫，系统原始报错只记日志。'],
-  ['v0.3.7.5', '图标补齐：新增云朵图标，阿里云盘、夸克、百度网盘、迅雷看看、坚果云、OneDrive、Dropbox、Google Drive 等网盘类卡片不再共用通用盒子；WPS 归入文档类图标。空间分析的「自定义文件夹」改成独立一行（路径全文＋选择按钮），修掉选中后下拉下方冒出灰色重复框压住提示行的问题；关于页做宽屏适配（宽屏双列，不再只占左侧窄列）。'],
 ];
 function renderAbout() {
   const view = $('#view');
@@ -1815,6 +1857,13 @@ function renderAbout() {
     <div class="set-row"><label>检查更新</label><button class="btn small" id="abUpdate">打开最新版发布页</button><span class="upd-mark" id="abUpdateMark" style="display:${S.update && S.update.hasUpdate ? '' : 'none'}">有新版 ${esc((S.update && S.update.latestTag) || '')}</span><span class="hint" id="abUrlMsg">点一下用浏览器打开最新版发布页；启动时程序会顺手查一次有没有新版，只提醒，不自动下载。</span></div>
     <div class="set-row"><label>开源协议</label><span>GPLv3（GNU 通用公共许可证第 3 版）</span></div>
     <div class="set-row"><label>运行前置</label><span class="hint">需要 .NET 8 桌面运行时（框架依赖发布）；缺失时双击会有系统提示，照提示去微软官网装一次即可。</span></div>
+  </div>
+  <div class="set-group about-group"><h2>使用前注意</h2>
+    <div class="hint" style="line-height:1.75">动手清理之前，先看清预览里列出的东西和你的勾选，确认都是你想清的，再点确认。</div>
+    <div class="hint" style="line-height:1.75">重要数据请自己先备份好。</div>
+    <div class="hint" style="line-height:1.75">在极清里删掉的文件会先进隔离区，默认保留 7 天，这期间可以原样恢复；隔离区到期自动清掉的、还有少数不经过隔离区直接删除的项目，删了就找不回来了。</div>
+    <div class="hint" style="line-height:1.75">改系统设置（比如页面文件、休眠、组件存储的 ResetBase）之前，把每一项的说明和代价看完再决定，有些改完是撤不回来的。</div>
+    <div class="hint" style="line-height:1.75">极清按现状提供，不对使用后果作担保。</div>
   </div>
   <div class="set-group about-group about-notes"><h2>更新记录</h2>
     ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span><span class="rel-text">${esc(r[1])}</span></div>`).join('')}

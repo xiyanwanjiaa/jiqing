@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text.Json;
 using CleanerEngine;
 using Microsoft.Win32;
 
@@ -68,6 +69,10 @@ public static class WebCleanerService
                         "lol-replays" => ScanLolReplays(rule, ct),
                         "lol-highlights" => ScanLolHighlights(rule, ct),
                         "big-videos" => ScanBigVideos(rule, ct),
+                        "ai-model-storage" => ScanAiModelStorage(rule, ct),
+                        "offline-videos" => ScanOfflineVideos(rule, ct),
+                        "stale-downloads" => ScanStaleDownloads(rule, ct),
+                        "project-artifacts" => ScanProjectArtifacts(rule, ct),
                         _ => scanner.ScanRule(rule, ct)
                     };
                 }
@@ -435,6 +440,354 @@ public static class WebCleanerService
         item.ReportLines.Add($"模型目录：{dir}｜{Format.Bytes(bytes)}{(string.IsNullOrWhiteSpace(envVal) ? "（默认位置）" : "（按你设的 OLLAMA_MODELS）")}");
         item.Note = "这些是你下载到本地的大模型，极清只报大小、不提供删除入口。想删某个模型用 ollama rm <模型名>；想挪到别的盘，设环境变量 OLLAMA_MODELS 指向新位置再重启 Ollama。";
         return item;
+    }
+
+    // ---------------- v0.3.8.5：AI 模型存储 / 离线视频定位 / 下载残件 / 项目产物 ----------------
+
+    /// <summary>
+    /// 其他 AI 模型存储只报告（v0.3.8.5，三档）：候选由引擎 AiModelDirCandidates
+    /// 按各家默认落点＋环境变量合成（Jan 的数据目录由宿主从它自己的
+    /// settings.json 读出），收敛与计量走 ScanReportDirs 通道。模型权重是
+    /// 用户资产——只进 ReportBytes，永远不给删除入口。
+    /// </summary>
+    private static ItemScanResult ScanAiModelStorage(CleanRule rule, CancellationToken ct)
+    {
+        var candidates = SpecialJudges.AiModelDirCandidates(
+            Environment.GetEnvironmentVariable("HF_HUB_CACHE"),
+            Environment.GetEnvironmentVariable("HF_HOME"),
+            Environment.GetEnvironmentVariable("MODELSCOPE_CACHE"),
+            Environment.GetEnvironmentVariable("TORCH_HOME"),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            ReadJanDataDir());
+        return ScanReportDirs(rule, candidates,
+            "这些是本地 AI 工具下载的模型权重（Hugging Face / LM Studio / GPT4All / Jan / ModelScope / Whisper / PyTorch Hub），是你的资产、不是缓存——极清只报大小、不给删除入口。要清请在对应工具里删模型，或自行删除对应目录；Ollama 的模型另有单独一条。", ct);
+    }
+
+    /// <summary>Jan 的数据目录：读它自己的 settings.json 里的 data_folder
+    /// （用户可在 Jan 里改）；读不到/没设返回 null，引擎回落默认位置。</summary>
+    private static string? ReadJanDataDir()
+    {
+        try
+        {
+            var settings = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Jan", "settings.json");
+            if (!File.Exists(settings)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(settings));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("data_folder", out var df)
+                && df.ValueKind == JsonValueKind.String)
+            {
+                var v = df.GetString();
+                return string.IsNullOrWhiteSpace(v) ? null : v;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>
+    /// 离线下载视频定位只报告（v0.3.8.5，三档）：三大客户端的下载目录是
+    /// 用户自选的，读它们自己的下载记录反推——腾讯 QLDownload.xml、优酷
+    /// data.json、爱奇艺 PPSDownLoad.db，解析全在引擎 OfflineCatalog
+    /// （只读、失败关闭）。定位结果照样过硬黑名单复核：命中（如优酷
+    /// OfflineCache）按红线拦截不报，绝不绕过；目录不存在/是链接/是盘符
+    /// 根一律不报。命中的只量大小进 ReportBytes，永不给删除入口。
+    /// </summary>
+    private static ItemScanResult ScanOfflineVideos(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var found = new List<(string App, string Root)>();
+        void Collect(string app, string? root)
+        {
+            if (string.IsNullOrWhiteSpace(root)) return;
+            if (found.Any(f => string.Equals(f.Root, root, StringComparison.OrdinalIgnoreCase))) return;
+            found.Add((app, root));
+        }
+        var tencentXml = Path.Combine(roaming, "Tencent", "QQLive", "xml", "0", "QLDownload.xml");
+        if (File.Exists(tencentXml))
+            Collect("腾讯视频", OfflineCatalog.TencentDownloadRoot(ReadFileCapped(tencentXml, 8 * 1024 * 1024)));
+        var youkuJson = Path.Combine(roaming, "youku-app-arm", "data.json");
+        if (File.Exists(youkuJson))
+            Collect("优酷", OfflineCatalog.YoukuDownloadRoot(ReadFileCapped(youkuJson, 8 * 1024 * 1024)));
+        var iqiyiDb = Path.Combine(roaming, "IQIYI Video", "LStyle", "PPSDownLoad.db");
+        if (File.Exists(iqiyiDb))
+            Collect("爱奇艺", OfflineCatalog.IqiyiDownloadRoot(ReadFileCapped(iqiyiDb, 64 * 1024 * 1024)));
+
+        long total = 0;
+        foreach (var (app, root) in found)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (PathSafety.IsBlacklisted(root, out var reason))
+            {
+                item.Warnings.Add($"已拦截：{app}定位到的目录命中硬保护（{reason}），按红线不报：{root}");
+                continue;
+            }
+            if (!Directory.Exists(root)) continue;
+            if (Scanner.IsReparse(root) || Scanner.ChainContainsReparse(root)) continue;
+            var driveRoot = Path.GetPathRoot(root);
+            if (driveRoot != null && string.Equals(driveRoot.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
+            long bytes = MeasureDirBytes(root, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{app}下载目录：{root}｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这些是你在客户端里下载好的视频本体（不是缓存），极清按各客户端自己的下载记录定位到实际目录、只报大小，永不提供删除入口。想清：到对应客户端的「下载」里删，或自行处理上面这些目录；不想再占 C 盘，就在客户端设置里把下载位置改到别的盘。";
+        }
+        return item;
+    }
+
+    /// <summary>按上限读小文件（下载记录类）：超限/读失败一律 null，调用方放弃该家。</summary>
+    private static byte[]? ReadFileCapped(string path, long cap)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length <= 0 || fi.Length > cap) return null;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var ms = new MemoryStream();
+            fs.CopyTo(ms);
+            return ms.ToArray();
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Downloads 未完成残件只报告（v0.3.8.5，三档）：下载目录（含三层内
+    /// 子文件夹）里躺了 ≥7 天的 .crdownload/.partial/.part/.download/.tmp，
+    /// 选择逻辑在引擎 SelectStalePartials（名字＋年龄＋黑名单＋去重）。
+    /// 下载目录是用户文件区、永不一键清理——本项只出清单，Files 恒空。
+    /// </summary>
+    private static ItemScanResult ScanStaleDownloads(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var downloads = ResolveDownloadsDir();
+        if (downloads.Length == 0 || !Directory.Exists(downloads)) return item;
+        var entries = new List<RawEntry>();
+        CollectStaleEntries(downloads, 1, entries, ct);
+        var (hits, blacklisted) = SpecialJudges.SelectStalePartials(entries, DateTime.UtcNow);
+        long total = 0;
+        foreach (var hit in hits)
+        {
+            total += hit.Size;
+            item.ReportLines.Add($"{hit.FullPath}｜{Format.Bytes(hit.Size)}（最后修改 {hit.LastWriteUtc.ToLocalTime():yyyy-MM-dd}）");
+        }
+        if (blacklisted > 0)
+            item.Warnings.Add($"有 {blacklisted} 个残件命中硬保护名单，已按红线跳过不报。");
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这些是下载了一半就中断、又躺了至少 7 天的未完成残件（浏览器/下载器的半成品文件）。极清只报清单、不给删除入口——下载目录是你的地盘，删不删你自己定；还在下的千万别动，动了就得重下。";
+        }
+        return item;
+    }
+
+    private static void CollectStaleEntries(string dir, int depth, List<RawEntry> entries, CancellationToken ct)
+    {
+        if (entries.Count > 20000) return;
+        ct.ThrowIfCancellationRequested();
+        IEnumerable<string> files;
+        try { files = Directory.EnumerateFiles(dir); } catch { return; }
+        foreach (var f in files)
+        {
+            if (entries.Count > 20000) return;
+            try
+            {
+                var fi = new FileInfo(f);
+                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                entries.Add(new RawEntry { FullPath = f, Size = fi.Length, LastWriteUtc = fi.LastWriteTimeUtc });
+            }
+            catch { }
+        }
+        if (depth >= 3) return;
+        IEnumerable<string> subs;
+        try { subs = Directory.EnumerateDirectories(dir); } catch { return; }
+        foreach (var sub in subs)
+        {
+            if (Scanner.IsReparse(sub)) continue;
+            CollectStaleEntries(sub, depth + 1, entries, ct);
+        }
+    }
+
+    /// <summary>下载目录定位：先查资源管理器的已知文件夹登记（用户可能把
+    /// 下载挪到别的盘），读不到回落 %USERPROFILE%\Downloads。</summary>
+    private static string ResolveDownloadsDir()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+            if (key?.GetValue("{374DE290-123F-4565-9164-39C4925E467B}") is string v && !string.IsNullOrWhiteSpace(v))
+            {
+                var expanded = Environment.ExpandEnvironmentVariables(v);
+                if (Directory.Exists(expanded)) return expanded;
+            }
+        }
+        catch { }
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return profile.Length > 0 ? Path.Combine(profile, "Downloads") : "";
+    }
+
+    /// <summary>
+    /// 项目构建产物只报告（v0.3.8.5，三档）：用户目录四层内按项目标记认
+    /// 产物目录（映射在引擎 ProjectArtifacts），再过 git 闸门——产物自身
+    /// 是仓库的不报、在仓库里且有文件被 git 跟踪的不报、git 核实不了
+    /// （没装 git/超时/报错）的保守不报，全在引擎 JudgeGate 收口。命中的
+    /// 只量大小，永远不给删除入口。
+    /// </summary>
+    private static ItemScanResult ScanProjectArtifacts(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (profile.Length == 0 || !Directory.Exists(profile)) return item;
+
+        var candidates = new List<(string ProjectDir, string ArtifactDir)>();
+        CollectProjectCandidates(profile, 0, candidates, ct);
+
+        int skipTracked = 0, skipOwnGit = 0, skipUnverified = 0;
+        bool? gitAvailable = null;
+        var repoCache = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var (projectDir, artifactDir) in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            bool ownGit = Directory.Exists(Path.Combine(artifactDir, ".git")) || File.Exists(Path.Combine(artifactDir, ".git"));
+            var repoRoot = FindRepoRoot(projectDir, profile, repoCache);
+            bool probeOk = false;
+            int tracked = 0;
+            if (!ownGit && repoRoot != null && gitAvailable != false)
+            {
+                var (ok, count, gitMissing) = GitTrackedCount(repoRoot, artifactDir);
+                if (gitMissing) gitAvailable = false;
+                else { gitAvailable = true; probeOk = ok; tracked = count; }
+            }
+            switch (ProjectArtifacts.JudgeGate(ownGit, repoRoot != null, probeOk, tracked))
+            {
+                case ProjectArtifacts.GateVerdict.SkipTracked: skipTracked++; continue;
+                case ProjectArtifacts.GateVerdict.SkipOwnGitRepo: skipOwnGit++; continue;
+                case ProjectArtifacts.GateVerdict.SkipUnverified: skipUnverified++; continue;
+            }
+            long bytes = MeasureDirBytes(artifactDir, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{artifactDir}（项目 {projectDir}）｜{Format.Bytes(bytes)}");
+        }
+        if (skipTracked + skipOwnGit + skipUnverified > 0)
+            item.Warnings.Add($"已按 git 闸门跳过 {skipTracked + skipOwnGit + skipUnverified} 个产物目录（被 git 跟踪 {skipTracked} 个、自身是仓库 {skipOwnGit} 个、无法核实 {skipUnverified} 个）——拿不准的一律不报。");
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这些是源码项目里的构建产物（node_modules、target、build 等），删了能重新装依赖/重新编译——但仍是你的工程现场，极清只报大小、不给删除入口。要清请在项目里自行删除，或用包管理器/构建工具自带的清理命令。";
+        }
+        return item;
+    }
+
+    /// <summary>找项目候选：逐层看顶层文件名/子目录名认项目根。AppData、
+    /// 点目录、产物目录本身一律不进（防把缓存区当项目、防遍历爆炸）；
+    /// 链接目录不跟随；候选总数封顶 300。</summary>
+    private static void CollectProjectCandidates(string dir, int depth, List<(string ProjectDir, string ArtifactDir)> candidates, CancellationToken ct)
+    {
+        if (candidates.Count >= 300) return;
+        ct.ThrowIfCancellationRequested();
+        string[] fileNames, subNames;
+        try
+        {
+            fileNames = Directory.EnumerateFiles(dir).Select(p => Path.GetFileName(p)!).ToArray();
+            subNames = Directory.EnumerateDirectories(dir).Select(p => Path.GetFileName(p)!).ToArray();
+        }
+        catch { return; }
+        foreach (var rel in ProjectArtifacts.ArtifactDirsFor(fileNames, subNames))
+        {
+            var full = Path.Combine(dir, rel);
+            if (Directory.Exists(full) && !Scanner.IsReparse(full))
+                candidates.Add((dir, full));
+            if (candidates.Count >= 300) return;
+        }
+        if (depth >= 4) return;
+        foreach (var sub in subNames)
+        {
+            if (candidates.Count >= 300) return;
+            if (sub.StartsWith('.')) continue;
+            if (string.Equals(sub, "AppData", StringComparison.OrdinalIgnoreCase)) continue;
+            if (NeverDescendDirs.Contains(sub)) continue;
+            var full = Path.Combine(dir, sub);
+            if (Scanner.IsReparse(full)) continue;
+            CollectProjectCandidates(full, depth + 1, candidates, ct);
+        }
+    }
+
+    private static readonly HashSet<string> NeverDescendDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "node_modules", "target", "build", "bin", "obj", "Library", "Temp", "Logs",
+        ".gradle", ".next", ".nuxt", ".turbo", ".dart_tool", "__pypackages__",
+        ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+        "cmake-build-debug", "cmake-build-release",
+    };
+
+    /// <summary>从项目目录向上找最近的含 .git 的祖先（不越过用户目录）；
+    /// 没有返回 null。结果按项目目录缓存，一批扫描里不重复爬。</summary>
+    private static string? FindRepoRoot(string projectDir, string profile, Dictionary<string, string?> cache)
+    {
+        if (cache.TryGetValue(projectDir, out var cached)) return cached;
+        string? found = null;
+        var cur = projectDir;
+        while (cur.Length >= profile.Length)
+        {
+            if (Directory.Exists(Path.Combine(cur, ".git")) || File.Exists(Path.Combine(cur, ".git"))) { found = cur; break; }
+            if (string.Equals(cur, profile, StringComparison.OrdinalIgnoreCase)) break;
+            var parent = Path.GetDirectoryName(cur);
+            if (parent == null) break;
+            cur = parent;
+        }
+        cache[projectDir] = found;
+        return found;
+    }
+
+    /// <summary>git 闸门探针：git ls-files 数产物目录下被跟踪的文件数。
+    /// git 没装（进程起不来）单独标记——调用方据此把整批在仓产物判为
+    /// 「无法核实」；超时/非零退出同样算核实失败，保守不报。</summary>
+    private static (bool Ok, int TrackedCount, bool GitMissing) GitTrackedCount(string repoRoot, string artifactDir)
+    {
+        try
+        {
+            var rel = Path.GetRelativePath(repoRoot, artifactDir).Replace('\\', '/');
+            var psi = new ProcessStartInfo("git")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = repoRoot,
+            };
+            psi.ArgumentList.Add("-C");
+            psi.ArgumentList.Add(repoRoot);
+            psi.ArgumentList.Add("ls-files");
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add(rel);
+            using var proc = Process.Start(psi);
+            if (proc == null) return (false, 0, true);
+            var output = proc.StandardOutput.ReadToEnd();
+            if (!proc.WaitForExit(10_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return (false, 0, false);
+            }
+            if (proc.ExitCode != 0) return (false, 0, false);
+            int count = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
+            return (true, count, false);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return (false, 0, true);
+        }
+        catch
+        {
+            return (false, 0, false);
+        }
     }
 
     /// <summary>

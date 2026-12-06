@@ -213,6 +213,53 @@ public static class AppIcons
         return result;
     }
 
+    /// <summary>
+    /// 批量取目录自身的系统图标（v0.3.8.5，用户拍板）：目录行本体不用线条
+    /// 图标了，换资源管理器同款——SHGetFileInfo 按真实路径取（不带
+    /// USEFILEATTRIBUTES），普通目录是系统黄色文件夹，下载/图片这类特殊
+    /// 目录是它自己的专属图标，与资源管理器里看到的一模一样。与文件图标
+    /// 共用同一进程内缓存与上限纪律；目录不存在/取不到一律 null，
+    /// 前端保留线条图标兜底。
+    /// </summary>
+    public static List<FileIconDto> GetDirIcons(IEnumerable<(string Key, string Path)> items)
+    {
+        var result = new List<FileIconDto>();
+        foreach (var (key, path) in items.Take(80))
+        {
+            string? data = null;
+            try { data = string.IsNullOrEmpty(path) ? null : ResolveDirIcon(path); } catch { data = null; }
+            result.Add(new FileIconDto { Key = key, Data = data });
+        }
+        return result;
+    }
+
+    private static string? ResolveDirIcon(string path)
+    {
+        var cacheKey = "dir:" + path.ToLowerInvariant();
+        if (FileIconCache.TryGetValue(cacheKey, out var cached)) return cached;
+        string? data = null;
+        try
+        {
+            if (Directory.Exists(path)) data = ExtractDirIcon(path);
+        }
+        catch { data = null; }
+        CacheFileIcon(cacheKey, data);
+        return data;
+    }
+
+    private static string? ExtractDirIcon(string path)
+    {
+        var info = new SHFILEINFO();
+        var hr = SHGetFileInfo(path, 0x10 /* FILE_ATTRIBUTE_DIRECTORY */, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(),
+            SHGFI_ICON | SHGFI_LARGEICON);
+        if (hr == IntPtr.Zero || info.hIcon == IntPtr.Zero) return null;
+        // FromHandle 不拥有句柄：先克隆一份自有图标，再销毁系统句柄
+        using var borrowed = Icon.FromHandle(info.hIcon);
+        using var owned = (Icon)borrowed.Clone();
+        DestroyIcon(info.hIcon);
+        return IconToPng(owned);
+    }
+
     private static string? ResolveFileIcon(string ext, string path)
     {
         ext = (ext ?? "").ToLowerInvariant();

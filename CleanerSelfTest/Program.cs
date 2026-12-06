@@ -183,7 +183,23 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     // 只报大小、永不给删除入口；大视频兜底与膨胀日志/转储同机制但定三档）
     ["steam.gamerecordings"] = (3, false), ["gamebar.captures"] = (3, false), ["amd.relive"] = (3, false),
     ["bandicam.output"] = (3, false), ["lol.replays"] = (3, false), ["lol.highlights"] = (3, false),
-    ["videos.oversized"] = (3, false)
+    ["videos.oversized"] = (3, false),
+    // v0.3.8.5 新增：路径情报批 32 条（MangoDisk 拆解可学项，逐条互证后立规；
+    // 浏览器/Electron 缓存一档、开发与工具缓存二档、模型/离线视频/下载残件/
+    // 项目产物四条三档仅报告）
+    ["browser.2345.cache"] = (1, true), ["browser.uc.cache"] = (1, true), ["browser.sogou.cache"] = (1, true),
+    ["browser.arc.cache"] = (1, true), ["browser.helium.cache"] = (1, true), ["browser.zen.cache"] = (1, true),
+    ["browser.gecko.cache"] = (1, true),
+    ["dev.browser-automation"] = (2, false), ["dev.puppeteer"] = (2, false), ["dev.huggingface.xet"] = (2, false),
+    ["dev.android.cache"] = (2, false), ["dev.ccache"] = (2, false), ["dev.jvm-tools"] = (2, false),
+    ["dev.python-tools"] = (2, false), ["dev.node-tools"] = (2, false), ["dev.misc-tools"] = (2, false),
+    ["dev.docker.cache"] = (1, true),
+    ["app.codex.cache"] = (1, true), ["app.figma.cache"] = (1, true), ["app.obsidian.cache"] = (1, true),
+    ["app.insomnia.cache"] = (1, true), ["app.notion.cache"] = (1, true), ["app.notion.swcache"] = (2, false),
+    ["app.postman.cache"] = (1, true), ["app.signal.cache"] = (1, true), ["app.vesktop.cache"] = (1, true),
+    ["app.sogouinput.cefcache"] = (2, false), ["app.webcastmate.updater"] = (2, false),
+    ["ai.models.storage"] = (3, false), ["media.offlinevideos"] = (3, false),
+    ["downloads.stale"] = (3, false), ["dev.project-artifacts"] = (3, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -2239,11 +2255,12 @@ Check("exp-cloudsave-hit", ExperienceRules.Match(@"C:\Users\x\AppData\Local\UU\C
 Console.WriteLine("[v0.3.8.1]");
 
 // ---- 规则：总数与档位分布（v0.3.8.1 立 159 = 80/71/8；v0.3.8.4 录屏报告批
-// 全进三档后同步为 166 = 一档 80 / 二档 71 / 三档 15） ----
-Check("rules-tier-dist-166", rules.Count == 166
-    && rules.Count(r => r.Tier == Tier.One) == 80
-    && rules.Count(r => r.Tier == Tier.Two) == 71
-    && rules.Count(r => r.Tier == Tier.Three) == 15,
+// 全进三档后同步为 166 = 一档 80 / 二档 71 / 三档 15；v0.3.8.5 路径情报批
+// （16 一档＋12 二档＋4 三档）后同步为 198 = 一档 96 / 二档 83 / 三档 19） ----
+Check("rules-tier-dist-198", rules.Count == 198
+    && rules.Count(r => r.Tier == Tier.One) == 96
+    && rules.Count(r => r.Tier == Tier.Two) == 83
+    && rules.Count(r => r.Tier == Tier.Three) == 19,
     $"total={rules.Count} t1={rules.Count(r => r.Tier == Tier.One)} t2={rules.Count(r => r.Tier == Tier.Two)} t3={rules.Count(r => r.Tier == Tier.Three)}");
 
 // ---- 新规则形状与边界 ----
@@ -2409,12 +2426,45 @@ Console.WriteLine("[v0.3.8.2 UpdateCheck]");
     Check("upd-cmp-invalid-latest", !UpdateCheck.IsNewer("garbage", "0.3.8.1") && !UpdateCheck.IsNewer(null, "0.3.8.1"));
     Check("upd-cmp-invalid-current", !UpdateCheck.IsNewer("v0.3.9", "garbage") && !UpdateCheck.IsNewer("v0.3.9", null));
 
-    // GitHub latest 响应取 tag
-    Check("upd-extract-ok", UpdateCheck.ExtractLatestTag("{\"tag_name\":\"v0.3.9.1\",\"name\":\"极清\"}") == "v0.3.9.1");
-    Check("upd-extract-missing", UpdateCheck.ExtractLatestTag("{}") == null);
-    Check("upd-extract-badjson", UpdateCheck.ExtractLatestTag("not json") == null && UpdateCheck.ExtractLatestTag("") == null && UpdateCheck.ExtractLatestTag(null) == null);
-    Check("upd-extract-badtag", UpdateCheck.ExtractLatestTag("{\"tag_name\":\"nightly\"}") == null);
-    Check("upd-extract-nonstr", UpdateCheck.ExtractLatestTag("{\"tag_name\":123}") == null);
+    // releases.atom 取 tag（v0.3.8.5：api.github.com 在用户机器被限额 403，
+    // 改走 github.com 网页域名 feed；feed 倒序、只认第一条 entry）
+    const string atomTwo = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.3.9.1</id>
+            <link rel="alternate" type="text/html" href="https://github.com/xiyanwanjiaa/jiqing/releases/tag/v0.3.9.1"/>
+            <title>极清 v0.3.9.1</title>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/1/v0.3.9.0</id>
+            <link rel="alternate" type="text/html" href="https://github.com/xiyanwanjiaa/jiqing/releases/tag/v0.3.9.0"/>
+            <title>极清 v0.3.9.0</title>
+          </entry>
+        </feed>
+        """;
+    Check("upd-extract-first-entry", UpdateCheck.ExtractLatestTag(atomTwo) == "v0.3.9.1");
+    const string atomIdOnly = """
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>tag:github.com,2008:Repository/1/releases/tag/v0.4.0</id>
+            <title>release</title>
+          </entry>
+        </feed>
+        """;
+    Check("upd-extract-id-fallback", UpdateCheck.ExtractLatestTag(atomIdOnly) == "v0.4.0");
+    const string atomTitleOnly = """
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>tag:github.com,2008:Repository/1/12345</id>
+            <title>极清 v0.4.1 发布</title>
+          </entry>
+        </feed>
+        """;
+    Check("upd-extract-title-fallback", UpdateCheck.ExtractLatestTag(atomTitleOnly) == "v0.4.1");
+    Check("upd-extract-noentry", UpdateCheck.ExtractLatestTag("<feed xmlns=\"http://www.w3.org/2005/Atom\"></feed>") == null);
+    Check("upd-extract-badxml", UpdateCheck.ExtractLatestTag("not xml") == null && UpdateCheck.ExtractLatestTag("") == null && UpdateCheck.ExtractLatestTag(null) == null);
+    Check("upd-extract-badtag", UpdateCheck.ExtractLatestTag(atomTwo.Replace("v0.3.9.1", "nightly")) == null);
 
     // 提示合并判定：关掉的版本不再提、更新的版本再提、关的写法带不带 v 都认
     Check("upd-prompt-yes", UpdateCheck.ShouldPrompt("v0.3.9", "0.3.8.2", ""));
@@ -2484,6 +2534,127 @@ var (vidSibling, _, vidSiblingCovered) = SpecialJudges.SelectOversizedVideos(new
     new() { FullPath = @"C:\Users\x\Videos\Captures2\a.mp4", Size = 2 * GiB },
 }, vidCovered);
 Check("videos-select-sibling-not-covered", vidSibling.Count == 1 && vidSiblingCovered == 0);
+
+// ============ 17. v0.3.8.5：路径情报批 + 离线视频定位 + 下载残件 + 项目产物 ============
+Console.WriteLine("[v0.3.8.5 Path Intel]");
+// ---- 新规则形状：四条三档 Special 零路径目标（删除入口从数据层不存在） ----
+var intelSpecials = new Dictionary<string, string>
+{
+    ["ai.models.storage"] = "ai-model-storage",
+    ["media.offlinevideos"] = "offline-videos",
+    ["downloads.stale"] = "stale-downloads",
+    ["dev.project-artifacts"] = "project-artifacts",
+};
+foreach (var (id, special) in intelSpecials)
+{
+    var r = rules.First(x => x.Id == id);
+    Check($"intel-{id}-shape", r.Tier == Tier.Three && r.Special == special && r.Targets.Count == 0 && !r.DefaultChecked);
+}
+// 路径规则边界：HF xet 只收缓存段、staging 不碰；搜狗输入法只收 ProgramData 的 CEF 缓存段
+var xet = rules.First(r => r.Id == "dev.huggingface.xet");
+Check("xet-no-staging", xet.Targets.Count == 3 && xet.Targets.All(t => !t.Sub.Contains("staging")));
+var sogouInput = rules.First(r => r.Id == "app.sogouinput.cefcache");
+Check("sogouinput-cef-only", sogouInput.Targets.Count == 2
+    && sogouInput.Targets.All(t => t.Root == @"%ProgramData%\SogouInput\SGCefCache\SGMyInput\CefLocalStorage"
+        && (t.Sub == "Cache" || t.Sub == "Code Cache")));
+// OBS 扩容：wxobs-studio 三件套已并入 app.obs.logs
+var obsRule = rules.First(r => r.Id == "app.obs.logs");
+Check("obs-wxobs-targets", obsRule.Targets.Any(t => t.Root == @"%AppData%\wxobs-studio" && t.Sub == "logs")
+    && obsRule.Targets.Any(t => t.Root == @"%AppData%\wxobs-studio" && t.Sub == "crashes")
+    && obsRule.Targets.Any(t => t.Root == @"%AppData%\obs-studio" && t.Sub == "profiler_data"));
+
+// ---- 离线视频定位：腾讯 QLDownload.xml ----
+string TencentXml(string shortcut) => $"""
+    <?xml version="1.0" encoding="UTF-8"?>
+    <QLDownload><DownloadInfo>
+      <list parent="4"><item><l fid="abc123.hls" cache_complete="true"/><info><FormatSegment ShortCutFile="{shortcut}"/></info></item></list>
+      <list parent="1"><item><info><FormatSegment ShortCutFile="D:\other\下载剧集快捷方式\x.lnk"/></info></item></list>
+    </DownloadInfo></QLDownload>
+    """;
+var hex32 = "0123456789abcdef0123456789abcdef";
+var tGood = System.Text.Encoding.UTF8.GetBytes(TencentXml($@"D:\QLDownload\{hex32}\fid001\下载剧集快捷方式\剧集一.lnk"));
+Check("tx-root-ok", OfflineCatalog.TencentDownloadRoot(tGood) == $@"D:\QLDownload\{hex32}");
+var tBadName = System.Text.Encoding.UTF8.GetBytes(TencentXml($@"D:\QLDownload\{hex32}\fid001\快捷方式\剧集一.lnk"));
+Check("tx-root-bad-dirname", OfflineCatalog.TencentDownloadRoot(tBadName) == null);
+var tBadHex = System.Text.Encoding.UTF8.GetBytes(TencentXml(@"D:\QLDownload\nothex\fid001\下载剧集快捷方式\剧集一.lnk"));
+Check("tx-root-bad-hex", OfflineCatalog.TencentDownloadRoot(tBadHex) == null);
+Check("tx-root-garbage", OfflineCatalog.TencentDownloadRoot(System.Text.Encoding.UTF8.GetBytes("not xml")) == null
+    && OfflineCatalog.TencentDownloadRoot(null) == null && OfflineCatalog.TencentDownloadRoot(Array.Empty<byte>()) == null);
+
+// ---- 离线视频定位：优酷 data.json ----
+string YoukuJson(string fp) => "{\"download\":{\"taskList\":[{\"filePath\":\"" + fp.Replace("\\", "\\\\") + "\",\"status\":2}]}}";
+Check("yk-root-ok", OfflineCatalog.YoukuDownloadRoot(System.Text.Encoding.UTF8.GetBytes(YoukuJson(@"E:\Youku\download\电视剧\ep1.ykv"))) == @"E:\Youku\download");
+Check("yk-root-notykv", OfflineCatalog.YoukuDownloadRoot(System.Text.Encoding.UTF8.GetBytes(YoukuJson(@"E:\Youku\download\ep1.mp4"))) == null);
+Check("yk-root-nodownload", OfflineCatalog.YoukuDownloadRoot(System.Text.Encoding.UTF8.GetBytes(YoukuJson(@"E:\Youku\videos\ep1.ykv"))) == null);
+Check("yk-root-empty", OfflineCatalog.YoukuDownloadRoot(System.Text.Encoding.UTF8.GetBytes("{\"download\":{\"taskList\":[]}}")) == null
+    && OfflineCatalog.YoukuDownloadRoot(System.Text.Encoding.UTF8.GetBytes("{}")) == null);
+
+// ---- 离线视频定位：爱奇艺 SQLite（真夹具：python sqlite3 生成） ----
+// 夹具 A：page_size=1024，列序 Id/Name/Size/Data（键不在首列），UTF-8 小 XML
+var fxA = Convert.FromBase64String("U1FMaXRlIGZvcm1hdCAzAAQAAQEAQCAgAAAAAgAAAAIAAAAAAAAAAAAAAAEAAAAEAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAC52iQ0AAAABA4kAA4kAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB1AQcXISEBgTV0YWJsZXRhYmxlX2ZpbGV0YWJsZV9maWxlAkNSRUFURSBUQUJMRSB0YWJsZV9maWxlIChJZCBJTlRFR0VSIFBSSU1BUlkgS0VZLCBOYW1lIFRFWFQsIFNpemUgSU5URUdFUiwgRGF0YSBCTE9CKQ0AAAADAvUAA+wDCQL1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASAwUAJQkOVHJhaWxpbmcueG1s/4FgAgYAKQKDIERvd25sb2FkZWQueG1sAMo8P3htbCB2ZXJzaW9uPSIxLjAiIGVuY29kaW5nPSJVVEYtOCI/PjxEb3dubG9hZGVkPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcaXF5XGRvd25sb2FkXG1vdmllIiBTYXZlRmlsZU5hbWU9ImVwMS5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XGlxeVxkb3dubG9hZFxzaG93IiBTYXZlRmlsZU5hbWU9ImVwMi5xc3YiLz48L0Rvd25sb2FkZWQ+EgEFAB8BEk90aGVyLnhtbAMBAgM=");
+Check("iqy-blob-roundtrip", OfflineCatalog.SqliteReadBlob(fxA, "table_file", "Name", "Downloaded.xml", "Data") is { Length: > 50 });
+Check("iqy-root-ok", OfflineCatalog.IqiyiDownloadRoot(fxA) == @"D:\iqy\download");
+Check("iqy-missing-key", OfflineCatalog.SqliteReadBlob(fxA, "table_file", "Name", "Nope.xml", "Data") == null);
+Check("iqy-missing-table", OfflineCatalog.SqliteReadBlob(fxA, "nope_table", "Name", "Downloaded.xml", "Data") == null);
+// 夹具 B：page_size=512，列序 Name/Data/Id，GBK 大 XML（约 6 KB，必走溢出页链）
+var fxB = Convert.FromBase64String("U1FMaXRlIGZvcm1hdCAzAAIAAQEAQCAgAAAAAgAAAAsAAAAAAAAAAAAAAAEAAAAEAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAC52iQ0AAAABAZcAAZcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABnAQcXISEBgRl0YWJsZXRhYmxlX2ZpbGV0YWJsZV9maWxlAkNSRUFURSBUQUJMRSB0YWJsZV9maWxlIChOYW1lIFRFWFQsIERhdGEgQkxPQiwgSWQgSU5URUdFUiBQUklNQVJZIEtFWSkNAAAAAQETAAETAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKVCBwUpymoARG93bmxvYWRlZC54bWw8P3htbCB2ZXJzaW9uPSIxLjAiIGVuY29kaW5nPSJVVEYtOCI/PjxEb3dubG9hZGVkPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMCIgU2F2ZUZpbGVOYW1lPSJlcDAucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8xIiBTYXZlRmlsZU5hbWU9ImVwMS5xc3YiLz48Q2ggU3RhAAAAAwAAAAR0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMiIgU2F2ZUZpbGVOYW1lPSJlcDIucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8zIiBTYXZlRmlsZU5hbWU9ImVwMy5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzQiIFNhdmVGaWxlTmFtZT0iZXA0LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNSIgU2F2ZUZpbGVOYW1lPSJlcDUucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK82IiBTYXZlRmlsZU5hbWU9ImVwNi5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzciIFNhdmVGaWxlTmFtZT0iZXA3LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvOCIgAAAABVNhdmVGaWxlTmFtZT0iZXA4LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvOSIgU2F2ZUZpbGVOYW1lPSJlcDkucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8xMCIgU2F2ZUZpbGVOYW1lPSJlcDEwLnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMTEiIFNhdmVGaWxlTmFtZT0iZXAxMS5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzEyIiBTYXZlRmlsZU5hbWU9ImVwMTIucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8xMyIgU2F2ZUZpbGVOYW1lPSJlcDEzLnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMTQiIFNhdmVGaWxlTmFtZT0iZXAxNC5xc3YiLz48Q2ggU3RhdGU9IjQAAAAGIiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8xNSIgU2F2ZUZpbGVOYW1lPSJlcDE1LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMTYiIFNhdmVGaWxlTmFtZT0iZXAxNi5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzE3IiBTYXZlRmlsZU5hbWU9ImVwMTcucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8xOCIgU2F2ZUZpbGVOYW1lPSJlcDE4LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMTkiIFNhdmVGaWxlTmFtZT0iZXAxOS5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzIwIiBTYXZlRmlsZU5hbWU9ImVwMjAucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXAAAAAe+57yvMjEiIFNhdmVGaWxlTmFtZT0iZXAyMS5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzIyIiBTYXZlRmlsZU5hbWU9ImVwMjIucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8yMyIgU2F2ZUZpbGVOYW1lPSJlcDIzLnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMjQiIFNhdmVGaWxlTmFtZT0iZXAyNC5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzI1IiBTYXZlRmlsZU5hbWU9ImVwMjUucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8yNiIgU2F2ZUZpbGVOYW1lPSJlcDI2LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMjciIFNhdmVGaWxlTmFtZT0iZXAyNy5xc3YiLz48AAAACENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8yOCIgU2F2ZUZpbGVOYW1lPSJlcDI4LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMjkiIFNhdmVGaWxlTmFtZT0iZXAyOS5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzMwIiBTYXZlRmlsZU5hbWU9ImVwMzAucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8zMSIgU2F2ZUZpbGVOYW1lPSJlcDMxLnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMzIiIFNhdmVGaWxlTmFtZT0iZXAzMi5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzMzIiBTYXZlRmlsZU5hbWU9ImVwMzMucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08YAAAAJtVxkb3dubG9hZFy+57yvMzQiIFNhdmVGaWxlTmFtZT0iZXAzNC5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzM1IiBTYXZlRmlsZU5hbWU9ImVwMzUucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8zNiIgU2F2ZUZpbGVOYW1lPSJlcDM2LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvMzciIFNhdmVGaWxlTmFtZT0iZXAzNy5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzM4IiBTYXZlRmlsZU5hbWU9ImVwMzgucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK8zOSIgU2F2ZUZpbGVOYW1lPSJlcDM5LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNDAiIFNhdmVGaWxlTmFtZT0iZQAAAApwNDAucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK80MSIgU2F2ZUZpbGVOYW1lPSJlcDQxLnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNDIiIFNhdmVGaWxlTmFtZT0iZXA0Mi5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzQzIiBTYXZlRmlsZU5hbWU9ImVwNDMucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK80NCIgU2F2ZUZpbGVOYW1lPSJlcDQ0LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNDUiIFNhdmVGaWxlTmFtZT0iZXA0NS5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzQ2IiBTYXZlRmlsZU5hbWU9ImVwNDYucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEAAAACzpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNDciIFNhdmVGaWxlTmFtZT0iZXA0Ny5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzQ4IiBTYXZlRmlsZU5hbWU9ImVwNDgucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK80OSIgU2F2ZUZpbGVOYW1lPSJlcDQ5LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNTAiIFNhdmVGaWxlTmFtZT0iZXA1MC5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzUxIiBTYXZlRmlsZU5hbWU9ImVwNTEucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK81MiIgU2F2ZUZpbGVOYW1lPSJlcDUyLnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNTMiIFNhdmUAAAAARmlsZU5hbWU9ImVwNTMucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK81NCIgU2F2ZUZpbGVOYW1lPSJlcDU0LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNTUiIFNhdmVGaWxlTmFtZT0iZXA1NS5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzU2IiBTYXZlRmlsZU5hbWU9ImVwNTYucXN2Ii8+PENoIFN0YXRlPSI0IiBTYXZlRGlyPSJEOlywrsbm0tXK08a1XGRvd25sb2FkXL7nvK81NyIgU2F2ZUZpbGVOYW1lPSJlcDU3LnFzdiIvPjxDaCBTdGF0ZT0iNCIgU2F2ZURpcj0iRDpcsK7G5tLVytPGtVxkb3dubG9hZFy+57yvNTgiIFNhdmVGaWxlTmFtZT0iZXA1OC5xc3YiLz48Q2ggU3RhdGU9IjQiIFNhdmVEaXI9IkQ6XLCuxubS1crTxrVcZG93bmxvYWRcvue8rzU5IiBTYXZlRmlsZU5hbWU9ImVwNTkucXN2Ii8+PC9Eb3dubG9hZGVkPg==");
+Check("iqy-root-overflow-gbk", OfflineCatalog.IqiyiDownloadRoot(fxB) == @"D:\爱奇艺视频\download");
+// SQLite 失败关闭：垃圾字节/截断一律 null，绝不抛
+Check("iqy-sqlite-garbage", OfflineCatalog.SqliteReadBlob(new byte[] { 1, 2, 3 }, "table_file", "Name", "Downloaded.xml", "Data") == null
+    && OfflineCatalog.SqliteReadBlob(null, "table_file", "Name", "Downloaded.xml", "Data") == null);
+var fxTrunc = fxA.Take(fxA.Length / 2).ToArray();
+Check("iqy-sqlite-truncated", OfflineCatalog.SqliteReadBlob(fxTrunc, "table_file", "Name", "Downloaded.xml", "Data") == null);
+
+// ---- Downloads 未完成残件 ----
+Check("stale-name-exts", SpecialJudges.IsStalePartialName("a.crdownload") && SpecialJudges.IsStalePartialName("B.PART")
+    && SpecialJudges.IsStalePartialName("c.partial") && SpecialJudges.IsStalePartialName("d.download") && SpecialJudges.IsStalePartialName("e.tmp"));
+Check("stale-name-not", !SpecialJudges.IsStalePartialName("a.zip") && !SpecialJudges.IsStalePartialName(".tmp")
+    && !SpecialJudges.IsStalePartialName("tmp") && !SpecialJudges.IsStalePartialName("") && !SpecialJudges.IsStalePartialName(null)
+    && !SpecialJudges.IsStalePartialName("a.tmp.bak"));
+var staleNow = new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc);
+var staleEntries = new List<RawEntry>
+{
+    new() { FullPath = @"C:\Users\x\Downloads\old.crdownload", Size = 500, LastWriteUtc = staleNow.AddDays(-8) },
+    new() { FullPath = @"C:\Users\x\Downloads\fresh.part", Size = 900, LastWriteUtc = staleNow.AddDays(-2) },
+    new() { FullPath = @"C:\Users\x\Downloads\done.zip", Size = 900, LastWriteUtc = staleNow.AddDays(-30) },
+    new() { FullPath = @"C:\Users\x\Downloads\sub\big.tmp", Size = 2000, LastWriteUtc = staleNow.AddDays(-7) },
+    new() { FullPath = @"C:\Users\x\Downloads\old.crdownload", Size = 500, LastWriteUtc = staleNow.AddDays(-8) },
+    new() { FullPath = @"C:\Windows\WinSxS\evil.tmp", Size = 700, LastWriteUtc = staleNow.AddDays(-30) },
+    new() { FullPath = @"C:\Users\x\Downloads\dir.tmp", Size = 300, LastWriteUtc = staleNow.AddDays(-30), IsDir = true },
+};
+var (staleHits, staleBlack) = SpecialJudges.SelectStalePartials(staleEntries, staleNow);
+Check("stale-select-count", staleHits.Count == 2, $"hits={staleHits.Count}");
+Check("stale-select-order", staleHits.Count == 2 && staleHits[0].FullPath.EndsWith("big.tmp") && staleHits[1].FullPath.EndsWith("old.crdownload"));
+Check("stale-select-blacklisted", staleBlack == 1, $"black={staleBlack}");
+
+// ---- 项目构建产物：标记映射 + git 闸门 ----
+var nodeArts = ProjectArtifacts.ArtifactDirsFor(new[] { "package.json", "index.js" }, new[] { "src", "node_modules" });
+Check("proj-node", nodeArts.Contains("node_modules") && nodeArts.Contains(@".next\cache") && nodeArts.Count == 5);
+var unityArts = ProjectArtifacts.ArtifactDirsFor(new[] { "Assembly-CSharp.csproj" }, new[] { "Assets", "ProjectSettings", "Library" });
+Check("proj-unity", unityArts.Contains("Library") && unityArts.Contains("bin") && unityArts.Count == 5); // Unity 的 Obj 与 .NET 的 obj 大小写去重为一
+var unityFake = ProjectArtifacts.ArtifactDirsFor(new[] { "Assembly-CSharp.csproj" }, new[] { "Assets" });
+Check("proj-unity-needs-trio", !unityFake.Contains("Library") && unityFake.Contains("bin"));
+var cargoMaven = ProjectArtifacts.ArtifactDirsFor(new[] { "Cargo.toml", "pom.xml" }, Array.Empty<string>());
+Check("proj-dedupe-target", cargoMaven.Count == 1 && cargoMaven[0] == "target");
+Check("proj-none", ProjectArtifacts.ArtifactDirsFor(new[] { "readme.md" }, new[] { "docs" }).Count == 0);
+Check("gate-report-free", ProjectArtifacts.JudgeGate(false, false, false, 0) == ProjectArtifacts.GateVerdict.Report);
+Check("gate-report-verified", ProjectArtifacts.JudgeGate(false, true, true, 0) == ProjectArtifacts.GateVerdict.Report);
+Check("gate-skip-tracked", ProjectArtifacts.JudgeGate(false, true, true, 3) == ProjectArtifacts.GateVerdict.SkipTracked);
+Check("gate-skip-unverified", ProjectArtifacts.JudgeGate(false, true, false, 0) == ProjectArtifacts.GateVerdict.SkipUnverified);
+Check("gate-skip-owngit", ProjectArtifacts.JudgeGate(true, true, true, 0) == ProjectArtifacts.GateVerdict.SkipOwnGitRepo);
+
+// ---- AI 模型目录候选合成 ----
+var aiCands = SpecialJudges.AiModelDirCandidates(null, null, null, null,
+    @"C:\Users\x", @"C:\Users\x\AppData\Local", @"C:\Users\x\AppData\Roaming", null);
+Check("ai-cands-defaults", aiCands.Count == 8
+    && aiCands.Any(c => c.Dir == @"C:\Users\x\.cache\huggingface\hub")
+    && aiCands.Any(c => c.Dir == @"C:\Users\x\AppData\Roaming\Jan\data\models")
+    && aiCands.Any(c => c.Dir == @"C:\Users\x\.cache\modelscope\hub\models"), $"n={aiCands.Count}");
+var aiEnv = SpecialJudges.AiModelDirCandidates(@"D:\hf", null, @"E:\ms", null,
+    @"C:\Users\x", @"C:\Users\x\AppData\Local", @"C:\Users\x\AppData\Roaming", @"F:\JanData");
+Check("ai-cands-env", aiEnv.Any(c => c.Dir == @"D:\hf")
+    && aiEnv.Any(c => c.Dir == @"E:\ms\models")
+    && aiEnv.Any(c => c.Dir == @"F:\JanData\models"));
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

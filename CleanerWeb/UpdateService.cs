@@ -10,10 +10,14 @@ namespace CleanerWeb;
 /// 界面当没这回事，绝不报错、绝不阻塞启动。网络等待全程在后台线程，
 /// 绝不上 UI 线程（Z 盘探活的教训：任何等待都不许堵界面）。
 /// 纯比较逻辑在引擎 UpdateCheck，这里只管取数与状态缓存。
+/// 取数口径（v0.3.8.5 改）：原先走 GitHub API 子域名的 releases/latest 接口，
+/// 在用户机器上被未登录限额/风控返回 403（真机日志实证：两次启动均失败），
+/// 改走 github.com 网页域名的 releases.atom 发布 feed——同为官方域名、
+/// 不吃 API 限额，feed 第一条 entry 即最新发布。
 /// </summary>
 public static class UpdateService
 {
-    private const string LatestApi = "https://api.github.com/repos/xiyanwanjiaa/jiqing/releases/latest";
+    private const string ReleasesAtom = "https://github.com/xiyanwanjiaa/jiqing/releases.atom";
 
     private static readonly object Lock = new();
     private static int _started;
@@ -33,19 +37,19 @@ public static class UpdateService
     {
         try
         {
-            // 整体超时约 5 秒（连接+响应+读完都算在内），GitHub API 必须带 User-Agent 否则 403
+            // 整体超时约 5 秒（连接+响应+读完都算在内）
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-            using var req = new HttpRequestMessage(HttpMethod.Get, LatestApi);
+            using var req = new HttpRequestMessage(HttpMethod.Get, ReleasesAtom);
             req.Headers.UserAgent.ParseAdd($"Jiqing/{Program.AppVersion}");
-            req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            req.Headers.Accept.ParseAdd("application/atom+xml");
             using var resp = await http.SendAsync(req);
             if (!resp.IsSuccessStatusCode)
             {
                 StartupLog.Note($"[更新检查] GitHub 返回 {(int)resp.StatusCode}，本轮不提示。");
                 return;
             }
-            var json = await resp.Content.ReadAsStringAsync();
-            var tag = UpdateCheck.ExtractLatestTag(json);
+            var atom = await resp.Content.ReadAsStringAsync();
+            var tag = UpdateCheck.ExtractLatestTag(atom);
             if (tag == null)
             {
                 StartupLog.Note("[更新检查] 响应里没认出版本号，本轮不提示。");

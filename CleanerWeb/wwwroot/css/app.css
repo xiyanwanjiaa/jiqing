@@ -486,6 +486,10 @@ table.grid td.pct-cell { max-width: none; overflow: visible; text-overflow: clip
 .d-ic { position: relative; display: inline-flex; flex: none; }
 .d-ic .badge-ic { position: absolute; right: -6px; bottom: -5px; width: 14px; height: 14px; display: inline-flex; }
 .d-ic .badge-ic .f-img { width: 14px; height: 14px; display: block; filter: drop-shadow(0 0 1.5px var(--surface)); }
+/* 目录系统图标（v0.3.8.5）：水合成功后 .d-ic 里的线条 svg 换成系统图标 img，
+   与文件行 .f-img 同尺寸（20px）；用户文件/残留列表行里更紧凑（16px）。 */
+.d-ic .f-img { width: 20px; height: 20px; display: block; }
+.uf-row .f-img { width: 16px; height: 16px; display: block; }
 /* 文件截断尾行（v0.2.8）：直属文件太多时余量收在这里，整行可点、放开全量。
    用强调色与次级色文字表明「这是一个动作」，不是一行数据。 */
 tr.more-row td { color: var(--accent); cursor: pointer; font-size: 12.5px; }

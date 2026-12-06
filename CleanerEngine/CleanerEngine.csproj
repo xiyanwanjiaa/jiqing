@@ -10,4 +10,9 @@
   <ItemGroup>
     <EmbeddedResource Include="rules.json" LogicalName="CleanerEngine.rules.json" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- 仅为 GBK 等代码页解码（爱奇艺 Downloaded.xml 是 GBK 字节）：
+         纯托管包、无原生资产，不影响单文件发布形态。 -->
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
+  </ItemGroup>
 </Project>

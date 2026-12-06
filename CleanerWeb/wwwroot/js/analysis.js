@@ -73,10 +73,9 @@ window.AnalysisView = (function () {
       <span class="an-custom-path none" id="anCustomPath">未选择（点右侧按钮选一个文件夹作分析根目录）</span>
       <button class="btn small" id="anPickFolder">选择文件夹…</button>
     </div>
-    <div class="an-compare" id="anLedger" style="display:none"></div>
-    <div class="an-compare" id="anRegrowth" style="display:none"></div>
-    <div class="an-compare" id="anCompare" style="display:none"></div>
-    <div class="an-compare" id="anResidue" style="display:none"></div>
+    <!-- 板块顺序（v0.3.8.5 用户拍板）：目录占用＋占用图置顶（打开第一眼就是
+         主菜），对账单紧随其后，其余（回涨榜/空间对比/已删除残留/大文件榜/
+         按扩展名）保持原相对顺序排在后面。只调顺序、不动各板块内部。 -->
     <div class="an-grid">
       <div class="an-panel dirs-panel">
         <div class="p-head">目录占用
@@ -96,6 +95,10 @@ window.AnalysisView = (function () {
         <canvas id="treemapCanvas"></canvas>
       </div>
     </div>
+    <div class="an-compare" id="anLedger" style="display:none"></div>
+    <div class="an-compare" id="anRegrowth" style="display:none"></div>
+    <div class="an-compare" id="anCompare" style="display:none"></div>
+    <div class="an-compare" id="anResidue" style="display:none"></div>
     <div class="an-bottom">
       <div class="an-panel">
         <div class="p-head">大文件榜
@@ -710,7 +713,7 @@ window.AnalysisView = (function () {
       return `<tr data-path="${esc(d.path)}" data-i="${i}" class="${sel() && sel().path === d.path ? 'sel' : ''}">
         <td class="nm-cell"><span class="nm" style="padding-left:${r.depth * 17}px">
           ${d.hasChildren ? `<svg class="tw${r.expanded ? ' open' : ''}" data-tw="${i}"><use href="#i-chev"/></svg>` : '<span style="width:13px"></span>'}
-          <span class="d-ic">${icon(d.icon)}${d.repExePath ? `<span class="badge-ic" data-fexe="${esc(d.repExePath)}"></span>` : ''}</span><span class="lname" title="${esc(d.name)}">${esc(d.name)}</span></span></td>
+          <span class="d-ic" data-dpath="${esc(d.path)}">${icon(d.icon)}${d.repExePath ? `<span class="badge-ic" data-fexe="${esc(d.repExePath)}"></span>` : ''}</span><span class="lname" title="${esc(d.name)}">${esc(d.name)}</span></span></td>
         ${pctCell(d.pct)}<td class="num">${esc(d.sizeText)}</td><td class="num col-opt">${esc(d.allocText)}</td>
         <td class="num">${esc(d.countText)}</td><td>${esc(d.timeText)}</td><td class="col-opt">${esc(d.attrs)}</td></tr>`;
     }).join('');
@@ -740,6 +743,7 @@ window.AnalysisView = (function () {
     });
     hydrateFileIcons(tb);
     hydrateFolderIcons(tb);
+    hydrateDirIcons(tb);
   }
   async function toggleExpand(i) {
     const row = A.rows[i];

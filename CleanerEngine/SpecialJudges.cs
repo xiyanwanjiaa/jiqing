@@ -433,4 +433,108 @@ public static class SpecialJudges
         if (string.IsNullOrWhiteSpace(userProfileDir)) return "";
         return userProfileDir.TrimEnd('\\') + @"\.ollama\models";
     }
+
+    // ---------- v0.3.8.5：Downloads 未完成残件（三档仅报告） ----------
+
+    /// <summary>未完成残件的最小年龄：7 天（小时）。刚下的/还在下的绝不报。</summary>
+    public const double StalePartialMinAgeHours = 7 * 24;
+
+    private static readonly string[] StalePartialExtensions =
+        { ".crdownload", ".download", ".partial", ".part", ".tmp" };
+
+    /// <summary>文件名是不是下载未完成残件：扩展名命中
+    /// .crdownload（Chrome 系）/.partial（Edge）/.part（Firefox/下载器）/
+    /// .download/.tmp，且扩展名之前还有正经文件名（光一个「.tmp」不算）。</summary>
+    public static bool IsStalePartialName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        var name = fileName.Trim();
+        int dot = name.LastIndexOf('.');
+        if (dot <= 0) return false; // 无扩展名、或扩展名就是全名
+        var ext = name[dot..];
+        return StalePartialExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>从下载目录的原始条目里选未完成残件：只收文件、名字命中残件
+    /// 扩展名、最后修改距今 ≥7 天；命中黑名单的计数后剔除（哪怕它躺在下载
+    /// 目录里——红线优先）；同路径去重、按大小降序。仅报告口径：选出来也
+    /// 只展示，永不给删除入口（下载目录永不一键清理是用户红线）。</summary>
+    public static (List<RawEntry> Hits, int BlacklistedCount) SelectStalePartials(
+        IEnumerable<RawEntry> entries, DateTime utcNow)
+    {
+        int blacklisted = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hits = new List<RawEntry>();
+        foreach (var e in entries)
+        {
+            if (e.IsDir) continue;
+            // 文件名提取不用 Path.GetFileName：条目是 Windows 路径，在非
+            // Windows 上离线跑测试时分隔符语义不同，手动按两种分隔符切。
+            var p = e.FullPath;
+            int cut = Math.Max(p.LastIndexOf('\\'), p.LastIndexOf('/'));
+            var name = cut >= 0 ? p[(cut + 1)..] : p;
+            if (!IsStalePartialName(name)) continue;
+            if ((utcNow - e.LastWriteUtc).TotalHours < StalePartialMinAgeHours) continue;
+            if (!seen.Add(PathSafety.Normalize(e.FullPath))) continue;
+            if (PathSafety.IsBlacklisted(e.FullPath, out _)) { blacklisted++; continue; }
+            hits.Add(e);
+        }
+        hits.Sort((a, b) => b.Size.CompareTo(a.Size));
+        return (hits, blacklisted);
+    }
+
+    // ---------- v0.3.8.5：其他 AI 模型存储候选（三档仅报告，Ollama 另有专条） ----------
+
+    /// <summary>拼其他 AI 工具的模型目录候选（纯函数，存在性由宿主 SelectReportDirs
+    /// 再验）：环境变量改过位置的以环境变量为准（HF_HUB_CACHE &gt; HF_HOME\hub、
+    /// MODELSCOPE_CACHE、TORCH_HOME\hub），没改的走各家默认落点
+    /// （官方文档/多方实测对照；参考 MangoDisk 的同类情报，路径可用、实现自研）。
+    /// Jan 的数据目录由宿主从它自己的 settings.json 读出后传入（janDataDir），
+    /// 模型在其 data\models 下；拿不到就用默认 %AppData%\Jan\data。
+    /// ModelScope 口径随 MangoDisk 实证：基目录后补 models（基目录本身已叫
+    /// models 时不重复补）。</summary>
+    public static List<(string Label, string Dir)> AiModelDirCandidates(
+        string? hfHubCache, string? hfHome, string? modelScopeCache, string? torchHome,
+        string? userProfileDir, string? localAppDataDir, string? roamingAppDataDir, string? janDataDir)
+    {
+        var list = new List<(string Label, string Dir)>();
+        string profile = (userProfileDir ?? "").Trim().TrimEnd('\\');
+        string local = (localAppDataDir ?? "").Trim().TrimEnd('\\');
+        string roaming = (roamingAppDataDir ?? "").Trim().TrimEnd('\\');
+        void Add(string label, string? dir)
+        {
+            if (!string.IsNullOrWhiteSpace(dir)) list.Add((label, dir.Trim()));
+        }
+
+        if (!string.IsNullOrWhiteSpace(hfHubCache)) Add("Hugging Face 模型目录", hfHubCache);
+        else if (!string.IsNullOrWhiteSpace(hfHome)) Add("Hugging Face 模型目录", hfHome.Trim().TrimEnd('\\') + @"\hub");
+        else if (profile.Length > 0) Add("Hugging Face 模型目录", profile + @"\.cache\huggingface\hub");
+
+        if (profile.Length > 0)
+        {
+            Add("LM Studio 模型目录", profile + @"\.lmstudio\models");
+            Add("LM Studio 旧版模型目录", profile + @"\.cache\lm-studio\models");
+            Add("Whisper 模型目录", profile + @"\.cache\whisper");
+        }
+        if (local.Length > 0) Add("GPT4All 模型目录", local + @"\nomic.ai\GPT4All");
+
+        var janData = !string.IsNullOrWhiteSpace(janDataDir)
+            ? janDataDir.Trim().TrimEnd('\\')
+            : roaming.Length > 0 ? roaming + @"\Jan\data" : "";
+        if (janData.Length > 0) Add("Jan 模型目录", janData + @"\models");
+
+        if (!string.IsNullOrWhiteSpace(modelScopeCache))
+        {
+            var baseDir = modelScopeCache.Trim().TrimEnd('\\');
+            Add("ModelScope 模型目录", baseDir.EndsWith("models", StringComparison.OrdinalIgnoreCase)
+                ? baseDir
+                : baseDir + @"\models");
+        }
+        else if (profile.Length > 0) Add("ModelScope 模型目录", profile + @"\.cache\modelscope\hub\models");
+
+        if (!string.IsNullOrWhiteSpace(torchHome)) Add("PyTorch Hub 目录", torchHome.Trim().TrimEnd('\\') + @"\hub");
+        else if (profile.Length > 0) Add("PyTorch Hub 目录", profile + @"\.cache\torch\hub");
+
+        return list;
+    }
 }

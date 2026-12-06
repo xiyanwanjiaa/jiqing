@@ -222,6 +222,7 @@ public sealed class Bridge
         "analysis.localFiles" => await AnalysisHeavyAsync("analysis.localFiles", () => AnalysisLocalFiles(p)),
         "file.icons" => await Task.Run(() => FileIcons(p)),
         "folder.icons" => await Task.Run(() => FolderIcons(p)),
+        "dir.icons" => await Task.Run(() => DirIcons(p)),
         "analysis.setCurrent" => await AnalysisHeavyAsync("analysis.setCurrent", () => AnalysisSetCurrent(p)),
         "analysis.up" => await AnalysisLightAsync("analysis.up", () => AnalysisUp()),
         "analysis.files" => await AnalysisHeavyAsync("analysis.files", () => AnalysisFiles(p)),
@@ -1065,6 +1066,19 @@ public sealed class Bridge
                 if (el.ValueKind == JsonValueKind.Object)
                     items.Add((PS(el, "key"), PS(el, "exePath")));
         return new { items = AppIcons.GetFolderIcons(items) };
+    }
+
+    /// <summary>目录系统图标（v0.3.8.5）：items=[{key,path}]，取资源管理器同款
+    /// 目录图标（普通目录=系统黄色文件夹，特殊目录=专属图标）；
+    /// 取不到回 Data=null，前端保留线条图标。</summary>
+    private object DirIcons(JsonElement p)
+    {
+        var items = new List<(string Key, string Path)>();
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var el in arr.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.Object)
+                    items.Add((PS(el, "key"), PS(el, "path")));
+        return new { items = AppIcons.GetDirIcons(items) };
     }
 
     private object AnalysisSetCurrent(JsonElement p)
