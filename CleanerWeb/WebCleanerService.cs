@@ -54,6 +54,9 @@ public static class WebCleanerService
                         "app-versions" => ScanAppVersions(rule, scanner),
                         "empty-dirs" => ScanEmptyDirs(rule),
                         "big-logs" => ScanBigLogs(rule, ct),
+                        "big-dumps" => ScanBigDumps(rule, ct),
+                        "dell-saremediation" => ScanDellSaRemediation(rule, ct),
+                        "emulator-data" => ScanEmulatorData(rule, ct),
                         _ => scanner.ScanRule(rule, ct)
                     };
                 }
@@ -220,6 +223,146 @@ public static class WebCleanerService
         return item;
     }
 
+    /// <summary>
+    /// 异常膨胀的转储文件（v0.3.7，膨胀日志的姊妹项）：同样借全盘记录按
+    /// 名+大小兜底，边界由引擎 SelectOversizedDumps 先行排除——系统转储
+    /// 位置（MEMORY.DMP/Minidump/LiveKernelReports，sys.dumps 管）与通用
+    /// 崩溃目录（CrashDumps 与 WER 树，app.crash 管）不重复收，只兜底散落
+    /// 在其他位置的 ≥512 MB .dmp。命中复核口径与 ScanBigLogs 一致。
+    /// </summary>
+    private static ItemScanResult ScanBigDumps(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var driveRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+        var (raw, routeNote) = ReadDriveEntries(driveRoot, ct);
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var systemFiles = new[] { Path.Combine(winDir, "MEMORY.DMP") };
+        var systemDirs = new[]
+        {
+            Path.Combine(winDir, "Minidump"),
+            Path.Combine(winDir, "LiveKernelReports"),
+            Path.Combine(localApp, "CrashDumps"),
+            Path.Combine(programData, @"Microsoft\Windows\WER"),
+            Path.Combine(localApp, @"Microsoft\Windows\WER"),
+        };
+        var (hits, blacklisted, systemExcluded) = SpecialJudges.SelectOversizedDumps(raw, systemFiles, systemDirs);
+        int reparse = 0;
+        foreach (var h in hits)
+        {
+            if (Scanner.IsReparse(h.FullPath)) { reparse++; continue; }
+            item.Files.Add(new FileHit { Path = h.FullPath, Size = h.Size, LastWriteUtc = h.LastWriteUtc });
+        }
+        item.Skips.Blacklisted += blacklisted;
+        item.Skips.ReparseSkipped += reparse;
+        item.Warnings.Add($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 512 MB 的 .dmp 转储；系统转储与通用崩溃目录已排除（{systemExcluded} 个归「内存转储文件」「崩溃与错误报告」两项管）");
+        if (item.Files.Count > 0)
+            item.Note = "清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。";
+        return item;
+    }
+
+    /// <summary>量一个目录树的实际字节（遍历口径，跳过无权限与链接，不跟随）。</summary>
+    private static long MeasureDirBytes(string dir, CancellationToken ct)
+    {
+        var root = Path.GetPathRoot(dir) ?? @"C:\";
+        return DirectoryWalker.Walk(dir, GetClusterSize(root), ct)
+            .Where(e => !e.IsDir).Sum(e => e.Size);
+    }
+
+    /// <summary>
+    /// Dell SARemediation 只报告（v0.3.7，三档）：量 %ProgramData%\Dell 下
+    /// SARemediation 本体与 SARemediation_old_* 变体的大小，进 ReportBytes
+    /// 纯展示口径——不给 Files、不给删除入口，处置指路官方关法（关掉
+    /// SupportAssist 的「系统修复」后它自己清）。
+    /// </summary>
+    private static ItemScanResult ScanDellSaRemediation(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var dellDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Dell");
+        if (!Directory.Exists(dellDir)) return item;
+        long total = 0;
+        List<string> subs;
+        try { subs = Directory.EnumerateDirectories(dellDir).ToList(); }
+        catch { return item; }
+        foreach (var sub in subs)
+        {
+            if (!SpecialJudges.IsSaRemediationDirName(Path.GetFileName(sub))) continue;
+            long bytes = MeasureDirBytes(sub, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{sub}｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这是戴尔 SupportAssist「系统修复」的快照（和系统还原点一个性质）。极清只报大小、不提供删除：打开 Dell SupportAssist → 设置 → 关掉「系统修复」，它会自己把快照清掉。";
+        }
+        return item;
+    }
+
+    /// <summary>
+    /// 安卓模拟器数据只报告（v0.3.7，三档）：候选来自固定数据目录与注册表
+    /// 卸载条目的安装位置，收敛判定在引擎 SelectEmulatorDataDirs（vms 优先、
+    /// 去重、防父子重复计）。量的全是虚拟磁盘镜像这类命根子数据——只进
+    /// ReportBytes 展示，永远不给删除入口。
+    /// </summary>
+    private static ItemScanResult ScanEmulatorData(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var candidates = new List<SpecialJudges.EmulatorCandidate>
+        {
+            new() { Label = "雷电模拟器", DataDir = @"C:\LDPlayer\LDPlayer9", PreferVmsSubdir = true },
+            new() { Label = "雷电模拟器", DataDir = @"C:\LDPlayer\LDPlayer4.0", PreferVmsSubdir = true },
+            new() { Label = "MuMu 模拟器", DataDir = Path.Combine(pf, @"Netease\MuMuPlayer-12.0"), PreferVmsSubdir = true },
+            new() { Label = "MuMu 模拟器", DataDir = Path.Combine(pf, @"Netease\MuMu Player 12"), PreferVmsSubdir = true },
+            new() { Label = "夜神模拟器", DataDir = Path.Combine(localApp, "Nox"), PreferVmsSubdir = false },
+            new() { Label = "蓝叠模拟器（BlueStacks）", DataDir = Path.Combine(programData, "BlueStacks_nxt"), PreferVmsSubdir = false },
+            new() { Label = "蓝叠模拟器（BlueStacks）", DataDir = Path.Combine(programData, "BlueStacks"), PreferVmsSubdir = false },
+        };
+        // 注册表卸载条目补非默认安装位置（只读注册表，与残留识别同一口径）
+        foreach (var e in ReadUninstallEntries())
+        {
+            string? label = null;
+            bool preferVms = false;
+            if (e.DisplayName.Contains("雷电") || e.DisplayName.Contains("LDPlayer", StringComparison.OrdinalIgnoreCase))
+            { label = "雷电模拟器"; preferVms = true; }
+            else if (e.DisplayName.Contains("MuMu", StringComparison.OrdinalIgnoreCase))
+            { label = "MuMu 模拟器"; preferVms = true; }
+            else if (e.DisplayName.Contains("BlueStacks", StringComparison.OrdinalIgnoreCase) || e.DisplayName.Contains("蓝叠"))
+            { label = "蓝叠模拟器（BlueStacks）"; preferVms = false; }
+            if (label == null) continue;
+            var dir = e.InstallLocation;
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                var exe = SpecialJudges.ExtractExePath(e.UninstallString);
+                dir = exe != null ? Path.GetDirectoryName(exe) ?? "" : "";
+            }
+            if (!string.IsNullOrWhiteSpace(dir))
+                candidates.Add(new SpecialJudges.EmulatorCandidate { Label = label, DataDir = dir.Trim().Trim('"'), PreferVmsSubdir = preferVms });
+        }
+        var picked = SpecialJudges.SelectEmulatorDataDirs(candidates, p => Directory.Exists(p));
+        long total = 0;
+        foreach (var (label, dir) in picked)
+        {
+            long bytes = MeasureDirBytes(dir, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            bool isVms = dir.EndsWith(@"\vms", StringComparison.OrdinalIgnoreCase);
+            item.ReportLines.Add($"{label}：{dir}｜{Format.Bytes(bytes)}（{(isVms ? "模拟器实例数据" : "数据/安装目录")}，删了等于删掉整个模拟器）");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这些是模拟器的命根子数据（虚拟磁盘镜像），极清只报大小、不提供删除入口。想腾空间：在模拟器里删掉不用的多开实例，或用模拟器自带的磁盘清理/迁移功能，也可以正规卸载不用的模拟器。";
+        }
+        return item;
+    }
+
     private static ItemScanResult ScanDeliveryOpt(CleanRule rule)
     {
         var item = new ItemScanResult { Rule = rule };
@@ -250,7 +393,7 @@ public static class WebCleanerService
             item.Note = "大小由系统统计（需以管理员身份运行才报数）；清理时调用系统接口执行，不进隔离区。";
             return item;
         }
-        long used = VolumeCacheCleaner.QuerySpaceUsed(handler, SystemVolumeRoot());
+        long used = VolumeCacheHost.QuerySpaceUsed(handler, SystemVolumeRoot());
         if (used > 0)
         {
             item.Note = "大小由系统统计；清理时调用系统接口执行，不进隔离区。";
@@ -634,7 +777,7 @@ public static class WebCleanerService
                     {
                         if (VolumeCacheHandlers.ByRuleId.TryGetValue(rule.Id, out var handler))
                         {
-                            var (ok, note) = VolumeCacheCleaner.Purge(handler, SystemVolumeRoot());
+                            var (ok, note) = VolumeCacheHost.Purge(handler, SystemVolumeRoot());
                             if (ok) report.ProcessedFiles += 1;
                             else report.Failures.Add($"{rule.Name}：{note}");
                         }
@@ -644,13 +787,14 @@ public static class WebCleanerService
                     continue;
                 }
 
-                if (rule.Special == "big-logs")
+                if (rule.Special is "big-logs" or "big-dumps")
                 {
-                    // 异常膨胀日志的分流（v0.3.5.1）：判定与卡片确认文案共用引擎
-                    // DecideOversizedLogDisposal——隔离区装得下的进隔离区，装不下
-                    // 的直删（沿用 NoQuarantine 直清先例，但本项不是整项直清，
-                    // 是逐文件分流）。used 口径＝隔离区现有总量＋本批已隔离字节，
-                    // 命中文件已按大小降序，逐个判定、逐个累计。
+                    // 异常膨胀文件的分流（v0.3.5.1 日志立，v0.3.7 转储共用同一
+                    // 套）：判定与卡片确认文案共用引擎 DecideOversizedLogDisposal
+                    // ——隔离区装得下的进隔离区，装不下的直删（沿用 NoQuarantine
+                    // 直清先例，但本项不是整项直清，是逐文件分流）。used 口径＝
+                    // 隔离区现有总量＋本批已隔离字节，命中文件已按大小降序，
+                    // 逐个判定、逐个累计。
                     long capBytes = (long)(WebState.Settings.QuarantineCapGB * 1024d * 1024 * 1024);
                     long usedBytes = WebState.Quarantine.TotalQuarantinedBytes() + runQuarantinedBytes;
                     var qFiles = new List<(string Path, string RuleId, string RuleName)>();
@@ -695,8 +839,8 @@ public static class WebCleanerService
                         }
                         if (directOk.Count > 0)
                             report.Notes.Add(dryRun
-                                ? $"异常膨胀的日志文件：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，真实清理时将直接删除、不进隔离区、不可恢复（演习未执行）：{string.Join("；", directOk)}"
-                                : $"异常膨胀的日志文件：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，已直接删除、未进隔离区、不可恢复：{string.Join("；", directOk)}");
+                                ? $"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，真实清理时将直接删除、不进隔离区、不可恢复（演习未执行）：{string.Join("；", directOk)}"
+                                : $"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，已直接删除、未进隔离区、不可恢复：{string.Join("；", directOk)}");
                     }
                     continue;
                 }

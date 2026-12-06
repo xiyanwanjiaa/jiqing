@@ -158,7 +158,11 @@ public sealed class Bridge
         "sys.dismCleanup" => await SystemSpace.DismCleanupAsync(PB(p, "resetBase")),
         "sys.getShadowState" => SystemSpace.GetShadowState(),
         "sys.deleteShadows" => await SystemSpace.DeleteShadowsAsync(PS(p, "mode")),
+        "sys.getCamState" => SystemSpace.GetCamState(),
+        "sys.camCleanup" => await SystemSpace.CamCleanupAsync(),
         "ai.status" => AiStatus(),
+        "ai.censusAsk" => await AiCensusAskAsync(),
+        "ai.censusExport" => await AiCensusExportAsync(p),
         "ai.interpretScan" => await AiInterpretScanAsync(),
         "ai.ask" => await AiAskAsync(p),
         "userfiles.get" => await UserFilesGetAsync(),
@@ -887,6 +891,39 @@ public sealed class Bridge
     {
         var r = await AiService.InterpretScanAsync();
         return new { configured = AiService.Configured, ok = r.Ok, text = r.Text, error = r.Error, conflicts = r.Conflicts };
+    }
+
+    /// <summary>
+    /// 一键询问 AI（v0.3.7）：本机只读盘点 → 询问包 → 内置 AI 解读。
+    /// 未配 Key 时前端改走 ai.censusExport 导出询问包，这里只回未配置态。
+    /// AI 只解读给建议，返回的只有文字，没有任何执行入口。
+    /// </summary>
+    private async Task<object> AiCensusAskAsync()
+    {
+        if (!AiService.Configured)
+            return new { configured = false, ok = false, text = "", error = "尚未配置 AI。" };
+        var r = await CensusService.AskAsync(redact: true, CancellationToken.None);
+        return new { configured = true, ok = r.Ok, text = r.Text, error = r.Error };
+    }
+
+    /// <summary>未配 Key 时导出询问包文件（模板＋盘点数据），用户可丢给任意 AI；风格同既有导出。</summary>
+    private async Task<object> AiCensusExportAsync(JsonElement p)
+    {
+        bool redact = PB(p, "redact", true);
+        var data = await CensusService.CollectAsync(CancellationToken.None);
+        var package = AiAdvisor.BuildCensusPackage(data, redact);
+        string? file = Ui(() =>
+        {
+            using var dlg = new SaveFileDialog
+            {
+                Filter = "Markdown 文件|*.md",
+                FileName = $"一键询问AI盘点-{DateTime.Now:yyyyMMdd-HHmm}.md"
+            };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+        });
+        if (file == null) return new { saved = false };
+        await File.WriteAllTextAsync(file, package);
+        return new { saved = true, path = file };
     }
 
     private static object AskDto(AiService.AskResult r) => new

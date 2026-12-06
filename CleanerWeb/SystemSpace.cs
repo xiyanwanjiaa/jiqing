@@ -371,6 +371,145 @@ public static class SystemSpace
         });
     }
 
+    // ---------------- CapabilityAccessManager 膨胀专项体检（v0.3.7） ----------------
+
+    /// <summary>待检文件的完整路径（目录常量在引擎 CamLogic，全产品只此一处拼装）。</summary>
+    private static string CamWalFullPath() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        CamLogic.DirFromProgramData, CamLogic.WalFileName);
+
+    /// <summary>读 Windows 构建号与 UBR（只读注册表）；读不到回 (0,0)，引擎判定自然落「未知」。</summary>
+    private static (int Build, int Ubr) ReadWindowsBuild()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            var b = int.TryParse(key?.GetValue("CurrentBuildNumber") as string, out var bv) ? bv : 0;
+            var u = key?.GetValue("UBR") as int? ?? 0;
+            return (b, u);
+        }
+        catch { return (0, 0); }
+    }
+
+    /// <summary>
+    /// 专项体检状态：量 .db-wal 大小＋读构建号，处置分流全走引擎 JudgeCam。
+    /// 这个目录受系统保护，未提权时大小多半读不到——如实 Available=false，
+    /// 与还原点段同一口径：不猜数、不拿 0 冒充正常。
+    /// </summary>
+    public static CamStateDto GetCamState()
+    {
+        var dto = new CamStateDto { IsAdmin = WebCleanerService.IsElevated() };
+        try
+        {
+            var (build, ubr) = ReadWindowsBuild();
+            dto.BuildText = build > 0 ? $"构建 {build}.{ubr}" : "";
+            dto.Fixed = CamLogic.IsFixedBuild(build, ubr);
+            long bytes;
+            try
+            {
+                var fi = new FileInfo(CamWalFullPath());
+                bytes = fi.Exists ? fi.Length : 0;
+            }
+            catch { bytes = -1; }
+            if (bytes < 0)
+            {
+                dto.Available = false;
+                dto.ErrorText = "读不到这个文件的大小（它在系统保护目录里，普通权限读不到是正常的；以管理员身份重启极清后再看）。";
+                return dto;
+            }
+            dto.Available = true;
+            dto.WalBytes = bytes;
+            dto.WalText = Format.Bytes(bytes);
+            dto.Disposition = CamLogic.JudgeCam(bytes, dto.Fixed) switch
+            {
+                CamLogic.CamDisposition.NeedsUpdate => "needsUpdate",
+                CamLogic.CamDisposition.ReadyToClean => "ready",
+                _ => "below",
+            };
+        }
+        catch (Exception ex)
+        {
+            dto.Available = false;
+            dto.ErrorText = ex.Message;
+        }
+        return dto;
+    }
+
+    /// <summary>
+    /// 强确认专项清理（前端已双重确认，这里是最后一道闸）：仅当引擎分流为
+    /// 「可清理」时动手——未达修复构建的先指路 Windows Update，不给删。
+    /// 流程：停 camsvc → takeown/icacls 夺权 → 只删 .db-wal（删前过引擎
+    /// IsCamWalPath 硬校验，.db 本体与 .db-shm 绝不碰）→ 无论成败重启服务
+    /// → 复量记账。整个过程不碰数据库本体，权限历史数据都在 .db 里。
+    /// </summary>
+    public static async Task<OpResultDto> CamCleanupAsync()
+    {
+        if (!WebCleanerService.IsElevated())
+            throw new Exception("清理这个文件需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。");
+        return await Task.Run(() =>
+        {
+            var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            var wal = CamWalFullPath();
+            if (!CamLogic.IsCamWalPath(wal, programData))
+                throw new Exception("内部路径校验未通过，已中止，没有删除任何文件。");
+            long before;
+            try
+            {
+                var fi = new FileInfo(wal);
+                before = fi.Exists ? fi.Length : 0;
+            }
+            catch (Exception ex) { throw new Exception($"读不到这个文件的大小：{ex.Message}"); }
+            if (before <= 0)
+                return new OpResultDto { Ok = true, Message = "这个文件现在不在了（多半已被系统更新自动清掉），不用处理。" };
+            var (build, ubr) = ReadWindowsBuild();
+            if (CamLogic.JudgeCam(before, CamLogic.IsFixedBuild(build, ubr)) == CamLogic.CamDisposition.NeedsUpdate)
+                throw new Exception("当前 Windows 构建还没包含官方修复：先去「设置 → Windows 更新」装上最新补丁并重启，系统会自己清掉它；现在手工删了也会再涨回来。");
+            if (CamLogic.JudgeCam(before, CamLogic.IsFixedBuild(build, ubr)) == CamLogic.CamDisposition.BelowThreshold)
+                return new OpResultDto { Ok = true, Message = "这个文件现在没到需要处理的量级，不用动它。" };
+
+            bool stopped = false;
+            try
+            {
+                RunTool("net", "stop camsvc /y", TimeSpan.FromSeconds(60));
+                stopped = true;
+                var (ownCode, ownOut) = RunTool("takeown", $"/f \"{wal}\"", TimeSpan.FromSeconds(60));
+                if (ownCode != 0) throw new Exception($"取得文件所有权失败：{TailOf(ownOut, 200)}");
+                var (aclCode, aclOut) = RunTool("icacls", $"\"{wal}\" /grant *S-1-5-32-544:F", TimeSpan.FromSeconds(60));
+                if (aclCode != 0) throw new Exception($"授予管理员权限失败：{TailOf(aclOut, 200)}");
+                try { File.SetAttributes(wal, FileAttributes.Normal); } catch { }
+                File.Delete(wal);
+                if (File.Exists(wal)) throw new Exception("删除后文件仍在（可能正被系统占用），重启电脑后再试一次。");
+            }
+            finally
+            {
+                if (stopped)
+                {
+                    try { RunTool("net", "start camsvc", TimeSpan.FromSeconds(60)); } catch { }
+                }
+            }
+            long after = 0;
+            try { var fi2 = new FileInfo(wal); after = fi2.Exists ? fi2.Length : 0; } catch { }
+            long freed = Math.Max(0, before - after);
+            WebState.History.Append(new HistoryStore.Record
+            {
+                TimeUtc = DateTime.UtcNow,
+                Kind = "cam-wal",
+                Summary = $"已清理 CapabilityAccessManager 膨胀日志（.db-wal），释放 {Format.Bytes(freed)}",
+                Details = new List<string>
+                {
+                    $"删除前：{wal}｜{Format.Bytes(before)}",
+                    $"删除后：{(after > 0 ? Format.Bytes(after) : "已删除")}",
+                    "只删了 .db-wal 预写日志；.db 本体与 .db-shm 未碰，camsvc 服务已重启。"
+                }
+            });
+            return new OpResultDto
+            {
+                Ok = true,
+                Message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务已重新启动，应用权限记录都在数据库本体里、没有丢。"
+            };
+        });
+    }
+
     // ---------------- 工具进程 ----------------
 
     private static (int Code, string Output) RunTool(string exe, string args, TimeSpan timeout)

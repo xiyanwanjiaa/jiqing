@@ -216,4 +216,117 @@ public static class SpecialJudges
         hits.Sort((a, b) => b.Size.CompareTo(a.Size));
         return (hits, blacklisted);
     }
+
+    // ---------- M3 异常膨胀的转储文件（膨胀日志的姊妹规则，v0.3.7） ----------
+    /// <summary>命中阈值：单个 .dmp ≥ 512 MB。定这个数的理由：普通崩溃转储
+    /// （minidump）只有几 KB 到几十 MB，512 MB 是它的十倍量级以上——能写到
+    /// 这么大的基本是全量转储被丢在程序/游戏目录里没人管（实测：单个游戏
+    /// 攒出 12 GB 以上转储、整盘攒出 172 GB 转储各一例）。比日志的 1 GB
+    /// 门槛低一档，是因为转储单个文件本来就比日志大一截，但分流与单独确认
+    /// 与日志完全同口径，误收的代价被确认环节兜住。</summary>
+    public const long OversizedDumpThresholdBytes = 512L * 1024 * 1024;
+
+    /// <summary>文件名是否是转储名：只认 .dmp 后缀（大小写不敏感）。
+    /// .mdmp/.hdmp 等近亲不收——没实证、不贪，宁漏勿错。</summary>
+    public static bool IsOversizedDumpName(string? name)
+        => !string.IsNullOrEmpty(name) && name.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>大小与名字都达标才算异常膨胀转储。</summary>
+    public static bool IsOversizedDump(long size, string? fileName)
+        => size >= OversizedDumpThresholdBytes && IsOversizedDumpName(fileName);
+
+    /// <summary>
+    /// 从全盘原始记录里挑异常膨胀转储，边界先于大小判定（与已有规则划清，
+    /// 同一个文件不许被两项重复计数）：
+    /// - 系统转储的确切文件（%SystemRoot%\MEMORY.DMP）与系统转储目录
+    ///   （Minidump、LiveKernelReports）归 sys.dumps 管 → 系统排除计数；
+    /// - 通用崩溃目录（%LocalAppData%\CrashDumps 与 WER 的 ReportQueue/
+    ///   ReportArchive/Temp）归 app.crash 管 → 同样系统排除计数；
+    /// - 路径黑名单命中（WinSxS 等）→ 黑名单计数，系统目录里的大转储也不碰。
+    /// 排除目录由宿主按本机环境展开后传入（前缀按规范化路径比较，含目录
+    /// 本身与其下任意深度）；其余口径与 SelectOversizedLogs 一致：跳过目录、
+    /// 去重、按大小降序。
+    /// </summary>
+    public static (List<RawEntry> Hits, int BlacklistedCount, int SystemExcludedCount) SelectOversizedDumps(
+        IEnumerable<RawEntry> entries, IReadOnlyCollection<string> systemFiles, IReadOnlyCollection<string> systemDirs)
+    {
+        var fileSet = new HashSet<string>(systemFiles.Select(PathSafety.Normalize), StringComparer.OrdinalIgnoreCase);
+        var dirList = systemDirs.Select(PathSafety.Normalize).ToList();
+        var hits = new List<RawEntry>();
+        int blacklisted = 0, systemExcluded = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+        {
+            if (e.IsDir) continue;
+            var p = e.FullPath;
+            int cut = Math.Max(p.LastIndexOf('\\'), p.LastIndexOf('/'));
+            var name = cut >= 0 ? p[(cut + 1)..] : p;
+            if (!IsOversizedDump(e.Size, name)) continue;
+            if (!seen.Add(PathSafety.Normalize(p))) continue;
+            var np = PathSafety.Normalize(p);
+            if (fileSet.Contains(np) || dirList.Any(d => PathSafety.IsWithin(np, d))) { systemExcluded++; continue; }
+            if (PathSafety.IsBlacklisted(p, out _)) { blacklisted++; continue; }
+            hits.Add(e);
+        }
+        hits.Sort((a, b) => b.Size.CompareTo(a.Size));
+        return (hits, blacklisted, systemExcluded);
+    }
+
+    // ---------- N1 只报告项的目录判定（v0.3.7：Dell 快照 / 模拟器数据） ----------
+
+    /// <summary>
+    /// 目录名是否是 Dell SARemediation 本体或其改名变体：本体恰为
+    /// SARemediation；SupportAssist 重装/升级时会把旧目录改名成
+    /// SARemediation_old_&lt;GUID&gt; 扔在一边（Dell 官方社区实证），
+    /// 故 SARemediation_old 前缀也算。SARemediation2 这类仿名不认。
+    /// </summary>
+    public static bool IsSaRemediationDirName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        if (name.Equals("SARemediation", StringComparison.OrdinalIgnoreCase)) return true;
+        return name.StartsWith("SARemediation_old", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>一个模拟器数据目录候选（宿主从固定路径与注册表安装位置拼出）。</summary>
+    public sealed class EmulatorCandidate
+    {
+        /// <summary>展示名，如「雷电模拟器」。</summary>
+        public string Label { get; set; } = "";
+        /// <summary>数据目录（量这个目录的整体大小）。</summary>
+        public string DataDir { get; set; } = "";
+        /// <summary>量 DataDir 本体还是只量它下面的 vms 子目录（安装目录型
+        /// 模拟器的数据集中在 vms 里，量整根会把程序本体也算进去）。</summary>
+        public bool PreferVmsSubdir { get; set; }
+    }
+
+    /// <summary>
+    /// 模拟器候选收敛（纯判定，存在性由宿主注入）：不存在的丢弃；
+    /// PreferVmsSubdir 且 vms 子目录存在时量 vms、否则量根目录本身；
+    /// 同一物理目录被多个候选指到（固定路径与注册表撞车）只留一条，
+    /// 先到先得；父目录已被另一候选整体收走时，子目录候选丢弃（防重复计）。
+    /// 返回 (展示名, 要量的目录) 列表，顺序同输入。
+    /// </summary>
+    public static List<(string Label, string Dir)> SelectEmulatorDataDirs(
+        IEnumerable<EmulatorCandidate> candidates, Func<string, bool> dirExists)
+    {
+        var picked = new List<(string Label, string Dir)>();
+        foreach (var c in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(c.DataDir) || !dirExists(c.DataDir)) continue;
+            var dir = c.DataDir;
+            if (c.PreferVmsSubdir)
+            {
+                var vms = c.DataDir.TrimEnd('\\') + @"\vms";
+                if (dirExists(vms)) dir = vms;
+            }
+            var nd = PathSafety.Normalize(dir);
+            bool covered = picked.Any(p =>
+            {
+                var np = PathSafety.Normalize(p.Dir);
+                return np.Equals(nd, StringComparison.OrdinalIgnoreCase) || PathSafety.IsWithin(nd, np);
+            });
+            if (!covered) picked.Add((c.Label, dir));
+        }
+        return picked;
+    }
 }

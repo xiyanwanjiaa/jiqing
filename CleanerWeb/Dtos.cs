@@ -216,6 +216,27 @@ public sealed class ShadowStateDto
     public List<ShadowCopyDto> Copies { get; set; } = new();
 }
 
+/// <summary>
+/// CapabilityAccessManager.db-wal 膨胀专项体检的状态（v0.3.7）：判定全在
+/// 引擎 CamLogic（阈值/修复构建/分流/路径校验），这里只承载读到的数。
+/// </summary>
+public sealed class CamStateDto
+{
+    /// <summary>文件大小读到了；false = 读不到（受系统保护是常态），前端显示失败态、不猜数。</summary>
+    public bool Available { get; set; }
+    public bool IsAdmin { get; set; }
+    /// <summary>.db-wal 的实测字节；读不到为 0 且 WalText 为空。</summary>
+    public long WalBytes { get; set; }
+    public string WalText { get; set; } = "";
+    /// <summary>Windows 构建显示文本，如「构建 26100.8737」；读不到为空。</summary>
+    public string BuildText { get; set; } = "";
+    /// <summary>构建是否已含官方修复；null = 构建不在已知表内，说不清（文案另行提醒）。</summary>
+    public bool? Fixed { get; set; }
+    /// <summary>分流结论：below（正常）/ needsUpdate（先打补丁）/ ready（可专项清理）。</summary>
+    public string Disposition { get; set; } = "below";
+    public string ErrorText { get; set; } = "";
+}
+
 /// <summary>系统改动类操作的统一回执（页面文件/休眠/DISM 清理共用）。</summary>
 public sealed class OpResultDto
 {

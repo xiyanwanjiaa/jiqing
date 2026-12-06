@@ -33,6 +33,10 @@ public static class CardCatalog
     public static List<CardDto> Build(List<ItemScanResult> scan, bool includeFiles)
     {
         var rows = scan.Select(item => ToRow(item, includeFiles)).ToList();
+        // 三档只报告项的展示大小（v0.3.7）：按规则 Id 旁路传给 MakeCard，
+        // 只喂卡面 SizeText，绝不进 TotalSize（那是「可清理」口径）
+        var reportBytes = scan.Where(i => i.ReportBytes > 0)
+            .ToDictionary(i => i.Rule.Id, i => i.ReportBytes);
         var byId = rows.ToDictionary(r => r.RuleId, r => r);
         var used = new HashSet<RowDto>();
         var cards = new List<CardDto>();
@@ -42,7 +46,7 @@ public static class CardCatalog
             var members = ids.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
             if (members.Count == 0) return;
             foreach (var m in members) used.Add(m);
-            cards.Add(MakeCard(title, desc, icon, appKey, members));
+            cards.Add(MakeCard(title, desc, icon, appKey, members, reportBytes));
         }
 
         Special("微信专项", "聊天缓存一档清，聊天图片视频与接收文件二档单独确认；聊天记录永不碰。",
@@ -58,7 +62,7 @@ public static class CardCatalog
 
         foreach (var r in rows.Where(r => !used.Contains(r)))
             cards.Add(MakeCard(r.Name, r.Desc, IconForRule(r.RuleId) ?? IconForGroup(r.Group),
-                AppKeyForRule(r.RuleId) ?? "", new List<RowDto> { r }));
+                AppKeyForRule(r.RuleId) ?? "", new List<RowDto> { r }, reportBytes));
 
         int GroupRank(CardDto c)
         {
@@ -76,7 +80,8 @@ public static class CardCatalog
         return ordered;
     }
 
-    private static CardDto MakeCard(string title, string desc, string icon, string appKey, List<RowDto> members)
+    private static CardDto MakeCard(string title, string desc, string icon, string appKey, List<RowDto> members,
+        IReadOnlyDictionary<string, long>? reportBytes = null)
     {
         var card = new CardDto { Title = title, Desc = desc, Icon = icon, AppKey = appKey, Rows = members };
         card.TotalSize = members.Sum(r => r.TotalSize);
@@ -84,7 +89,11 @@ public static class CardCatalog
         card.WorstTier = members.Where(r => r.HasContent).Select(r => r.Tier).DefaultIfEmpty(1).Max();
         card.BadgeText = BadgeOf(card.WorstTier);
         card.HasSkipped = members.Any(r => r.Skipped);
+        // 只报告项的展示大小：仅当卡里没有可清理量时用来顶替「干净」二字
+        long reportTotal = reportBytes == null ? 0
+            : members.Sum(r => reportBytes.TryGetValue(r.RuleId, out var b) ? b : 0);
         if (card.TotalSize > 0) card.SizeText = Format.Bytes(card.TotalSize);
+        else if (reportTotal > 0) card.SizeText = Format.Bytes(reportTotal);
         else if (card.HasSkipped && members.All(r => r.Skipped || !r.HasContent))
         {
             // 整卡没扫到东西且全是被跳过的：大字必须是跳过态，绝不许写「干净」
@@ -116,7 +125,10 @@ public static class CardCatalog
             Tier = (int)rule.Tier,
             BadgeText = BadgeOf((int)rule.Tier),
             TotalSize = item.TotalSize,
-            SizeText = item.TotalSize > 0 ? Format.Bytes(item.TotalSize) : "干净",
+            // 三档只报告项的大小走 ReportBytes 纯展示口径（v0.3.7）：TotalSize
+            // 保持 0，「可清理」总数一字节都不许混进报告项的量
+            SizeText = item.TotalSize > 0 ? Format.Bytes(item.TotalSize)
+                : item.ReportBytes > 0 ? Format.Bytes(item.ReportBytes) : "干净",
             FileCount = item.Files.Count,
             CountText = item.Files.Count > 0 ? $"{item.Files.Count} 个文件" : "",
             CanCheck = canCheck,
@@ -134,7 +146,7 @@ public static class CardCatalog
             Warnings = item.Warnings.ToList(),
             ReportLines = item.ReportLines.Take(200).ToList(),
         };
-        if (rule.Special == "big-logs" && item.Files.Count > 0)
+        if ((rule.Special is "big-logs" or "big-dumps") && item.Files.Count > 0)
             row.ConfirmNote = BuildBigLogConfirmNote(item);
         if (includeFiles)
             row.Files = item.Files.Take(200).Select(f => new FileSampleDto
@@ -193,6 +205,7 @@ public static class CardCatalog
         "temp.user" or "temp.system" => "temp",
         "logs.system" => "doc",
         "logs.oversized" => "doc",
+        "dumps.oversized" => "doc",
         "prefetch" => "zap",
         "wu.download" => "update",
         "deliveryopt" => "download",

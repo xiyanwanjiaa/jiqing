@@ -277,6 +277,7 @@ async function renderHome() {
       <div class="progress-line" id="scanProg"></div>
     </div>
   </div>`;
+  html += censusPanelHtml();
   if (h.warnings && h.warnings.length)
     html += `<div class="warn-list">${h.warnings.map((w) => `<div class="warn-item">${icon('warn')}${esc(w)}</div>`).join('')}</div>`;
   if (S.report) html += reportHtml(S.report);
@@ -296,6 +297,7 @@ async function renderHome() {
     if (!(S.ai && S.ai.configured)) { switchView('settings'); return; }
     doAiInterpret();
   };
+  const bce = $('#btnCensus'); if (bce) bce.onclick = doCensus;
   const bul = $('#btnUfLoad'); if (bul) bul.onclick = loadUserFiles;
 }
 function totalCleanableText() {
@@ -344,6 +346,45 @@ async function doAiInterpret() {
     });
     h += '<div class="ai-note">AI 只提供建议，不会替你删任何东西；清理仍按上面的勾选与确认流程走。</div>';
     body.innerHTML = h;
+  } catch (e) {
+    body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+  } finally { if (btn) btn.disabled = false; }
+}
+// ---------------- 一键询问 AI（v0.3.7） ----------------
+// 不依赖扫描结果：点一下先做全盘只读盘点（只统计路径和大小，不读文件
+// 内容），盘点数据附在内置提问模板后面组成询问包。配了 AI 就直接送
+// 内置 AI 解读；没配就导出询问包文件，丢给任意 AI 也是同一套问法。
+// 红线同 AI 面板：AI 只出文字，界面上没有任何「按 AI 说的删」的通道。
+function censusPanelHtml() {
+  const cfg = S.ai && S.ai.configured;
+  return `<div class="ai-panel">
+    <div class="ai-head">${icon('chat')}<div class="ai-titles"><div class="ai-title">一键询问 AI</div>
+      <div class="ai-sub">${cfg
+        ? '一键完成本机只读盘点：大文件夹、大文件、临时/缓存/下载/回收站逐项量，系统大头单列；结果连同分析要求一起发给 AI 解读'
+        : '一键完成本机只读盘点（只统计路径和大小，不读文件内容）；还没配 AI 时，把盘点结果导出成询问包文件，可以丢给任何 AI 问'}</div></div>
+      <button class="btn small" id="btnCensus">${cfg ? '盘点并问 AI' : '盘点并导出询问包'}</button>
+    </div>
+    <div class="ai-body" id="censusBody" style="display:none"></div>
+  </div>`;
+}
+async function doCensus() {
+  const body = $('#censusBody'); const btn = $('#btnCensus');
+  if (!body) return;
+  body.style.display = '';
+  body.innerHTML = '<div class="ai-note">正在盘点这台电脑…（全盘只读统计，只看路径和大小，不读任何文件内容，可能要小半分钟）</div>';
+  if (btn) btn.disabled = true;
+  try {
+    if (S.ai && S.ai.configured) {
+      const r = await B.call('ai.censusAsk');
+      if (!r.configured) { body.innerHTML = '<div class="ai-err">尚未配置 AI。</div>'; return; }
+      if (!r.ok) { body.innerHTML = `<div class="ai-err">${esc(r.error)}</div>`; return; }
+      body.innerHTML = `<div class="ai-text">${esc(r.text)}</div><div class="ai-note">AI 只提供建议，不会替你删任何东西；要清理请回到上面的卡片勾选、按确认流程走。</div>`;
+    } else {
+      const redact = !(S.ai && S.ai.redact === false);
+      const r = await B.call('ai.censusExport', { redact });
+      if (r.saved) body.innerHTML = `<div class="ai-note">询问包已导出到：${esc(r.path)}<br>把这个文件发给任何 AI（或把内容粘贴过去），它会按里面的要求先给汇总、再给明细。文件里只有路径和大小，没有任何文件内容。</div>`;
+      else body.innerHTML = '<div class="ai-note">已取消导出。</div>';
+    }
   } catch (e) {
     body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
   } finally { if (btn) btn.disabled = false; }
@@ -1317,6 +1358,10 @@ async function renderSysSpace() {
     <div class="hint" style="margin-bottom:8px">系统还原点存在卷影存储里，攒多了能占十几 GB。这里只列清单和用量，删除走系统官方接口（WMI），不手工碰卷影目录。</div>
     <div id="shadowBox"><div class="hint">正在读取还原点…</div></div>
   </div>
+  <div class="set-group"><h2>权限记录日志膨胀（专项体检）</h2>
+    <div class="hint" style="margin-bottom:8px">Windows 有个已知毛病：记录「哪个应用用过摄像头、麦克风」的服务（camsvc）有个日志文件 CapabilityAccessManager.db-wal 会只涨不缩，一天能涨约 2 GB，有实测涨到几百 GB 的。微软已经在系统更新里修了它。这里专门检查这一个文件。</div>
+    <div id="camBox"><div class="hint">正在检查…</div></div>
+  </div>
   </div>`;
   const elev = $('#ssElevate');
   if (elev) elev.onclick = async () => { try { await B.call('app.relaunchAdmin'); } catch (e) { toast(e.message); } };
@@ -1386,6 +1431,7 @@ async function renderSysSpace() {
     finally { prog.textContent = ''; const b = $('#dismCleanBtn'); if (b) b.disabled = noAdmin; }
   };
   loadShadowBox(noAdmin);
+  loadCamBox(noAdmin);
 }
 
 // 还原点一节单独异步加载：WMI 读取与本页其他状态互不拖累，读失败只坏这一节。
@@ -1440,6 +1486,59 @@ async function loadShadowBox(noAdmin) {
     allBtn.disabled = true; if (trimBtn) trimBtn.disabled = true;
     try { const r = await B.call('sys.deleteShadows', { mode: 'all' }); toast(r.message); renderSysSpace(); }
     catch (e) { await alertDlg('删除还原点', e.message); prog.textContent = ''; allBtn.disabled = noAdmin; if (trimBtn) trimBtn.disabled = noAdmin || sh.copies.length < 2; }
+  };
+}
+
+// CapabilityAccessManager 膨胀专项体检一节单独异步加载（与还原点同口径）：
+// 处置分流在宿主/引擎（未达修复构建只指路更新、不给按钮；已修仍大才给
+// 强确认专项清理），前端只照分流结论摆文案和按钮，不自己判断构建号。
+async function loadCamBox(noAdmin) {
+  const box = $('#camBox');
+  if (!box) return;
+  let cam;
+  try { cam = await withTimeout(B.call('sys.getCamState'), 15000, '检查权限记录日志'); }
+  catch (e) { box.innerHTML = `<div class="hint">读取失败：${esc(e.message)}</div>`; return; }
+  if (!cam.available) {
+    box.innerHTML = `<div class="hint">读取失败${cam.errorText ? '：' + esc(cam.errorText) : ''}</div>`;
+    return;
+  }
+  const buildRow = cam.buildText ? `<div class="pf-row"><span class="pf-drive">系统构建</span><span class="pf-cur">${esc(cam.buildText)}${cam.fixed === true ? '（已含官方修复）' : cam.fixed === false ? '（还没包含官方修复）' : '（是否含修复不在已知名单里）'}</span></div>` : '';
+  const sizeRow = `<div class="pf-row"><span class="pf-drive">日志文件</span><span class="pf-cur">${cam.disposition === 'below' ? esc(cam.walText) + '，量级正常' : '已膨胀到 ' + esc(cam.walText)}</span></div>`;
+  if (cam.disposition === 'below') {
+    box.innerHTML = `<div class="pf-rows">${sizeRow}${buildRow}</div>
+    <div class="hint">这个日志文件现在没到 1 GB，是正常量级，不用管它。</div>`;
+    return;
+  }
+  if (cam.disposition === 'needsUpdate') {
+    box.innerHTML = `<div class="pf-rows">${sizeRow}${buildRow}</div>
+    <div class="hint">你这台的 Windows 构建还没包含官方修复：先去「设置 → Windows 更新」装上最新补丁并重启，系统会自己把这个文件清掉。现在手工删它也会再涨回来，所以这里不给清理按钮——先打补丁。</div>`;
+    return;
+  }
+  const readyHint = cam.fixed === true
+    ? '官方修复你这台已经有了，但这个文件还留着没清。可以走下面的专项清理：停掉 camsvc 服务，只删这一个日志文件（.db-wal），再把服务启回来。数据库本体（.db，权限记录都在里面）绝不碰。'
+    : '你这台的构建不在已知名单里，说不清含没含修复；文件已经膨胀成这样，可以先走下面的专项清理腾出空间。要是删完又涨回来，说明修复补丁还没到你这台，先去「设置 → Windows 更新」打上最新补丁。专项清理只删日志文件（.db-wal），数据库本体（.db，权限记录都在里面）绝不碰。';
+  box.innerHTML = `<div class="pf-rows">${sizeRow}${buildRow}</div>
+    <div class="hint">${readyHint}</div>
+    <div class="set-row"><label></label>
+      <button class="btn danger" id="camCleanBtn" ${noAdmin ? 'disabled' : ''}>专项清理这个日志文件</button>
+      <span class="progress-line" id="camProg"></span></div>
+    ${noAdmin ? '<div class="hint">需要管理员权限：先用本页顶部的「以管理员身份重启」。</div>' : ''}`;
+  const btn = $('#camCleanBtn');
+  if (btn) btn.onclick = async () => {
+    const ok1 = await showModal({
+      title: '清理权限记录日志', iconName: 'warn', danger: true, okText: '继续',
+      body: `将清理 CapabilityAccessManager.db-wal（现在 ${cam.walText}）。\n\n做法：停掉 camsvc 服务 → 只删这一个 .db-wal 日志文件 → 重新启动服务。数据库本体（.db）和 .db-shm 绝不碰，应用的权限记录都在本体里，不会丢。\n\n动手前建议先给重要数据留个备份。另外有极少数个案反馈，做完这类处理后出现过「设置」页闪退或 Wi-Fi 列表异常——先重启电脑，一般能恢复；还不行就检查一下系统更新是否装全。`
+    });
+    if (!ok1) return;
+    const ok2 = await showModal({
+      title: '再确认一次', iconName: 'warn', danger: true, okText: '开始清理',
+      body: `最后确认：只删 CapabilityAccessManager.db-wal 这一个文件（${cam.walText}），不碰 .db 本体。操作会记入「历史」。继续吗？`
+    });
+    if (!ok2) return;
+    const prog = $('#camProg'); prog.textContent = '正在清理…';
+    btn.disabled = true;
+    try { const r = await B.call('sys.camCleanup'); toast(r.message); renderSysSpace(); }
+    catch (e) { await alertDlg('专项清理', e.message); prog.textContent = ''; btn.disabled = noAdmin; }
   };
 }
 

@@ -21,6 +21,14 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // v0.3.7：VolumeCache 处理器的进程隔离子模式必须在一切 UI/配置
+        // 初始化之前分流——子进程只跑一个系统 COM 处理器、打一行结果
+        // 就退出，不建窗口、不加载配置（详见 VolumeCacheCli）。
+        if (VolumeCacheCli.IsVolumeCacheArgs(args))
+        {
+            Environment.Exit(VolumeCacheCli.Run(args));
+        }
+
         ApplicationConfiguration.Initialize();
         WebState.LaunchedElevated = args.Contains("/elevated");
 

@@ -515,6 +515,123 @@ sb.AppendLine($"- 系统与公共组件共 {systemCount} 个——极清碰都�
 return MaybeRedact(sb.ToString(), redact);
 }
 
+    // ---------------- 一键询问 AI（v0.3.7） ----------------
+
+    /// <summary>
+    /// 一键询问 AI 的内置提示词模板：用户 2026-12-06 亲拟原文＋同日批准的
+    /// 6 条补充，一字不改（定稿存档在目标 hidden_files/one-click-ai-prompt.md，
+    /// 改词只能改存档并经用户批准，不许在代码里顺手润色）。运行时在模板后
+    /// 附本机只读盘点数据（BuildCensusPackage），整包就是发给 AI 的 user 消息；
+    /// 没配 Key 时整包导出成文件，用户丢给任意 AI 也是同一套问法。
+    /// </summary>
+    public const string CensusPromptTemplate =
+        "请帮我分析这台电脑的 C 盘，找出可以释放空间的位置。\n" +
+        "\n" +
+        "本次只检查，不删除、不移动文件，不卸载软件，不修改系统设置。\n" +
+        "\n" +
+        "1. 查看 C 盘总容量和剩余空间。\n" +
+        "2. 按占用大小列出最大的文件夹，并进一步检查主要占用来源。\n" +
+        "3. 重点检查临时文件、软件缓存、下载目录、聊天附件、旧安装包和回收站。\n" +
+        "4. 只统计路径和大小，不读取个人文件内容；跳过无权限位置，不跟随目录链接。\n" +
+        "5. 区分“可清理的缓存”“需要我确认的个人文件”“不能直接删除的系统文件”，分别估算可释放空间。\n" +
+        "\n" +
+        "先给我检查结果和清理建议，等我确认具体项目后再操作。\n" +
+        "\n" +
+        "补充要求（助手拟、用户 2026-12-06 批准加入，置于原文之后）：\n" +
+        "6. 最大的单个文件也要单独列出（Top 20，附大小与最近修改时间）——膨胀的日志、转储、虚拟磁盘这类单文件大户，在文件夹排名里看不见；还在增长的请特别标注。\n" +
+        "7. 休眠文件、页面文件、系统还原点、组件存储、Windows.old 这类系统占用单列一节，给出官方处理办法，不混进上面三堆。\n" +
+        "8. 每个数字注明是实测还是估算；每条清理建议必须附一句“删错的后果”。\n" +
+        "9. 疑似重复文件只提示同名同大小，不下“重复”结论（要哈希比对才算数）。\n" +
+        "10. 不要推荐任何第三方清理工具，不要建议清理注册表。\n" +
+        "11. 输出顺序：先给汇总（三堆各自的可释放总量），再给明细。";
+
+    /// <summary>一键询问 AI 用的系统提示：身份与边界（只解读、不执行）。</summary>
+    public const string CensusSystemPrompt =
+        "你是「极清」（一款 Windows 磁盘清理工具）内置的分析助手。用简体中文回答，口语化、说人话。\n" +
+        "用户接下来会给出他的分析要求，后面附着极清刚在他本机做完的只读盘点数据（只有路径和大小，没有任何文件内容）。\n" +
+        "严格按用户的要求作答：只给检查结果和清理建议，永远不要执行、也不要承诺执行任何删除或修改操作；数字以盘点数据为准，不要编造数据里没有的路径和大小。";
+
+    /// <summary>盘点里的一项文件夹（路径＋实测大小）。</summary>
+    public sealed record CensusDirItem(string Path, long Size);
+    /// <summary>盘点里的一项大文件（路径＋大小＋最近修改时间）。</summary>
+    public sealed record CensusFileItem(string Path, long Size, DateTime LastWriteLocal);
+    /// <summary>盘点里的一项定点测量（标签＋路径＋大小；读不到时 Available=false、Size=0）。</summary>
+    public sealed record CensusMeasure(string Label, string Path, long Size, bool Available);
+    /// <summary>系统大头一项（标签＋大小＋口径注记；读不到时 Available=false）。</summary>
+    public sealed record CensusSystemItem(string Label, long Size, bool Available, string Note);
+
+    /// <summary>
+    /// 一次只读盘点的全部数据（宿主采集，纯数据）：盘容量、大文件夹 Top、
+    /// 大文件 Top、重点目录定点测量、系统大头单列。全部只有路径与大小。
+    /// RecentDays 是「最近修改」窗口（天）：大文件修改时间落在这个窗口内
+    /// 的，在数据块里标注「最近有修改、可能还在增长」——单次盘点看不出
+    /// 增长率，只能用修改时间的新近程度提示，不许把推测写成结论。
+    /// </summary>
+    public sealed class CensusData
+    {
+        public string DriveLabel { get; set; } = "";
+        public long DriveTotalBytes { get; set; }
+        public long DriveFreeBytes { get; set; }
+        public string RouteNote { get; set; } = "";
+        public int RecentDays { get; set; } = 7;
+        public DateTime NowLocal { get; set; }
+        public List<CensusDirItem> TopDirs { get; } = new();
+        public List<CensusFileItem> TopFiles { get; } = new();
+        public List<CensusMeasure> FocusItems { get; } = new();
+        public List<CensusSystemItem> SystemItems { get; } = new();
+    }
+
+    /// <summary>
+    /// 组装询问包（纯函数）：模板原文在前，盘点数据在后。数据口径当场写清
+    /// （实测/表观/未能读取逐项标注），配合模板第 8 条让 AI 分清实测与估算。
+    /// redact 沿用既有口径：拼完统一过 RedactUserPaths。
+    /// </summary>
+    public static string BuildCensusPackage(CensusData data, bool redact)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(CensusPromptTemplate);
+        sb.AppendLine();
+        sb.AppendLine("（以下为本机只读盘点数据，由极清在本机统计：只有路径与大小，没有读取任何文件内容；无权限的位置已跳过，目录链接未跟随。）");
+        sb.AppendLine();
+        sb.AppendLine("## 盘点数据");
+        sb.AppendLine();
+        sb.AppendLine($"- 盘：{data.DriveLabel}；总容量 {Format2(data.DriveTotalBytes)}；已用 {Format2(data.DriveTotalBytes - data.DriveFreeBytes)}；可用 {Format2(data.DriveFreeBytes)}（实测）");
+        if (!string.IsNullOrEmpty(data.RouteNote)) sb.AppendLine($"- 统计方式：{data.RouteNote}");
+        sb.AppendLine();
+        sb.AppendLine("## 最大的文件夹（Top 20，实测）");
+        sb.AppendLine();
+        if (data.TopDirs.Count == 0) sb.AppendLine("（没有盘点到文件夹数据。）");
+        foreach (var d in data.TopDirs.Take(20))
+            sb.AppendLine($"- {d.Path}｜{Format2(d.Size)}");
+        sb.AppendLine();
+        sb.AppendLine("## 最大的单个文件（Top 20，实测）");
+        sb.AppendLine();
+        if (data.TopFiles.Count == 0) sb.AppendLine("（没有盘点到大文件数据。）");
+        foreach (var f in data.TopFiles.Take(20))
+        {
+            var recent = data.NowLocal - f.LastWriteLocal <= TimeSpan.FromDays(data.RecentDays)
+                         && f.LastWriteLocal <= data.NowLocal;
+            sb.AppendLine($"- {f.Path}｜{Format2(f.Size)}｜最近修改 {f.LastWriteLocal:yyyy-MM-dd HH:mm}{(recent ? "｜最近有修改，可能还在增长" : "")}");
+        }
+        sb.AppendLine();
+        sb.AppendLine("## 重点位置定点测量（实测）");
+        sb.AppendLine();
+        if (data.FocusItems.Count == 0) sb.AppendLine("（暂无定点测量数据。）");
+        foreach (var m in data.FocusItems)
+            sb.AppendLine(m.Available
+                ? $"- {m.Label}：{m.Path}｜{Format2(m.Size)}"
+                : $"- {m.Label}：{(m.Path.Length > 0 ? m.Path + "｜" : "")}未能读取（不存在、无权限或未统计）");
+        sb.AppendLine();
+        sb.AppendLine("## 系统占用单列（不要混进上面三堆）");
+        sb.AppendLine();
+        if (data.SystemItems.Count == 0) sb.AppendLine("（暂无系统占用数据。）");
+        foreach (var s in data.SystemItems)
+            sb.AppendLine(s.Available
+                ? $"- {s.Label}：{Format2(s.Size)}{(string.IsNullOrEmpty(s.Note) ? "" : "（" + s.Note + "）")}"
+                : $"- {s.Label}：未能读取{(string.IsNullOrEmpty(s.Note) ? "" : "（" + s.Note + "）")}");
+        return MaybeRedact(sb.ToString(), redact);
+    }
+
 /// <summary>字节数人话格式（与宿主 Format.Bytes 同口径：1024 进制、两位小数）。</summary>
     private static string Format2(long bytes)
     {

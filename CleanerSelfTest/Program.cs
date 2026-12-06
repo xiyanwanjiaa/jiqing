@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using CleanerEngine;
@@ -164,7 +166,9 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["sys.vc.driverpackages"] = (2, false), ["sys.vc.esd"] = (2, false), ["sys.vc.languagepack"] = (2, false),
     ["sys.vc.branchcache"] = (2, false), ["sys.vc.tempsetup"] = (2, false), ["sys.vc.upgradediscarded"] = (2, false),
     ["sys.vc.chkdisk"] = (2, false), ["sys.vc.tempsync"] = (2, false), ["sys.vc.feedbackhub"] = (2, false),
-    ["sys.vc.diagdata"] = (2, false), ["sys.vc.resetlogs"] = (2, false)
+    ["sys.vc.diagdata"] = (2, false), ["sys.vc.resetlogs"] = (2, false),
+    // v0.3.7.0 新增：异常膨胀转储（二档单独确认）、Dell 快照与模拟器数据（三档仅报告）
+    ["dumps.oversized"] = (2, false), ["dell.saremediation"] = (3, false), ["emulators.data"] = (3, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -1553,6 +1557,179 @@ Check("discord-code-gpu-cache", discord.Targets.Any(t => t.Sub == "Cache")
 var telegram = rules.First(r => r.Id == "social.telegram");
 Check("telegram-root-logs", telegram.Targets.Any(t => t.Mode == TargetMode.FilesOnly && t.Sub == "" && t.FilePattern == "log.txt")
     && telegram.Targets.Any(t => t.Mode == TargetMode.FilesOnly && t.Sub == "" && t.FilePattern == "debug.log"));
+
+// ============ 12. v0.3.7：VolumeCache 签名修复＋进程隔离协议 / 大转储 / 只报告项 / CAM 体检 / 一键询问 AI ============
+Console.WriteLine("[v0.3.7]");
+
+// ---- VolumeCache 互操作签名审计（v0.3.6 崩溃根因回归钉） ----
+// 真机事故：Initialize/InitializeEx 声明多了一个不存在的首参、缺了 LPWSTR*
+// 输出参数、pdwFlags 误写 out，参数整体错位，处理器把注册表句柄当字符串
+// 指针解引用 → AccessViolation 打死主进程。这里用反射把两个接口的声明
+// 钉死成 emptyvc.h 原型，今后谁改错签名自测当场红。
+var vcType = typeof(VolumeCacheCleaner);
+var vcIf1 = vcType.GetNestedType("IEmptyVolumeCache", BindingFlags.NonPublic)!;
+var vcIf2 = vcType.GetNestedType("IEmptyVolumeCache2", BindingFlags.NonPublic)!;
+Check("vc-iid-v1", vcIf1.GUID == new Guid("8FCE5227-04DA-11d1-A004-00805F8ABE06"));
+Check("vc-iid-v2", vcIf2.GUID == new Guid("02b7e3ba-4db3-11d2-b2d9-00c04f8eec8c"));
+Check("vc-iface-iunknown", vcIf1.GetCustomAttribute<InterfaceTypeAttribute>()?.Value == ComInterfaceType.InterfaceIsIUnknown
+    && vcIf2.GetCustomAttribute<InterfaceTypeAttribute>()?.Value == ComInterfaceType.InterfaceIsIUnknown);
+// 反射口径（实测）：C# 的 ref 参数不带 In/Out 标志（IsIn=IsOut=false），
+// out 参数只有 IsOut=true——两者靠这个区分，写错成 out 自测当场能红。
+bool IsRef(ParameterInfo p) => p.ParameterType.IsByRef && !p.IsIn && !p.IsOut;
+bool IsOut(ParameterInfo p) => p.ParameterType.IsByRef && p.IsOut && !p.IsIn;
+var vcInit = vcIf1.GetMethod("Initialize")!.GetParameters();
+Check("vc-init-shape", vcInit.Length == 5
+    && vcInit[0].ParameterType == typeof(IntPtr)
+    && vcInit[1].ParameterType == typeof(string)
+    && vcInit[2].ParameterType == typeof(IntPtr).MakeByRefType() && IsOut(vcInit[2])
+    && vcInit[3].ParameterType == typeof(IntPtr).MakeByRefType() && IsOut(vcInit[3])
+    && vcInit[4].ParameterType == typeof(uint).MakeByRefType() && IsRef(vcInit[4]),
+    $"params={vcInit.Length}");
+var vcInitEx = vcIf2.GetMethod("InitializeEx")!.GetParameters();
+Check("vc-initex-shape", vcInitEx.Length == 7
+    && vcInitEx[0].ParameterType == typeof(IntPtr)
+    && vcInitEx[1].ParameterType == typeof(string)
+    && vcInitEx[2].ParameterType == typeof(string)
+    && vcInitEx[3].ParameterType == typeof(IntPtr).MakeByRefType() && IsOut(vcInitEx[3])
+    && vcInitEx[4].ParameterType == typeof(IntPtr).MakeByRefType() && IsOut(vcInitEx[4])
+    && vcInitEx[5].ParameterType == typeof(IntPtr).MakeByRefType() && IsOut(vcInitEx[5])
+    && vcInitEx[6].ParameterType == typeof(uint).MakeByRefType() && IsRef(vcInitEx[6]),
+    $"params={vcInitEx.Length}");
+var vcUsed = vcIf1.GetMethod("GetSpaceUsed")!.GetParameters();
+var vcPurge = vcIf1.GetMethod("Purge")!.GetParameters();
+var vcDeact = vcIf1.GetMethod("Deactivate")!.GetParameters();
+Check("vc-rest-shape", vcUsed.Length == 2 && vcUsed[0].ParameterType == typeof(long).MakeByRefType() && vcUsed[1].ParameterType == typeof(IntPtr)
+    && vcPurge.Length == 2 && vcPurge[0].ParameterType == typeof(long) && vcPurge[1].ParameterType == typeof(IntPtr)
+    && vcDeact.Length == 1 && vcDeact[0].ParameterType == typeof(uint).MakeByRefType() && IsOut(vcDeact[0]));
+Check("vc-method-sets", vcIf1.GetMethods().Select(m => m.Name).OrderBy(n => n).SequenceEqual(
+        new[] { "Deactivate", "GetSpaceUsed", "Initialize", "Purge", "ShowProperties" })
+    && vcIf2.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+        .Select(m => m.Name).SequenceEqual(new[] { "InitializeEx" }));
+
+// ---- VolumeCache 进程隔离协议（纯逻辑） ----
+Check("vcproto-quote-spaces", VolumeCacheProtocol.Quote("Device Driver Packages") == "\"Device Driver Packages\"");
+Check("vcproto-quote-plain", VolumeCacheProtocol.Quote(@"C:\") == @"C:\");
+Check("vcproto-quote-trail-bs", VolumeCacheProtocol.Quote(@"C:\Program Files\") == "\"C:\\Program Files\\\\\"");
+Check("vcproto-args", VolumeCacheProtocol.BuildArguments("probe", "Device Driver Packages", @"C:\")
+    == "--volcache probe \"Device Driver Packages\" C:\\");
+Check("vcproto-probe-roundtrip", VolumeCacheProtocol.TryParseProbe(VolumeCacheProtocol.FormatProbeResult(12345), out var pp1) && pp1 == 12345);
+Check("vcproto-probe-fail-line", VolumeCacheProtocol.TryParseProbe(VolumeCacheProtocol.FormatProbeResult(-1), out var pp2) && pp2 == -1);
+Check("vcproto-probe-crash-empty", !VolumeCacheProtocol.TryParseProbe("", out _) && !VolumeCacheProtocol.TryParseProbe(null, out _)
+    && !VolumeCacheProtocol.TryParseProbe("some noise\nnot json\n", out _));
+Check("vcproto-probe-noisy", VolumeCacheProtocol.TryParseProbe("warn line\n" + VolumeCacheProtocol.FormatProbeResult(777) + "\ntrailing", out var pp3) && pp3 == 777);
+Check("vcproto-mode-mismatch", !VolumeCacheProtocol.TryParseProbe(VolumeCacheProtocol.FormatPurgeResult(true, ""), out _)
+    && !VolumeCacheProtocol.TryParsePurge(VolumeCacheProtocol.FormatProbeResult(5), out _, out _));
+Check("vcproto-purge-roundtrip", VolumeCacheProtocol.TryParsePurge(VolumeCacheProtocol.FormatPurgeResult(false, "系统接口返回 0x80070005"), out var pgOk, out var pgNote)
+    && !pgOk && pgNote.Contains("0x80070005"));
+
+// ---- 规则形状：windows.old 扩容 + 三条新规则 ----
+var woRule = rules.First(r => r.Id == "windows.old");
+Check("windows-old-getcurrent", woRule.Targets.Any(t => t.Root.Contains("$GetCurrent")) && woRule.SeparateConfirm);
+var dumpRule = rules.First(r => r.Id == "dumps.oversized");
+Check("dumps-rule-shape", dumpRule.Special == "big-dumps" && dumpRule.SeparateConfirm && dumpRule.Targets.Count == 0 && dumpRule.Group == "系统");
+var dellRule = rules.First(r => r.Id == "dell.saremediation");
+var emuRule = rules.First(r => r.Id == "emulators.data");
+Check("report-rules-shape", dellRule.Tier == Tier.Three && dellRule.Special == "dell-saremediation" && dellRule.Targets.Count == 0
+    && emuRule.Tier == Tier.Three && emuRule.Special == "emulator-data" && emuRule.Targets.Count == 0);
+
+// ---- 大转储选择：名闸/阈值边界/系统排除/黑名单/去重/降序 ----
+const long MiB = 1024L * 1024;
+Check("dumps-name-gate", SpecialJudges.IsOversizedDumpName("CrashDump.dmp") && SpecialJudges.IsOversizedDumpName("x.DMP")
+    && !SpecialJudges.IsOversizedDumpName("x.mdmp") && !SpecialJudges.IsOversizedDumpName("x.dmp.bak") && !SpecialJudges.IsOversizedDumpName(""));
+Check("dumps-threshold", SpecialJudges.OversizedDumpThresholdBytes == 512 * MiB
+    && SpecialJudges.IsOversizedDump(512 * MiB, "a.dmp") && !SpecialJudges.IsOversizedDump(512 * MiB - 1, "a.dmp")
+    && !SpecialJudges.IsOversizedDump(2 * GiB, "a.log"));
+var dumpEntries = new List<RawEntry>
+{
+    new() { FullPath = @"C:\Games\SM2\CrashDump.dmp", Size = 600 * MiB },
+    new() { FullPath = @"C:\Games\SM2\CrashDump.dmp", Size = 600 * MiB },
+    new() { FullPath = @"C:\Windows\MEMORY.DMP", Size = 2 * GiB },
+    new() { FullPath = @"C:\Windows\Minidump\a.dmp", Size = 600 * MiB },
+    new() { FullPath = @"C:\Users\x\AppData\Local\CrashDumps\a.dmp", Size = 600 * MiB },
+    new() { FullPath = @"C:\ProgramData\Microsoft\Windows\WER\ReportQueue\a.dmp", Size = 600 * MiB },
+    new() { FullPath = @"C:\Windows\WinSxS\amd64_x\huge.dmp", Size = 3 * GiB },
+    new() { FullPath = @"C:\Temp\small.dmp", Size = 100 * MiB },
+    new() { FullPath = @"C:\Temp\dir.dmp", Size = 5 * GiB, IsDir = true },
+    new() { FullPath = @"C:\Z\bigger.dmp", Size = 900 * MiB },
+};
+var dumpSysFiles = new[] { @"C:\Windows\MEMORY.DMP" };
+var dumpSysDirs = new[] { @"C:\Windows\Minidump", @"C:\Windows\LiveKernelReports",
+    @"C:\Users\x\AppData\Local\CrashDumps", @"C:\ProgramData\Microsoft\Windows\WER", @"C:\Users\x\AppData\Local\Microsoft\Windows\WER" };
+var (dumpHits, dumpBlack, dumpSys) = SpecialJudges.SelectOversizedDumps(dumpEntries, dumpSysFiles, dumpSysDirs);
+Check("dumps-select-count", dumpHits.Count == 2, $"hits={dumpHits.Count}");
+Check("dumps-select-order", dumpHits.Count == 2 && dumpHits[0].FullPath.EndsWith("bigger.dmp") && dumpHits[1].FullPath.EndsWith("CrashDump.dmp"));
+Check("dumps-select-excluded", dumpSys == 4, $"sys={dumpSys}");
+Check("dumps-select-blacklisted", dumpBlack == 1, $"black={dumpBlack}");
+
+// ---- Dell SARemediation 目录名判定 ----
+Check("dell-name-exact", SpecialJudges.IsSaRemediationDirName("SARemediation") && SpecialJudges.IsSaRemediationDirName("saremediation"));
+Check("dell-name-old-variant", SpecialJudges.IsSaRemediationDirName("SARemediation_old_de372b19-1111-2222-3333-444455556666"));
+Check("dell-name-lookalike", !SpecialJudges.IsSaRemediationDirName("SARemediation2") && !SpecialJudges.IsSaRemediationDirName("SARemediation_oldX".Replace("_oldX", "X"))
+    && !SpecialJudges.IsSaRemediationDirName("Dell") && !SpecialJudges.IsSaRemediationDirName("") && !SpecialJudges.IsSaRemediationDirName(null));
+
+// ---- 模拟器候选收敛：vms 优先/不存在丢弃/重复与父子去重 ----
+var emuExisting = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    { @"D:\LDPlayer9", @"D:\LDPlayer9\vms", @"C:\Program Files\Netease\MuMuPlayer-12.0", @"C:\ProgramData\BlueStacks_nxt", @"C:\ProgramData\BlueStacks_nxt\Engine" };
+var emuPicked = SpecialJudges.SelectEmulatorDataDirs(new[]
+{
+    new SpecialJudges.EmulatorCandidate { Label = "雷电模拟器", DataDir = @"D:\LDPlayer9", PreferVmsSubdir = true },
+    new SpecialJudges.EmulatorCandidate { Label = "雷电模拟器", DataDir = @"D:\LDPlayer9", PreferVmsSubdir = true },
+    new SpecialJudges.EmulatorCandidate { Label = "MuMu 模拟器", DataDir = @"C:\Program Files\Netease\MuMuPlayer-12.0", PreferVmsSubdir = true },
+    new SpecialJudges.EmulatorCandidate { Label = "夜神模拟器", DataDir = @"C:\NoxMissing", PreferVmsSubdir = false },
+    new SpecialJudges.EmulatorCandidate { Label = "蓝叠模拟器（BlueStacks）", DataDir = @"C:\ProgramData\BlueStacks_nxt", PreferVmsSubdir = false },
+    new SpecialJudges.EmulatorCandidate { Label = "蓝叠子目录", DataDir = @"C:\ProgramData\BlueStacks_nxt\Engine", PreferVmsSubdir = false },
+}, p => emuExisting.Contains(p));
+Check("emu-pick-count", emuPicked.Count == 3, $"picked={emuPicked.Count}");
+Check("emu-pick-vms-first", emuPicked.Count == 3 && emuPicked[0].Dir == @"D:\LDPlayer9\vms"
+    && emuPicked[1].Dir == @"C:\Program Files\Netease\MuMuPlayer-12.0"
+    && emuPicked[2].Dir == @"C:\ProgramData\BlueStacks_nxt");
+
+// ---- CAM 体检纯逻辑：修复构建/分流/阈值/路径硬校验 ----
+Check("cam-fixed-builds", CamLogic.IsFixedBuild(26100, 8737) == true && CamLogic.IsFixedBuild(26100, 8736) == false
+    && CamLogic.IsFixedBuild(26200, 9000) == true && CamLogic.IsFixedBuild(26200, 100) == false);
+Check("cam-unknown-builds", CamLogic.IsFixedBuild(22631, 9999) == null && CamLogic.IsFixedBuild(0, 0) == null);
+Check("cam-judge-below", CamLogic.JudgeCam(CamLogic.WalReportThresholdBytes - 1, false) == CamLogic.CamDisposition.BelowThreshold
+    && CamLogic.JudgeCam(0, null) == CamLogic.CamDisposition.BelowThreshold);
+Check("cam-judge-needs-update", CamLogic.JudgeCam(CamLogic.WalReportThresholdBytes, false) == CamLogic.CamDisposition.NeedsUpdate
+    && CamLogic.JudgeCam(300L * GiB, false) == CamLogic.CamDisposition.NeedsUpdate);
+Check("cam-judge-ready", CamLogic.JudgeCam(CamLogic.WalReportThresholdBytes, true) == CamLogic.CamDisposition.ReadyToClean
+    && CamLogic.JudgeCam(5 * GiB, null) == CamLogic.CamDisposition.ReadyToClean);
+var camPd = @"C:\ProgramData";
+var camWal = @"C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\CapabilityAccessManager.db-wal";
+Check("cam-wal-path-ok", CamLogic.IsCamWalPath(camWal, camPd)
+    && CamLogic.IsCamWalPath(camWal.ToUpperInvariant(), camPd));
+Check("cam-wal-path-rejects-db", !CamLogic.IsCamWalPath(@"C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\CapabilityAccessManager.db", camPd)
+    && !CamLogic.IsCamWalPath(@"C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\CapabilityAccessManager.db-shm", camPd));
+Check("cam-wal-path-rejects-other", !CamLogic.IsCamWalPath(@"C:\Elsewhere\CapabilityAccessManager.db-wal", camPd)
+    && !CamLogic.IsCamWalPath("", camPd) && !CamLogic.IsCamWalPath(null, camPd));
+
+// ---- 一键询问 AI：模板原文钉死 + 询问包组装 ----
+var tpl = AiAdvisor.CensusPromptTemplate;
+Check("census-template-original", tpl.Contains("请帮我分析这台电脑的 C 盘") && tpl.Contains("本次只检查，不删除、不移动文件，不卸载软件，不修改系统设置")
+    && tpl.Contains("先给我检查结果和清理建议，等我确认具体项目后再操作"));
+Check("census-template-supplements", tpl.Contains("Top 20") && tpl.Contains("还在增长的请特别标注")
+    && tpl.Contains("不要推荐任何第三方清理工具，不要建议清理注册表") && tpl.Contains("删错的后果")
+    && tpl.Contains("先给汇总（三堆各自的可释放总量），再给明细") && tpl.Contains("不下“重复”结论"));
+var censusData = new AiAdvisor.CensusData
+{
+    DriveLabel = "C:", DriveTotalBytes = 500 * GiB, DriveFreeBytes = 100 * GiB,
+    NowLocal = new DateTime(2026, 12, 6, 12, 0, 0), RecentDays = 7,
+};
+censusData.TopDirs.Add(new AiAdvisor.CensusDirItem(@"C:\Users\Somebody\Downloads", 3 * GiB));
+censusData.TopFiles.Add(new AiAdvisor.CensusFileItem(@"C:\Games\big.dmp", 2 * GiB, new DateTime(2026, 12, 5, 9, 0, 0)));
+censusData.TopFiles.Add(new AiAdvisor.CensusFileItem(@"C:\Old\archive.zip", 1 * GiB, new DateTime(2025, 1, 1, 0, 0, 0)));
+censusData.FocusItems.Add(new AiAdvisor.CensusMeasure("回收站", @"C:\$Recycle.Bin", 5 * GiB, true));
+censusData.FocusItems.Add(new AiAdvisor.CensusMeasure("软件缓存（尚未做过清理扫描，本次未统计）", "", 0, false));
+censusData.SystemItems.Add(new AiAdvisor.CensusSystemItem("Windows.old（旧系统）", 0, true, "未发现，没有升级残留"));
+var pkg = AiAdvisor.BuildCensusPackage(censusData, redact: false);
+Check("census-package-starts-with-template", pkg.StartsWith(tpl));
+Check("census-package-sections", pkg.Contains("## 最大的文件夹（Top 20，实测）") && pkg.Contains("## 系统占用单列")
+    && pkg.Contains(@"C:\$Recycle.Bin") && pkg.Contains("未能读取"));
+Check("census-package-growing-flag", pkg.Contains("big.dmp") && pkg.Contains("可能还在增长")
+    && pkg.Split('\n').First(l => l.Contains("archive.zip")).Contains("可能还在增长") == false);
+var pkgRedacted = AiAdvisor.BuildCensusPackage(censusData, redact: true);
+Check("census-package-redact", !pkgRedacted.Contains("Somebody") && pkgRedacted.Contains("<用户>")
+    && pkg.Contains("Somebody"));
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

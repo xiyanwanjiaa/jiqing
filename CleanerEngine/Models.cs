@@ -95,6 +95,10 @@ public sealed class ItemScanResult
     public string? Note { get; set; }
     /// <summary>三档只报告项的明细行（孤立卸载条目、空目录等）。</summary>
     public List<string> ReportLines { get; } = new();
+    /// <summary>三档只报告项的实测大小（v0.3.7，纯展示口径）：Dell 快照、模拟器
+    /// 数据这类「只报大小、不给入口」的项把量到的字节放这里——绝不进 Files，
+    /// 因为 Files 的合计会被当成「可清理」总数展示，报告项一字节都不许混进去。</summary>
+    public long ReportBytes { get; set; }
     /// <summary>被禁用（如更新进行中）的原因；非空时界面置灰。</summary>
     public string? DisabledReason { get; set; }
     public long TotalSize => Files.Sum(f => f.Size);
