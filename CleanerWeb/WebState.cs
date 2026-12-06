@@ -49,6 +49,10 @@ public sealed class AppSettings
     public string AiApiKeyProtected { get; set; } = "";
     /// <summary>发给 AI 前把路径里的 Windows 用户名抹成 &lt;用户&gt;（与导出报告的脱敏开关同一口径、同一实现 RedactUserPaths），默认开。</summary>
     public bool AiRedactPaths { get; set; } = true;
+    // 更新提醒（v0.3.8.2 新增，新壳专用）：用户关掉过提示的线上版本 tag（如 v0.3.9.0）。
+    // 同一版本不再重复提示，出了更新的版本才再提示；空串＝从未关过。
+    /// <summary>已关掉提示的更新版本 tag；空串＝未关过任何版本。</summary>
+    public string DismissedUpdateTag { get; set; } = "";
 }
 
 /// <summary>

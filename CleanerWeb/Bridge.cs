@@ -44,6 +44,9 @@ public sealed class Bridge
         // 前端相关页面（空间分析盘符下拉、系统空间）收到后自己再来取
         // 一次——取的仍是缓存快照，瞬时返回。推送只作信号，不带数据。
         DriveProbeHub.Updated += () => Push("drives.updated", new { });
+        // 更新提醒（v0.3.8.2）：启动检查拿到结果后推一份状态快照，前端自己决定
+        // 首页提示条/关于页标记怎么显示；推送只带状态、不带动作，绝不弹窗。
+        UpdateService.Changed += () => Push("update.changed", UpdateService.Snapshot());
     }
 
     /// <summary>取门（带超时）：成功记持门者；超时把现场（等待臂/持门者/已持有
@@ -183,6 +186,7 @@ public sealed class Bridge
         "app.logError" => LogFrontendError(p),
         "app.stage" => StageLog(p),
         "app.openUrl" => OpenExternalUrl(p),
+        "app.dismissUpdate" => UpdateService.Dismiss(PS(p, "tag")),
         "app.getHome" => GetHome(),
         "app.relaunchAdmin" => RelaunchAdmin(),
         "window.minimize" => WindowOp(() => Ui(() => _form.WindowState = FormWindowState.Minimized)),
@@ -316,8 +320,9 @@ public sealed class Bridge
     /// <summary>
     /// 外链打开（app.openUrl，v0.3.7.3 关于页）：只允许本项目 GitHub 地址，
     /// 用系统默认浏览器打开（UseShellExecute）。打不开回 ok=false＋人话，
-    /// 前端给一行提示——不许抛错崩壳。检查更新同走这里：纯手动点击触发，
-    /// 程序没有任何后台/自动联网检查更新的行为。
+    /// 前端给一行提示——不许抛错崩壳。关于页「检查更新」按钮同走这里：
+    /// 点了才开浏览器。另有 v0.3.8.2 的启动一次性轻量检查（UpdateService）：
+    /// 只查版本号、只挂一行提醒，下载永远由用户在这里点开页面手动完成。
     /// </summary>
     private object OpenExternalUrl(JsonElement p)
     {
@@ -350,6 +355,8 @@ public sealed class Bridge
         var choices = LogicalDriveChoices();
         var def = AnalysisTarget.EnsureDefaultDrive(choices, null, SystemRoot());
         StartupLog.Stage($"[盘符] 启动同步清单：[{string.Join(", ", choices.Select(c => c.Name))}]，默认 {def}");
+        // 更新提醒状态快照（v0.3.8.2）：与 update.changed 推送共用同一份缓存——
+        // 检查多半还没回来，这里先给「暂无」，回来后靠推送事件刷新，不额外发请求。
         return new
         {
             version = Program.AppVersion,
@@ -364,7 +371,8 @@ public sealed class Bridge
             rulesSource = WebState.RulesSource,
             elevationPolicy = WebState.ElevationPolicyNormalized,
             drives = choices.Select(c => new { name = c.Name, isSystem = c.IsSystem }).ToList(),
-            defaultDrive = def
+            defaultDrive = def,
+            update = UpdateService.Snapshot()
         };
     }
 

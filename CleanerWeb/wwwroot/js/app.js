@@ -263,6 +263,51 @@ function setCards(cards) {
 function allRows() { return S.cards.flatMap((c) => c.rows.map((r) => ({ card: c, row: r }))); }
 function selectedRows() { return allRows().filter((x) => x.row.canCheck && S.checked.has(x.row.ruleId)).map((x) => x.row); }
 
+// ---------------- 更新提醒（v0.3.8.2） ----------------
+// 宿主启动时异步查一次 GitHub 最新版，结果经 app.init 与更新推送事件到这里
+// （S.update = {hasUpdate, latestTag, current, dismissed}）。只提醒：首页顶上一行
+// 可关闭的小条，点了「查看」才用浏览器打开下载页——不弹窗、不自动下载。
+// 查不到网时宿主什么都不推，这一行就永远不出现，界面当没这回事。
+function updateBarHtml() {
+  const u = S.update;
+  if (!u || !u.hasUpdate || u.dismissed) return '';
+  return `<div class="update-bar" id="updateBar">${icon('download')}<span class="upd-text">有新版本 ${esc(u.latestTag)} 可用</span><button class="btn small" id="updView">查看</button><button class="upd-close" id="updClose" title="关闭这个版本的提示">${icon('close')}</button></div>`;
+}
+function bindUpdateBar() {
+  const uv = $('#updView');
+  if (uv) uv.onclick = async () => {
+    try {
+      const r = await B.call('app.openUrl', { url: 'https://github.com/xiyanwanjiaa/jiqing/releases/latest' });
+      if (r && r.ok === false) toast(r.message);
+    } catch (e) { toast('没能打开浏览器：' + ((e && e.message) || e)); }
+  };
+  const uc = $('#updClose');
+  if (uc) uc.onclick = async () => {
+    try { S.update = await B.call('app.dismissUpdate', { tag: S.update.latestTag }); } catch (_) { /* 关不掉也先把条撤了，下次启动再说 */ if (S.update) S.update.dismissed = true; }
+    applyUpdateUi();
+  };
+}
+// 检查结果迟到（首页已渲染完才查到）时补上/撤下提示条，只动这一行 DOM，
+// 不重渲染整页——别把用户正在看的列表冲掉。关于页在场时同步它的「有新版」标记。
+function applyUpdateUi() {
+  const want = !!(S.update && S.update.hasUpdate && !S.update.dismissed);
+  const bar = $('#updateBar');
+  if (want && !bar && S.view === 'home') {
+    const view = $('#view');
+    if (view) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = updateBarHtml();
+      if (tmp.firstElementChild) { view.prepend(tmp.firstElementChild); bindUpdateBar(); }
+    }
+  } else if (!want && bar) bar.remove();
+  const mark = $('#abUpdateMark');
+  if (mark) {
+    mark.style.display = (S.update && S.update.hasUpdate) ? '' : 'none';
+    if (S.update && S.update.hasUpdate) mark.textContent = '有新版 ' + S.update.latestTag;
+  }
+}
+B.on('update.changed', (d) => { S.update = d; applyUpdateUi(); });
+
 async function renderHome() {
   const ep = viewEpoch();
   const view = $('#view');
@@ -276,7 +321,7 @@ async function renderHome() {
   const h = S.home;
   const R = 52, CIRC = 2 * Math.PI * R;
   const usedPct = h.totalBytes > 0 ? (h.usedBytes / h.totalBytes) : 0;
-  let html = `
+  let html = updateBarHtml() + `
   <div class="hero">
     <div class="donut">
       <svg width="118" height="118" viewBox="0 0 118 118">
@@ -312,6 +357,7 @@ async function renderHome() {
   if (S.ai && S.ai.configured) html += userFilesHtml();
   // 残留识别自 v0.3.4.4 起是独立页（左侧导航），首页只管扫描清理，不再拼它
   view.innerHTML = html;
+  bindUpdateBar();
   $('#btnScan').onclick = doScan;
   const bc = $('#btnScanCancel'); if (bc) bc.onclick = () => B.call('scan.cancel');
   bindCards(view);
@@ -1737,9 +1783,11 @@ async function loadCamBox(noAdmin, ep) {
 
 // ---------------- 关于（v0.3.7.3） ----------------
 // 版本、署名、更新记录、鸣谢集中放这一页（设置页的鸣谢全文随之退役到这里）。
-// 外链（项目地址/检查更新）一律走宿主 app.openUrl → 系统默认浏览器打开；
-// 检查更新纯手动——点一下才开浏览器，程序没有任何后台自动检查更新的行为。
+// 外链（项目地址/检查更新）一律走宿主 app.openUrl → 系统默认浏览器打开。
+// v0.3.8.2 起另有启动一次性轻量检查：有新版时本页按钮旁标「有新版」、
+// 首页挂一行可关的提示；下载永远是点按钮去发布页手动完成，不自动下载。
 const RELEASE_NOTES = [
+  ['v0.3.8.2', '新增轻量更新提醒：每次启动时顺手查一次有没有新版（只问咱自己的 GitHub 发布页、只看版本号），有就在首页顶上挂一行小提示，点「查看」用浏览器打开下载页。不强制、不自动下载、不弹窗；把某个版本的提示关掉后，同一版本不再重复提，出了更新的版本才会再提示。查不到网就当没这回事，不报错、也不拖慢启动。规则仍是 159 条。'],
   ['v0.3.8.1', '补课版：新增 8 条规则（共 159 条）——Dropbox 缓存、TeamViewer 本地缓存、Riot 崩溃报告、Photoshop 缓存与日志、iTunes 缓存库、微软商店状态缓存、Office 遥测缓存、操作中心缓存，全是评论区与开源社区双处对过路径才收的。再把去年 12 月代码审计攒下的老账清了一批：还原隔离文件改成先验哈希再落地（副本坏了先拦住、不往原路径放）；页面文件改设置时认不出的原有条目原样保留，不再被顺手抹掉；清理过程能中途取消了，也不会被重复点出两轮来；空间对比补了统计口径版本提示（旧快照口径不同会明说仅供参考）；设置与隔离清单改成原子写入，写一半断电也不坏账。'],
   ['v0.3.8.0', '这一版专治「清了还是满」：空间分析新增「空间对账单」——把盘的已用逐项拆开（顶层文件夹、卷影存储、休眠/页面文件、元数据差额），文件夹加起来对不上的那一半到底是谁，一张账摆平；新增「回涨榜」——清完又涨回来的逐项标原因（缓存重建、聊天回写、休眠被重新打开……）和处置，不再是「治标不治本」。新增「删不掉会诊」页：查占用、查旧账户权限异常，给分级处置，绝不强杀进程。系统空间页补「卷影总账」：按卷列卷影占用与上限，上限可调（走系统命令、强确认）。残留识别新增「重装失败会诊」：CAD/Keil/SolidWorks/Veeam 这类卸不净的，文件夹侧归极清清、注册侧指官方出路。规则 149 → 151 条：WPS 云文档本地副本只报告（副本与本地独有分不清，不给删除入口）；QQ 拼音词库旧备份可清了（每 6 小时备份一份、旧的从不删的那个老毛病，只收时间戳备份、永远留最新 2 份）。'],
   ['v0.3.7.9', '新增 6 条规则（共 149 条）：腾讯会议、DaVinci Resolve、万兴喵影的日志可以清了（只收日志子目录，达芬奇不碰缓存与工程，喵影的临时文件挨着文档、定了二档加 30 天门槛）；iPhone/iPad 备份、Ollama 本地模型、剪映草稿这三项大的只报告大小、不给删除入口——都是你的数据，想清报告里写了正道。权限记录日志（CAM）专项清理补了收尾校验：清完确认系统服务真的重新跑起来了，没起来会明确提醒你重启电脑。'],
@@ -1749,8 +1797,6 @@ const RELEASE_NOTES = [
   ['v0.3.7.5', '图标补齐：新增云朵图标，阿里云盘、夸克、百度网盘、迅雷看看、坚果云、OneDrive、Dropbox、Google Drive 等网盘类卡片不再共用通用盒子；WPS 归入文档类图标。空间分析的「自定义文件夹」改成独立一行（路径全文＋选择按钮），修掉选中后下拉下方冒出灰色重复框压住提示行的问题；关于页做宽屏适配（宽屏双列，不再只占左侧窄列）。'],
   ['v0.3.7.4', '再修切页假死：空间分析页改骨架先行（页面先立住、数据后台分段到达）；分析会话门加超时与持门者留痕，任何一步卡住都降级为空态并在日志里点名；目录占用/占用图支持双击放大；空间对比两榜改上下堆叠全宽，数值不再贴边裁切。'],
   ['v0.3.7.3', '修切页假死：空间分析页激活路径全面异步化（整树取色改一遍聚合、桥接重活离开 UI 线程、异步装载加代际校验）；新增「关于」页；空间分析页排版收口（窄宽堆叠、表格列可收缩、占用图随面板尺寸重排）。'],
-  ['v0.3.7.1', '修残留识别页假死（整树收集改后台＋可取消＋进度）；全站图标线宽统一；盘点导出丢数修复。'],
-
 ];
 function renderAbout() {
   const view = $('#view');
@@ -1764,7 +1810,7 @@ function renderAbout() {
     <div class="set-row"><label>版本</label><span>极清 ${esc(ver)}</span></div>
     <div class="set-row"><label>制作</label><span>戏言玩家 与 Muse 好大儿 共同制作</span></div>
     <div class="set-row"><label>项目地址</label><button class="link-btn" id="abRepo">github.com/xiyanwanjiaa/jiqing</button></div>
-    <div class="set-row"><label>检查更新</label><button class="btn small" id="abUpdate">打开最新版发布页</button><span class="hint" id="abUrlMsg">纯手动：点一下才用浏览器打开；程序不会自动检查更新。</span></div>
+    <div class="set-row"><label>检查更新</label><button class="btn small" id="abUpdate">打开最新版发布页</button><span class="upd-mark" id="abUpdateMark" style="display:${S.update && S.update.hasUpdate ? '' : 'none'}">有新版 ${esc((S.update && S.update.latestTag) || '')}</span><span class="hint" id="abUrlMsg">点一下用浏览器打开最新版发布页；启动时程序会顺手查一次有没有新版，只提醒，不自动下载。</span></div>
     <div class="set-row"><label>开源协议</label><span>GPLv3（GNU 通用公共许可证第 3 版）</span></div>
     <div class="set-row"><label>运行前置</label><span class="hint">需要 .NET 8 桌面运行时（框架依赖发布）；缺失时双击会有系统提示，照提示去微软官网装一次即可。</span></div>
   </div>
@@ -1795,6 +1841,9 @@ async function boot() {
   if (!shellInited) { shellInited = true; initShell(); }
   try {
     S.init = await withTimeout(B.call('app.init'), 15000, '连接程序后端');
+    // 更新提醒状态（v0.3.8.2）：init 先给一份快照（多半还没查到），查到后靠
+    // 更新推送事件刷新——同一份宿主缓存，不额外发请求。
+    S.update = S.init.update || null;
     // 盘符同步清单（v0.3.7.6）：宿主随 init 给的逻辑盘符＋默认项，挂到
     // window 上供空间分析页进页同步直填——不依赖任何异步桥接往返。
     window.SysInitDrives = { drives: S.init.drives || [], defaultDrive: S.init.defaultDrive || null };

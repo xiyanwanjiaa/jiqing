@@ -81,6 +81,9 @@ internal static class Program
                 _mainWindowShown = true;
                 StartupLog.Stage("隔离区到期清理（窗口已显示，后台执行）");
                 _ = Task.Run(PurgeExpiredQuarantine);
+                // 轻量更新提醒（v0.3.8.2）：窗口立住之后才发，全程后台线程、
+                // 约 5 秒超时、失败静默——绝不挡启动、绝不拖界面，每次启动只查一次。
+                UpdateService.StartCheck();
             };
             Application.Run(form);
         }

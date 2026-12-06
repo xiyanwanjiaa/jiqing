@@ -2375,6 +2375,47 @@ using (var trickle = new TrickleStream(new MemoryStream(volC), 100))
         $"n={entriesT.Count}/{entriesC.Count} bad={statsT.BadSignature}/{statsC.BadSignature} usa={statsT.UsaSkipped}/{statsC.UsaSkipped}");
 }
 
+// ============ 15. v0.3.8.2：更新提醒纯逻辑（UpdateCheck） ============
+Console.WriteLine("[v0.3.8.2 UpdateCheck]");
+{
+    // 解析：v 前缀可有可无、空白容忍；脏串一律 null
+    Check("upd-parse-v", UpdateCheck.ParseVersion("v0.3.8.2") is [0, 3, 8, 2]);
+    Check("upd-parse-plain", UpdateCheck.ParseVersion("0.3.8.2") is [0, 3, 8, 2]);
+    Check("upd-parse-bigV-trim", UpdateCheck.ParseVersion(" V1.2 ") is [1, 2]);
+    Check("upd-parse-null", UpdateCheck.ParseVersion(null) == null);
+    Check("upd-parse-empty", UpdateCheck.ParseVersion("") == null && UpdateCheck.ParseVersion("v") == null);
+    Check("upd-parse-alpha", UpdateCheck.ParseVersion("v0.3.x") == null);
+    Check("upd-parse-suffix", UpdateCheck.ParseVersion("0.3.8.1-beta") == null);
+    Check("upd-parse-gap", UpdateCheck.ParseVersion("0..1") == null && UpdateCheck.ParseVersion("0.3.") == null);
+    Check("upd-parse-sign", UpdateCheck.ParseVersion("+1.2") == null && UpdateCheck.ParseVersion("-1") == null);
+    Check("upd-parse-overflow", UpdateCheck.ParseVersion("99999999999.1") == null);
+
+    // 比较：相等/更新/更旧/段数不等（缺段按 0）
+    Check("upd-cmp-equal", !UpdateCheck.IsNewer("v0.3.8.2", "0.3.8.2"));
+    Check("upd-cmp-newer", UpdateCheck.IsNewer("v0.3.8.2", "0.3.8.1"));
+    Check("upd-cmp-newer-minor", UpdateCheck.IsNewer("v0.3.9", "0.3.8.9"));
+    Check("upd-cmp-newer-major", UpdateCheck.IsNewer("v1", "0.9.9"));
+    Check("upd-cmp-older", !UpdateCheck.IsNewer("v0.3.8.0", "0.3.8.1"));
+    Check("upd-cmp-seg-shorter-equal", !UpdateCheck.IsNewer("0.3.8", "0.3.8.0"));
+    Check("upd-cmp-seg-longer-newer", UpdateCheck.IsNewer("0.3.8.1", "0.3.8"));
+    Check("upd-cmp-invalid-latest", !UpdateCheck.IsNewer("garbage", "0.3.8.1") && !UpdateCheck.IsNewer(null, "0.3.8.1"));
+    Check("upd-cmp-invalid-current", !UpdateCheck.IsNewer("v0.3.9", "garbage") && !UpdateCheck.IsNewer("v0.3.9", null));
+
+    // GitHub latest 响应取 tag
+    Check("upd-extract-ok", UpdateCheck.ExtractLatestTag("{\"tag_name\":\"v0.3.9.1\",\"name\":\"极清\"}") == "v0.3.9.1");
+    Check("upd-extract-missing", UpdateCheck.ExtractLatestTag("{}") == null);
+    Check("upd-extract-badjson", UpdateCheck.ExtractLatestTag("not json") == null && UpdateCheck.ExtractLatestTag("") == null && UpdateCheck.ExtractLatestTag(null) == null);
+    Check("upd-extract-badtag", UpdateCheck.ExtractLatestTag("{\"tag_name\":\"nightly\"}") == null);
+    Check("upd-extract-nonstr", UpdateCheck.ExtractLatestTag("{\"tag_name\":123}") == null);
+
+    // 提示合并判定：关掉的版本不再提、更新的版本再提、关的写法带不带 v 都认
+    Check("upd-prompt-yes", UpdateCheck.ShouldPrompt("v0.3.9", "0.3.8.2", ""));
+    Check("upd-prompt-dismissed", !UpdateCheck.ShouldPrompt("v0.3.9", "0.3.8.2", "v0.3.9"));
+    Check("upd-prompt-dismissed-plain", !UpdateCheck.ShouldPrompt("v0.3.9", "0.3.8.2", "0.3.9"));
+    Check("upd-prompt-next-version", UpdateCheck.ShouldPrompt("v0.3.10", "0.3.8.2", "v0.3.9"));
+    Check("upd-prompt-not-newer", !UpdateCheck.ShouldPrompt("v0.3.8.2", "0.3.8.2", ""));
+}
+
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
 if (failures.Count > 0) { Console.WriteLine("FAILED: " + string.Join(", ", failures)); return 1; }
