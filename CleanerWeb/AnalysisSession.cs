@@ -128,6 +128,58 @@ public sealed class AnalysisSession
         return dto;
     }
 
+    // ---------------- 残留全景（v0.3.6，已删文件残留只读统计） ----------------
+
+    /// <summary>残留区数据：没有汇总（非整盘 MFT 路线）时 HasData=false，前端整节不出现。</summary>
+    public ResidueDto BuildResidue()
+    {
+        var dto = new ResidueDto();
+        var s = Result?.DeletedResidue;
+        if (s == null) return dto;
+        dto.HasData = true;
+        dto.TotalEntries = s.TotalEntries;
+        dto.FileCount = s.FileCount;
+        dto.DirCount = s.DirCount;
+        dto.KnownSizeText = Format.Bytes(s.KnownSizeBytes);
+        dto.UnknownSizeCount = s.UnknownSizeCount;
+        dto.Dirs = s.TopDirs.Select(d => new ResidueDirDto
+        {
+            Path = d.DirPath,
+            FileCount = d.FileCount,
+            SizeText = Format.Bytes(d.KnownSizeBytes)
+        }).ToList();
+        return dto;
+    }
+
+    /// <summary>
+    /// 缓存文件内容预览（v0.3.6）：只认当前分析结果里真实存在、且文件名是
+    /// 缩略图/图标缓存数据库的文件——路径与类型双重核验后才读盘抠图，
+    /// 防的是界面层拿任意路径来借道读文件。读入上限 256 MB（缓存库再大
+    /// 也不整读），抠图逻辑在引擎 CachePreview。
+    /// </summary>
+    public (List<string> Images, string Note) CachePreview(string path)
+    {
+        var f = FindFile(path);
+        if (f == null) return (new(), "该文件已不在当前分析结果里，重新分析后再预览。");
+        if (!CleanerEngine.CachePreview.IsPreviewableCacheFile(f.Name))
+            return (new(), "只有缩略图/图标缓存文件（thumbcache/iconcache 的 .db）能预览里面的图片。");
+        byte[] data;
+        try
+        {
+            var info = new FileInfo(f.FullPath);
+            if (!info.Exists) return (new(), "文件已不存在。");
+            if (info.Length > 256L * 1024 * 1024) return (new(), "这个缓存文件超过 256 MB，不做预览。");
+            data = File.ReadAllBytes(f.FullPath);
+        }
+        catch (Exception ex) { return (new(), $"读取失败：{ex.Message}"); }
+        var images = CleanerEngine.CachePreview.ExtractImages(data)
+            .Select(im => $"data:{im.Mime};base64,{Convert.ToBase64String(im.Bytes)}")
+            .ToList();
+        return images.Count > 0
+            ? (images, $"从这个缓存文件里找到 {images.Count} 张图（按存放顺序，最多显示 {CleanerEngine.CachePreview.MaxImages} 张）：")
+            : (new(), "这个缓存文件里没找到能预览的图片（可能已被系统清空，或格式不是常见的 JPEG/PNG/BMP）。");
+    }
+
     private static CompareEntryDto ToCompareEntry(SnapChange c)
     {
         var name = Path.GetFileName(c.Path.TrimEnd('\\'));
@@ -672,9 +724,36 @@ public sealed class AnalysisSession
         sb.AppendLine("|---|---|---|---|---|");
         foreach (var s in r.Extensions.Take(20))
             sb.AppendLine($"| {(string.IsNullOrEmpty(s.Extension) ? "(无)" : s.Extension)} | {s.TypeName} | {Format.Bytes(s.Size)} | {s.Percent:F1} | {s.FileCount} |");
+        AppendResidueSection(sb);
         AppendCompareSection(sb);
         var text = sb.ToString();
         return redact ? SystemSpaceLogic.RedactUserPaths(text) : text;
+    }
+
+    /// <summary>
+    /// 报告附已删残留摘要（v0.3.6）：有汇总才附。口径先说清：这是 NTFS 主
+    /// 文件表里还没被复用的已删记录盘点，大小只统计记录里留有数字的部分，
+    /// 未知部分单独报数——请 AI 解读时不许把已知部分当总量，更不许据此
+    /// 建议任何针对残留的操作（系统会自行复用这些记录）。
+    /// </summary>
+    private void AppendResidueSection(System.Text.StringBuilder sb)
+    {
+        var s = Result?.DeletedResidue;
+        if (s == null) return;
+        sb.AppendLine();
+        sb.AppendLine("## 已删文件残留（NTFS 记录盘点，只读统计）");
+        sb.AppendLine();
+        sb.AppendLine($"- 残留条目：共 {s.TotalEntries} 条（文件 {s.FileCount}、文件夹 {s.DirCount}）");
+        sb.AppendLine($"- 其中记录里留有大小的合计：{Format.Bytes(s.KnownSizeBytes)}；另有 {s.UnknownSizeCount} 个文件大小未知，不在合计内");
+        sb.AppendLine("- 说明：文件删除后，NTFS 主文件表里的记录不会立刻消失，名字与大小还留着，直到被新文件复用——上面就是这批残留的盘点。它们占的记录空间由系统自行复用，不需要、也没有提供任何处理入口。");
+        if (s.TopDirs.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("| 所在文件夹 | 已删文件数 | 已知大小合计 |");
+            sb.AppendLine("|---|---|---|");
+            foreach (var d in s.TopDirs)
+                sb.AppendLine($"| {d.DirPath} | {d.FileCount} | {Format.Bytes(d.KnownSizeBytes)} |");
+        }
     }
 
     /// <summary>

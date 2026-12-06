@@ -137,6 +137,8 @@ public sealed class Bridge
         "analysis.files" => AnalysisFiles(p),
         "analysis.extStats" => new { rows = _analysis.ExtStats() },
         "analysis.compare" => AnalysisCompare(),
+        "analysis.residue" => _analysis.BuildResidue(),
+        "analysis.cachePreview" => AnalysisCachePreview(p),
         "analysis.treemap" => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) },
         "analysis.export" => AnalysisExport(p),
         "analysis.pickFolder" => AnalysisPickFolder(),
@@ -807,6 +809,13 @@ public sealed class Bridge
 
     /// <summary>空间对比（v0.2.5）：本次快照与上一份的「谁长大了」榜，直接回 CompareDto（形状在契约脚本 SHAPES 声明）。</summary>
     private object AnalysisCompare() => _analysis.BuildCompare();
+
+    /// <summary>缓存内容预览（v0.3.6）：核验与抠图都在 AnalysisSession.CachePreview，这里只转手。</summary>
+    private object AnalysisCachePreview(JsonElement p)
+    {
+        var (images, note) = _analysis.CachePreview(PS(p, "path", ""));
+        return new { images, note };
+    }
 
     private object AnalysisExport(JsonElement p)
     {

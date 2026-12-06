@@ -48,6 +48,7 @@ public static class WebCleanerService
                     {
                         "recyclebin" => ScanRecycleBin(rule),
                         "deliveryopt" => ScanDeliveryOpt(rule),
+                        "volumecache" => ScanVolumeCache(rule),
                         "shortcuts" => ScanShortcuts(rule),
                         "uninstall-orphans" => ScanUninstallOrphans(rule, out _),
                         "app-versions" => ScanAppVersions(rule, scanner),
@@ -223,6 +224,47 @@ public static class WebCleanerService
     {
         var item = new ItemScanResult { Rule = rule };
         item.Note = "大小由系统统计；清理时调用系统命令 Delete-DeliveryOptimizationCache，不进隔离区。";
+        return item;
+    }
+
+    /// <summary>系统盘根（VolumeCache 处理器的卷参数口径，如 C:\）。</summary>
+    private static string SystemVolumeRoot()
+        => Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+
+    /// <summary>
+    /// VolumeCache 系统委托项的扫描（v0.3.6）：与传递优化同一口径——大小由
+    /// 系统报、清理由系统执行。未提权时系统处理器不报数（Initialize 成功
+    /// 也只给 0/失败），如实只给说明不给数字；提权后问得到多少报多少，
+    /// 问不到（处理器缺失/接口失败）同样退回说明口径，不编造大小。
+    /// </summary>
+    private static ItemScanResult ScanVolumeCache(CleanRule rule)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        if (!VolumeCacheHandlers.ByRuleId.TryGetValue(rule.Id, out var handler))
+        {
+            item.Note = "本项的系统处理器映射缺失，已跳过。";
+            return item;
+        }
+        if (!IsElevated())
+        {
+            item.Note = "大小由系统统计（需以管理员身份运行才报数）；清理时调用系统接口执行，不进隔离区。";
+            return item;
+        }
+        long used = VolumeCacheCleaner.QuerySpaceUsed(handler, SystemVolumeRoot());
+        if (used > 0)
+        {
+            item.Note = "大小由系统统计；清理时调用系统接口执行，不进隔离区。";
+            // 用一个虚拟命中承载大小显示（不参与隔离，与回收站同口径）
+            item.Files.Add(new FileHit { Path = SystemVolumeRoot(), Size = used, LastWriteUtc = DateTime.UtcNow });
+        }
+        else if (used == 0)
+        {
+            item.Note = "系统报告本项当前没有可清理的内容。";
+        }
+        else
+        {
+            item.Note = "系统这次没有报出大小；清理时仍可调用系统接口执行，不进隔离区。";
+        }
         return item;
     }
 
@@ -584,6 +626,24 @@ public static class WebCleanerService
                     continue;
                 }
 
+                if (rule.Special == "volumecache")
+                {
+                    // 系统委托清理（v0.3.6）：请系统自己的处理器执行，极清不
+                    // 碰任何文件；结果按接口返回如实入账（与传递优化同口径）。
+                    if (!dryRun)
+                    {
+                        if (VolumeCacheHandlers.ByRuleId.TryGetValue(rule.Id, out var handler))
+                        {
+                            var (ok, note) = VolumeCacheCleaner.Purge(handler, SystemVolumeRoot());
+                            if (ok) report.ProcessedFiles += 1;
+                            else report.Failures.Add($"{rule.Name}：{note}");
+                        }
+                        else report.Failures.Add($"{rule.Name}：系统处理器映射缺失");
+                    }
+                    else report.Notes.Add($"{rule.Name}：演习模式，未执行");
+                    continue;
+                }
+
                 if (rule.Special == "big-logs")
                 {
                     // 异常膨胀日志的分流（v0.3.5.1）：判定与卡片确认文案共用引擎
@@ -738,6 +798,10 @@ public static class WebCleanerService
             string note;
             List<RawEntry> raw;
             MftScanStats? mftStats = null;
+            // 残留全景旁路（v0.3.6）：MFT 路线顺带收已删记录与活条目，供整盘
+            // 分析时汇总「已删文件残留」；文件夹根/遍历路线不收（sink 保持 null）。
+            List<DeletedMftRecord>? deletedSink = null;
+            List<MftEntry>? liveSink = null;
             // 分析根可以是整盘（C:\）或任意自定义文件夹（v0.3.2）。自定义根的
             // 路线口径：所在盘是 NTFS 且已提权时，仍直读「整盘」MFT 再按根路径
             // 前缀过滤（MFT 是整卷结构，没有按目录读的读法；整盘读完也就几秒，
@@ -751,7 +815,9 @@ public static class WebCleanerService
                 try
                 {
                     mftStats = new MftScanStats();
-                    raw = NtfsMftVolumeReader.ReadDrive(driveRoot, mftStats);
+                    deletedSink = new List<DeletedMftRecord>();
+                    liveSink = new List<MftEntry>();
+                    raw = NtfsMftVolumeReader.ReadDrive(driveRoot, mftStats, deletedSink, liveSink);
                     if (!isDriveRoot) raw = FilterToRoot(raw, rootNorm);
                     route = AnalysisRoute.Mft;
                     note = isDriveRoot ? "本次路线：直读 NTFS MFT" : "本次路线：直读 NTFS MFT（所在盘整盘读取后按此文件夹过滤）";
@@ -774,6 +840,13 @@ public static class WebCleanerService
             sw.Stop();
             var rootNode = SpaceAnalyzer.BuildTree(rootNorm, raw);
             var result = new AnalysisResult { Root = rootNode, Route = route, Elapsed = sw.Elapsed };
+            // 残留全景只对整盘 MFT 分析成立：文件夹根是整盘读后过滤的子集，
+            // 拿子集算全盘残留会把数算小、口径还说不清，宁可整节不出现。
+            if (isDriveRoot && route == AnalysisRoute.Mft && deletedSink != null && liveSink != null)
+            {
+                try { result.DeletedResidue = DeletedResidueAnalyzer.Summarize(liveSink, deletedSink, driveRoot); }
+                catch (Exception ex) { StartupLog.LogException("已删残留汇总失败（本次不显示残留全景）", ex); }
+            }
             if (mftStats != null)
             {
                 result.ScanDiagnostics = mftStats.Summary();

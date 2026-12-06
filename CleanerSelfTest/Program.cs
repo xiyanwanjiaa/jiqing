@@ -151,7 +151,20 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["app.aliyundrive.cache"] = (1, true), ["app.quark.cache"] = (2, false), ["app.quark.profilecache"] = (1, true),
     ["app.thunder.vodcache"] = (1, true), ["app.nutstore.logs"] = (1, true),
     // v0.3.5.1 追加：NVIDIA App 更新包残留（与 Downloader 同口径一档；变体路径单源不收）
-    ["gpu.nvidia.appupdates"] = (1, true)
+    ["gpu.nvidia.appupdates"] = (1, true),
+    // v0.3.6.0 包二：FluentCleaner 吸收批 19 项（逐条双源互证，QQ/360 浏览器自研）
+    ["app.powertoys.logs"] = (1, true), ["app.zoom.cache"] = (1, true), ["app.ea.cache"] = (1, true),
+    ["app.gog.cache"] = (1, true), ["app.riot.logs"] = (1, true), ["app.obs.logs"] = (1, true),
+    ["app.dropbox.logs"] = (1, true), ["app.googledrive.cache"] = (1, true), ["app.vlc.cache"] = (1, true),
+    ["app.teamviewer.logs"] = (1, true), ["app.anydesk.logs"] = (1, true), ["app.sumatra.cache"] = (1, true),
+    ["app.libreoffice.cache"] = (1, true), ["app.claudecode.cache"] = (1, true),
+    ["browser.qq.cache"] = (1, true), ["browser.360.cache"] = (1, true), ["app.samsungmagician.cache"] = (1, true),
+    ["app.ubisoft.cache"] = (2, false), ["app.foxit.cache"] = (2, false),
+    // v0.3.6.0 包二：VolumeCache 系统委托 11 项（二档默认不勾、系统接口执行）
+    ["sys.vc.driverpackages"] = (2, false), ["sys.vc.esd"] = (2, false), ["sys.vc.languagepack"] = (2, false),
+    ["sys.vc.branchcache"] = (2, false), ["sys.vc.tempsetup"] = (2, false), ["sys.vc.upgradediscarded"] = (2, false),
+    ["sys.vc.chkdisk"] = (2, false), ["sys.vc.tempsync"] = (2, false), ["sys.vc.feedbackhub"] = (2, false),
+    ["sys.vc.diagdata"] = (2, false), ["sys.vc.resetlogs"] = (2, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -408,6 +421,112 @@ var mftRaw = MftParser.ToRawEntries(mftEntries, @"C:\");
 Check("mft-path-join", mftRaw.Any(r => r.FullPath == @"C:\Docs\hello.txt"), string.Join(";", mftRaw.Select(r => r.FullPath).Take(10)));
 var mftTree = SpaceAnalyzer.BuildTree(@"C:\", mftRaw);
 Check("mft-tree-total", mftTree.TotalSize == 5000, $"size={mftTree.TotalSize}");
+
+// ============ 7a2. 残留全景：已删记录旁路收集 + 汇总 + 缓存抠图 + VolumeCache 映射（v0.3.6） ============
+Console.WriteLine("[DeletedResidue/CachePreview/VolumeCache]");
+// 无 $DATA 的已删文件记录：照 MakeRecord 的骨架去掉 $DATA 属性（大小未知口径的测试素材）
+byte[] MakeDeletedNoData(long parent, string name)
+{
+    var rec = MakeRecord(parent, name, true, 0, 0); // 先借目录版（本就无 $DATA）
+    BitConverter.GetBytes((ushort)0).CopyTo(rec, 22); // 清记录头 inUse 与目录位 → 未使用记录
+    BitConverter.GetBytes((uint)0x20).CopyTo(rec, 56 + 24 + 56); // $FILE_NAME 属性位改回普通文件（不然解析层按目录位判成目录）
+    return rec;
+}
+var msDel = new MemoryStream();
+for (int i = 0; i < 5; i++) msDel.Write(MakeRecord(5, "pad", true, 0, 0)); // rec 0-4 占位
+msDel.Write(MakeRecord(5, ".", true, 0, 0));                                  // rec 5 根
+msDel.Write(MakeRecord(5, "Docs", true, 0, 0));                               // rec 6 活目录
+msDel.Write(MakeRecord(6, "hello.txt", false, 5000, 8192));                   // rec 7 活文件
+msDel.Write(MakeRecord(5, "dead.bin", false, 4096, 8192, inUse: false));      // rec 8 已删·根下·有大小
+msDel.Write(MakeRecord(6, "gone.txt", false, 2048, 4096, inUse: false));      // rec 9 已删·Docs 下·有大小
+msDel.Write(MakeRecord(5, "OldDir", true, 0, 0, inUse: false));               // rec 10 已删目录
+msDel.Write(MakeRecord(999, "orphan.bin", false, 100, 4096, inUse: false));   // rec 11 已删·父记录已不存在
+msDel.Write(MakeDeletedNoData(5, "nodata.bin"));                              // rec 12 已删·无 $DATA（大小未知）
+msDel.Write(MakeRecord(5, "bad.bin", false, 1, 4096, corrupt: true));         // rec 13 损坏（USA 失败，不许进残留）
+msDel.Position = 0;
+var delStats = new MftScanStats();
+var deletedSink = new List<DeletedMftRecord>();
+var liveFromDel = MftParser.ReadAll(msDel, 1024, delStats, 4096, deletedSink);
+Check("residue-sink-count", deletedSink.Count == 5, $"sink={deletedSink.Count}");
+Check("residue-sink-names", deletedSink.Select(d => d.Name).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "OldDir", "dead.bin", "gone.txt", "nodata.bin", "orphan.bin" }),
+    string.Join(",", deletedSink.Select(d => d.Name)));
+Check("residue-live-untouched", liveFromDel.Any(e => e.Name == "hello.txt") && !liveFromDel.Any(e => e.Name == "dead.bin"));
+// 主流程计数不许被旁路污染：未使用槽仍按 NotInUse 结算（5 条已删 + 0 其它），损坏槽仍是 UsaMismatch
+Check("residue-stats-notinuse", delStats.NotInUse == 5, $"notinuse={delStats.NotInUse}");
+Check("residue-stats-usa", delStats.UsaMismatch == 1, $"usa={delStats.UsaMismatch}");
+var deadBin = deletedSink.First(d => d.Name == "dead.bin");
+Check("residue-size-known", deadBin.HasSize && deadBin.Size == 4096);
+var noData = deletedSink.First(d => d.Name == "nodata.bin");
+Check("residue-size-unknown", !noData.HasSize && !noData.IsDirectory);
+var residue = DeletedResidueAnalyzer.Summarize(liveFromDel, deletedSink, @"C:\");
+Check("residue-total", residue.TotalEntries == 5 && residue.FileCount == 4 && residue.DirCount == 1,
+    $"total={residue.TotalEntries} files={residue.FileCount} dirs={residue.DirCount}");
+Check("residue-known-bytes", residue.KnownSizeBytes == 4096 + 2048 + 100, $"bytes={residue.KnownSizeBytes}");
+Check("residue-unknown-count", residue.UnknownSizeCount == 1, $"unknown={residue.UnknownSizeCount}");
+Check("residue-topdirs", residue.TopDirs.Count == 3
+    && residue.TopDirs[0].DirPath == @"C:\" && residue.TopDirs[0].KnownSizeBytes == 4096
+    && residue.TopDirs[1].DirPath == @"C:\Docs" && residue.TopDirs[1].KnownSizeBytes == 2048
+    && residue.TopDirs[2].DirPath == DeletedResidueAnalyzer.UnknownDirLabel && residue.TopDirs[2].KnownSizeBytes == 100,
+    string.Join(";", residue.TopDirs.Select(d => $"{d.DirPath}={d.KnownSizeBytes}")));
+// 已删目录套已删文件：父链两边都是已删记录也要拼得出路径
+var nested = DeletedResidueAnalyzer.Summarize(new List<MftEntry>(),
+    new List<DeletedMftRecord>
+    {
+        new() { RecordNumber = 20, Name = "GoneDir", ParentRecord = 5, IsDirectory = true },
+        new() { RecordNumber = 21, Name = "inner.txt", ParentRecord = 20, HasSize = true, Size = 7 },
+    }, @"D:\");
+Check("residue-nested-deleted-parent", nested.TopDirs.Count == 1 && nested.TopDirs[0].DirPath == @"D:\GoneDir",
+    nested.TopDirs.Count > 0 ? nested.TopDirs[0].DirPath : "empty");
+
+// 缓存抠图：合成 JPEG/PNG/BMP 各一张 + 噪声，验证魔数抠图与误报过滤
+byte[] jpeg = { 0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 0xFF, 0xD9 };
+var png = new List<byte> { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+void PngChunk(string type, int payload)
+{
+    png.AddRange(new byte[] { 0, 0, 0, (byte)payload });
+    png.AddRange(Encoding.ASCII.GetBytes(type));
+    for (int i = 0; i < payload; i++) png.Add(0xAB);
+    png.AddRange(new byte[] { 0, 0, 0, 0 }); // CRC 占位（抠图不验 CRC）
+}
+PngChunk("IHDR", 13); PngChunk("IEND", 0);
+var bmp = new List<byte> { (byte)'B', (byte)'M' };
+bmp.AddRange(BitConverter.GetBytes(26 + 4));           // 文件总长 30
+bmp.AddRange(new byte[4]); bmp.AddRange(BitConverter.GetBytes(26)); // 保留 + 数据偏移
+bmp.AddRange(BitConverter.GetBytes(40));               // DIB 头 = 40
+for (int i = 0; i < 30 - 18; i++) bmp.Add(0x55);
+var blob = new List<byte> { 9, 9, 9 };
+blob.AddRange(jpeg); blob.AddRange(new byte[] { 0, 1, 2 });
+blob.AddRange(png); blob.AddRange(new byte[] { 3, 4 });
+blob.AddRange(bmp); blob.Add(7);
+var carved = CachePreview.ExtractImages(blob.ToArray());
+Check("carve-count", carved.Count == 3, $"count={carved.Count}");
+Check("carve-order-mime", carved.Count == 3 && carved[0].Mime == "image/jpeg" && carved[1].Mime == "image/png" && carved[2].Mime == "image/bmp");
+Check("carve-jpeg-exact", carved.Count > 0 && carved[0].Bytes.SequenceEqual(jpeg));
+Check("carve-png-exact", carved.Count > 1 && carved[1].Bytes.SequenceEqual(png.ToArray()));
+Check("carve-bmp-exact", carved.Count > 2 && carved[2].Bytes.SequenceEqual(bmp.ToArray()));
+Check("carve-garbage-empty", CachePreview.ExtractImages(new byte[] { 1, 2, 3, 0xFF, 0xD8, 0x00, 5 }).Count == 0);
+// PNG 首块不是 IHDR → 误报过滤；BMP 声明长度越界 → 不收
+var fakePng = new List<byte> { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 };
+fakePng.AddRange(Encoding.ASCII.GetBytes("XXXX")); fakePng.AddRange(new byte[8]);
+Check("carve-png-bad-first-chunk", CachePreview.ExtractImages(fakePng.ToArray()).Count == 0);
+Check("carve-name-pattern", CachePreview.IsPreviewableCacheFile("thumbcache_256.db")
+    && CachePreview.IsPreviewableCacheFile("iconcache_32.db") && CachePreview.IsPreviewableCacheFile("thumbcache.db")
+    && !CachePreview.IsPreviewableCacheFile("photo.db") && !CachePreview.IsPreviewableCacheFile("thumbcache_256.dbx")
+    && !CachePreview.IsPreviewableCacheFile("mythumbcache_256.db"));
+
+// VolumeCache 映射：11 个处理器与规则一一对应；非 Windows 查询如实返回 -1
+Check("vc-map-count", VolumeCacheHandlers.ByRuleId.Count == 11);
+Check("vc-map-matches-rules", VolumeCacheHandlers.ByRuleId.Keys.All(id => rules.Any(r => r.Id == id && r.Special == "volumecache")));
+Check("vc-rules-shape", rules.Where(r => r.Special == "volumecache").All(r =>
+    r.Tier == Tier.Two && !r.DefaultChecked && r.NeedsAdmin && r.NoQuarantine && r.Targets.Count == 0));
+Check("vc-query-nonwindows", OperatingSystem.IsWindows() || VolumeCacheCleaner.QuerySpaceUsed("BranchCache", @"C:\") == -1);
+// 红线抽查：LibreOffice 规则绝不许指向 user\backup（文档备份本体）；QQ/360 浏览器只许 *Cache* 段收尾的缓存目录
+var loRule = rules.First(r => r.Id == "app.libreoffice.cache");
+Check("libreoffice-no-backup", loRule.Targets.All(t => !t.Sub.Contains("backup", StringComparison.OrdinalIgnoreCase)));
+var qqRule = rules.First(r => r.Id == "browser.qq.cache");
+Check("qq-cache-only", qqRule.Targets.All(t => t.Sub.EndsWith("Cache", StringComparison.OrdinalIgnoreCase) || t.Sub.EndsWith("GPUCache", StringComparison.OrdinalIgnoreCase)));
+var zoomRule = rules.First(r => r.Id == "app.zoom.cache");
+Check("zoom-no-db-targets", zoomRule.Targets.All(t => !t.Sub.Equals("data", StringComparison.OrdinalIgnoreCase)));
 
 // ============ 7b. MFT 区段表与扫描完整性（v0.3.1 漏扫修复） ============
 Console.WriteLine("[MFT-Extents]");

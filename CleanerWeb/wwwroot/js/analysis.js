@@ -12,6 +12,7 @@ window.AnalysisView = (function () {
     rootShowAll: false, // 根级文件截断是否已放开（v0.2.8 防护）
     selected: null,     // {path, isDir}
     compareOpen: true,  // 对比区展开态（v0.2.5）
+    residueOpen: true,  // 残留全景区展开态（v0.3.6）
     bigOnly: false,
     extFilter: null,
     treemapItems: [],
@@ -57,6 +58,7 @@ window.AnalysisView = (function () {
       <span class="an-route" id="anRoute">${cur.hasResult ? esc(cur.routeNote) : '选一个盘，点「开始分析」。管理员身份下 NTFS 盘走 MFT 直读，快得多。'}</span>
     </div>
     <div class="an-compare" id="anCompare" style="display:none"></div>
+    <div class="an-compare" id="anResidue" style="display:none"></div>
     <div class="an-grid">
       <div class="an-panel">
         <div class="p-head">目录占用
@@ -129,7 +131,7 @@ window.AnalysisView = (function () {
       try { const r = await B.call('analysis.setSort', { key: th.dataset.k }); A.state.sortKey = r.sortKey; A.state.sortDesc = r.sortDesc; if (A.rootEntry) A.rootEntry.dirRows = r.children || []; A.rootShowAll = false; paintRoot(); markSort(); } catch (e) { toast(e.message); }
     });
     bindTreemap();
-    if (cur.hasResult) { applyState(cur); loadCompare(); }
+    if (cur.hasResult) { applyState(cur); loadCompare(); loadResidue(); }
     else { A.rootEntry = { dirRows: [], fileRows: [] }; A.rootShowAll = false; paintRoot(); }
     // resize 监听只注册一次（v0.2.0.4）：旧写法每次进本页都叠加一个，切换页面
     // 次数越多，一次 resize 触发的树图刷新（桥接往返）就越多。
@@ -154,6 +156,7 @@ window.AnalysisView = (function () {
       applyState(st);
       await loadFilesAndExts();
       loadCompare();
+      loadResidue();
       toast('分析完成。');
     } catch (e) {
       if (e.message !== '已取消。') toast('分析出错：' + e.message);
@@ -253,6 +256,35 @@ window.AnalysisView = (function () {
       </div>
     </div>`;
     $('#cmpToggle').onclick = () => { A.compareOpen = !A.compareOpen; loadCompare(); };
+  }
+
+  // ---------------- 残留全景（v0.3.6） ----------------
+  // 整盘直读 MFT 时顺带盘点到的已删文件残留：纯只读报告——这里只有数字
+  // 和分布，没有、也不提供任何针对残留的动作。非整盘 MFT 路线没有这份
+  // 数据（hasData=false），整节不出现。
+  async function loadResidue() {
+    const box = $('#anResidue');
+    if (!box) return;
+    if (!A.state || !A.state.hasResult) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    let r;
+    try { r = await B.call('analysis.residue'); }
+    catch (e) { box.style.display = 'none'; return; }
+    if (!r || !r.hasData) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = '';
+    const rows = (r.dirs || []).map((d) => `<tr>
+        <td class="nm-cell"><span class="nm"><span title="${esc(d.path)}">${esc(d.path)}</span></span></td>
+        <td class="cmp-trans">${d.fileCount} 个文件</td>
+        <td class="num">${esc(d.sizeText)}</td></tr>`).join('');
+    box.innerHTML = `
+    <div class="an-panel cmp-panel">
+      <div class="p-head">已删文件残留<span class="cmp-dates">只读盘点 · 来自主文件表（MFT）记录</span>
+        <span class="right"><button class="btn small" id="resToggle">${A.residueOpen ? '收起' : '展开'}</button></span></div>
+      <div class="cmp-body" ${A.residueOpen ? '' : 'style="display:none"'}>
+        <div class="cmp-note" style="color:var(--muted)">文件被删掉后，它在主文件表里的记录不会立刻消失——名字、所在文件夹、大小都还留着，直到这条记录被新文件复用。下面是这次分析顺带盘点到的残留：共 ${r.totalEntries} 条（文件 ${r.fileCount} 个、文件夹 ${r.dirCount} 个），其中留有大小的合计 ${esc(r.knownSizeText)}${r.unknownSizeCount ? `；另有 ${r.unknownSizeCount} 个文件大小未知，没算进这个合计` : ''}。这些记录占的空间会由系统自己逐渐复用，不用处理，这里只是让你心里有数。</div>
+        ${rows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${rows}</tbody></table></div>` : '<div class="cmp-empty">没有可按文件夹分布的残留。</div>'}
+      </div>
+    </div>`;
+    $('#resToggle').onclick = () => { A.residueOpen = !A.residueOpen; loadResidue(); };
   }
 
   // ---------------- 树表 ----------------
@@ -632,6 +664,10 @@ window.AnalysisView = (function () {
       ...searchItems(path),
       { label: '问 AI：这是什么、能不能删', icon: 'chat', action: () => askAiNode(path, isDir) },
       { label: '导出给 AI 分析', icon: 'export', action: () => exportItemReport(path, isDir) },
+      // 缩略图/图标缓存文件专属（v0.3.6）：这类 .db 里塞着一堆小图，可预览内容
+      ...(!isDir && /^(thumbcache|iconcache)(_.+)?\.db$/i.test(baseName(path))
+        ? [{ label: '预览里面的图片', icon: 'image', action: () => previewCacheImages(path) }]
+        : []),
       { sep: true },
       { label: '改名', icon: 'edit', action: () => doRename(path, isDir) },
       { label: '送去清理', icon: 'send', action: () => doSendToClean(path, isDir) },
@@ -658,6 +694,27 @@ window.AnalysisView = (function () {
     try {
       const ai = await B.call('ai.ask', { kind: 'path', path, isDir });
       if (box) box.innerHTML = aiAnswerHtml(ai);
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    }
+  }
+  // 缓存内容预览（v0.3.6）：宿主核验文件身份后抠出内嵌图片，这里只展示。
+  async function previewCacheImages(path) {
+    const root = $('#modalRoot');
+    root.innerHTML = `<div class="modal-mask"><div class="modal wide">
+      <div class="modal-h">${icon('image')}缓存内容预览：${esc(baseName(path))}</div>
+      <div class="modal-b plain"><div id="cpvBody"><div class="ai-note">正在读取这个缓存文件…</div></div></div>
+      <div class="modal-f"><button class="btn primary" data-act="close">关闭</button></div>
+    </div></div>`;
+    const close = () => { root.innerHTML = ''; };
+    $('[data-act="close"]', root).onclick = close;
+    $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(); });
+    const box = $('#cpvBody', root);
+    try {
+      const r = await B.call('analysis.cachePreview', { path });
+      if (!box) return;
+      const imgs = (r.images || []).map((src) => `<img src="${src}" alt="" style="width:96px;height:96px;object-fit:contain;background:rgba(127,127,127,.12);border:1px solid var(--border);border-radius:8px">`).join('');
+      box.innerHTML = `<div class="ai-note">${esc(r.note)}</div>` + (imgs ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">${imgs}</div>` : '');
     } catch (e) {
       if (box) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
     }

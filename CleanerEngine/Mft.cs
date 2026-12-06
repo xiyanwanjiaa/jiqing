@@ -129,6 +129,9 @@ public static class MftParser
         /// <summary>记录头 +32 的基础记录引用（低 48 位）；0 或指向自身 = 本记录即基础记录。</summary>
         public long BaseRecordRef;
         public bool IsDirectory;
+        /// <summary>记录头未使用标志（v0.3.6 残留全景）：仅 allowDeleted 解析路径置位，
+        /// 活记录流程永不产出这种片段（未使用记录在主流程按 NotInUse 拒绝）。</summary>
+        public bool IsDeleted;
         public bool HasFileName;
         public string BestName = "";
         public long ParentRecord = -1;
@@ -192,8 +195,11 @@ public static class MftParser
     /// <summary>
     /// 逐记录解析出片段：签名/USA/未使用按 reject 报明；无 $FILE_NAME 的记录
     /// （扩展记录等）reject=NoFileName 但片段照常返回，供组装阶段拼合消费。
+    /// allowDeleted（v0.3.6 残留全景，只读统计专用）：未使用记录不再按
+    /// NotInUse 拒绝、照常解析属性并在片段上标 IsDeleted；签名/USA 校验
+    /// 不放宽（撕裂/损坏的记录宁可不收）。默认 false，活记录流程行为不变。
     /// </summary>
-    internal static RecordFragment? ParseFragment(ReadOnlySpan<byte> record, long recordNumber, out MftReject reject)
+    internal static RecordFragment? ParseFragment(ReadOnlySpan<byte> record, long recordNumber, out MftReject reject, bool allowDeleted = false)
     {
         var buf = FixupCopy(record, out reject);
         if (buf == null) return null;
@@ -201,9 +207,9 @@ public static class MftParser
         ushort flags = BitConverter.ToUInt16(buf, 22);
         bool inUse = (flags & 0x01) != 0;
         bool isDir = (flags & 0x02) != 0;
-        if (!inUse) { reject = MftReject.NotInUse; return null; }
+        if (!inUse && !allowDeleted) { reject = MftReject.NotInUse; return null; }
 
-        var frag = new RecordFragment { RecordNumber = recordNumber, IsDirectory = isDir };
+        var frag = new RecordFragment { RecordNumber = recordNumber, IsDirectory = isDir, IsDeleted = !inUse };
         if (buf.Length >= 40)
             frag.BaseRecordRef = BitConverter.ToInt64(buf, 32) & 0x0000FFFFFFFFFFFFL;
         string? bestName = null; int bestNsRank = int.MaxValue; long parent = -1;
@@ -601,8 +607,35 @@ public static class MftParser
         return content;
     }
 
+    /// <summary>
+    /// 残留全景的已删记录收集（v0.3.6）：主流程按 NotInUse 拒绝的槽，用
+    /// allowDeleted 重解析一次——有 $FILE_NAME 且是基础记录形态（基础引用
+    /// 为 0 或指向自身）才收；大小只认本记录自己的 $DATA 段（不跨记录拼合，
+    /// 已删文件的扩展记录多半已被复用，拼了反而是编造数字），没有 $DATA 段
+    /// 的如实标 HasSize=false。纯旁路：不影响主流程的任何计数与产出。
+    /// </summary>
+    private static void CollectDeleted(ReadOnlySpan<byte> record, long recordNumber, long clusterSize, List<DeletedMftRecord> sink)
+    {
+        var frag = ParseFragment(record, recordNumber, out _, allowDeleted: true);
+        if (frag == null || !frag.HasFileName) return;
+        if (frag.BaseRecordRef != 0 && frag.BaseRecordRef != frag.RecordNumber) return;
+        var item = new DeletedMftRecord
+        {
+            RecordNumber = frag.RecordNumber,
+            Name = frag.BestName,
+            ParentRecord = frag.ParentRecord,
+            IsDirectory = frag.IsDirectory
+        };
+        if (frag.DataSegments.Count > 0)
+        {
+            item.HasSize = true;
+            item.Size = AggregateSegments(frag.DataSegments, clusterSize).Size;
+        }
+        sink.Add(item);
+    }
+
     /// <summary>从 MFT 流顺序读出全部在用条目（连续流，仅供单测与小卷）。逐槽出片段后统一组装（v0.3.2 拼合）。</summary>
-    public static List<MftEntry> ReadAll(Stream stream, int recordSize = 1024, MftScanStats? stats = null, int clusterSize = 4096)
+    public static List<MftEntry> ReadAll(Stream stream, int recordSize = 1024, MftScanStats? stats = null, int clusterSize = 4096, List<DeletedMftRecord>? deletedSink = null)
     {
         var fragments = new List<RecordFragment>();
         var buffer = new byte[recordSize];
@@ -619,7 +652,12 @@ public static class MftParser
             if (read < recordSize) break;
             var frag = ParseFragment(buffer, recNo, out var reject);
             if (frag != null) fragments.Add(frag);
-            else stats?.Tally(reject, null); // 硬拒绝（签名/USA/未使用/过短）在收集点当场结算；其余槽由组装统一结算
+            else
+            {
+                stats?.Tally(reject, null); // 硬拒绝（签名/USA/未使用/过短）在收集点当场结算；其余槽由组装统一结算
+                if (reject == MftReject.NotInUse && deletedSink != null)
+                    CollectDeleted(buffer, recNo, clusterSize, deletedSink);
+            }
             recNo++;
         }
         return AssembleEntries(fragments, clusterSize, stats);
@@ -630,7 +668,7 @@ public static class MftParser
     /// $MFT 内的字节偏移推算（与区段在盘上的位置无关）。这是修复漏扫的主通道：
     /// 旧实现把 $MFT 当连续字节线性读，第二区段起全是别的文件的数据、整片丢失。
     /// </summary>
-    public static List<MftEntry> ReadViaRuns(Stream volume, IReadOnlyList<MftRun> runs, int bytesPerCluster, int recordSize, long validBytes, MftScanStats? stats = null)
+    public static List<MftEntry> ReadViaRuns(Stream volume, IReadOnlyList<MftRun> runs, int bytesPerCluster, int recordSize, long validBytes, MftScanStats? stats = null, List<DeletedMftRecord>? deletedSink = null)
     {
         var fragments = new List<RecordFragment>();
         if (stats != null) stats.ExtentCount = runs.Count;
@@ -666,7 +704,12 @@ public static class MftParser
                     long recNo = (mftStartByte + done + (long)i * recordSize) / recordSize;
                     var frag = ParseFragment(new ReadOnlySpan<byte>(buffer, i * recordSize, recordSize), recNo, out var reject);
                     if (frag != null) fragments.Add(frag);
-                    else stats?.Tally(reject, null); // 硬拒绝当场结算；可组装槽（None/NoFileName）由组装统一结算
+                    else
+                    {
+                        stats?.Tally(reject, null); // 硬拒绝当场结算；可组装槽（None/NoFileName）由组装统一结算
+                        if (reject == MftReject.NotInUse && deletedSink != null)
+                            CollectDeleted(new ReadOnlySpan<byte>(buffer, i * recordSize, recordSize), recNo, bytesPerCluster, deletedSink);
+                    }
                 }
                 done += got;
             }
@@ -893,6 +936,14 @@ public static class NtfsMftVolumeReader
     public static List<RawEntry> ReadDrive(string driveRoot) => ReadDrive(driveRoot, null);
 
     public static List<RawEntry> ReadDrive(string driveRoot, MftScanStats? stats)
+        => ReadDrive(driveRoot, stats, null, null);
+
+    /// <summary>
+    /// 带残留全景旁路的整盘读取（v0.3.6）：deletedSink 收已删记录（只读统计，
+    /// 见 MftParser 的 CollectDeleted），liveSink 收组装后的活条目（供残留
+    /// 汇总拼父链目录名）。两个 sink 都可为 null，旧调用方行为逐字不变。
+    /// </summary>
+    public static List<RawEntry> ReadDrive(string driveRoot, MftScanStats? stats, List<DeletedMftRecord>? deletedSink, List<MftEntry>? liveSink)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("MFT 读取仅支持 Windows");
         var letter = char.ToUpperInvariant(PathSafety.Normalize(driveRoot)[0]);
@@ -912,7 +963,8 @@ public static class NtfsMftVolumeReader
 
         long mftStartByte = mftStartLcn * (long)bytesPerCluster;
         var runs = MftParser.ReadMftLayout(volume, mftStartByte, bytesPerCluster, recordSize, stats);
-        var entries = MftParser.ReadViaRuns(volume, runs, bytesPerCluster, recordSize, mftValid, stats);
+        var entries = MftParser.ReadViaRuns(volume, runs, bytesPerCluster, recordSize, mftValid, stats, deletedSink);
+        if (liveSink != null) liveSink.AddRange(entries);
         return MftParser.ToRawEntries(entries, driveRoot);
     }
 }

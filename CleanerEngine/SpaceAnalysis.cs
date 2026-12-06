@@ -70,6 +70,9 @@ public sealed class AnalysisResult
     public required TimeSpan Elapsed { get; init; }
     /// <summary>扫描分段计数摘要（MFT 路线时为 MftScanStats.Summary()），供日志与对账留痕。</summary>
     public string? ScanDiagnostics { get; set; }
+    /// <summary>已删文件残留汇总（v0.3.6 残留全景）：仅整盘 MFT 路线分析时有值，
+    /// 其余路线/文件夹根为 null（界面整节不出现，不拿空数据充数）。纯只读统计。</summary>
+    public DeletedResidueSummary? DeletedResidue { get; set; }
     public List<ExtensionStat> Extensions { get; } = new();
     public List<FileNode> TopFiles { get; } = new();
     public int SkippedDirs { get; set; }

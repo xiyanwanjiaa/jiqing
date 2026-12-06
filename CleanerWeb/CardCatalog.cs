@@ -218,6 +218,16 @@ public static class CardCatalog
         "app.doubao.update" => "update",
         "app.lghub.depots" => "archive",
         "app.lghub.cache" => "folder",
+        // v0.3.6 吸收批：日志类 doc、远控类 monitor、播放/会议类 video，其余按内容对位
+        "app.powertoys.logs" => "zap",
+        "app.zoom.cache" => "video",
+        "app.obs.logs" => "video",
+        "app.vlc.cache" => "video",
+        "app.teamviewer.logs" or "app.anydesk.logs" => "monitor",
+        "app.dropbox.logs" or "app.googledrive.cache" => "archive",
+        "app.sumatra.cache" or "app.foxit.cache" or "app.libreoffice.cache" => "doc",
+        "app.claudecode.cache" => "code",
+        "app.samsungmagician.cache" => "drive",
         _ => null
     };
 

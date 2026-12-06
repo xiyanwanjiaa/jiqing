@@ -255,6 +255,30 @@ public sealed class CompareDto
     public List<CompareEntryDto> Files { get; set; } = new();
 }
 
+/// <summary>残留分布一行（v0.3.6）：某目录下已删文件的数量与已知大小合计。</summary>
+public sealed class ResidueDirDto
+{
+    public string Path { get; set; } = "";
+    public int FileCount { get; set; }
+    public string SizeText { get; set; } = "";
+}
+
+/// <summary>
+/// 残留全景数据（v0.3.6）：整盘 MFT 路线才有 HasData；其余路线整节不出现。
+/// 纯只读统计——这个 DTO 里没有任何可执行动作的字段，界面也不提供入口。
+/// </summary>
+public sealed class ResidueDto
+{
+    public bool HasData { get; set; }
+    public int TotalEntries { get; set; }
+    public int FileCount { get; set; }
+    public int DirCount { get; set; }
+    /// <summary>已知大小合计的格式化文本（未知大小的文件不在内，单独报数）。</summary>
+    public string KnownSizeText { get; set; } = "";
+    public int UnknownSizeCount { get; set; }
+    public List<ResidueDirDto> Dirs { get; set; } = new();
+}
+
 public sealed class TreemapItemDto
 {
     public string Key { get; set; } = "";
