@@ -55,6 +55,47 @@ public static class SystemSpaceLogic
     /// <summary>组装一行 PagingFiles："C:\pagefile.sys 1024 4096"（托管 = 0 0）。</summary>
     public static string FormatPageFileEntry(PageFileEntry e) => $"{e.Drive}\\pagefile.sys {e.InitialMB} {e.MaxMB}";
 
+    /// <summary>
+    /// 一行原文的归属盘：先剥 NT 命名空间前缀 \??\ 再取盘符（"\??\C:\pagefile.sys"
+    /// 归 C:）；取不到返回 null（这行到底是什么，本函数不猜）。
+    /// </summary>
+    public static string? DriveOfRawLine(string rawLine)
+    {
+        var line = (rawLine ?? "").Trim();
+        if (line.StartsWith(@"\\?\", StringComparison.Ordinal)) line = line[4..];
+        var first = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return first.Length == 0 ? null : DriveOfPath(first[0]);
+    }
+
+    /// <summary>
+    /// F11（v0.3.8.1）：按「改动盘 → 新条目（null = 移除）」把改动并回 PagingFiles 原文行。
+    /// 旧口径是「解析结果整体回写」——解析不了的行（\??\ 前缀、自定义文件名、路径带
+    /// 空格）会被静默抹掉，用户改一个盘、无关盘的配置跟着消失。新口径逐行处置：
+    /// 归属改动盘的行换成新条目（移除则整行丢弃）；其余行——包括解析不了的——
+    /// 一律原文透传；改动盘在原文里没有对应行时，新条目追加到末尾。
+    /// </summary>
+    public static List<string> MergePagingFileLines(IEnumerable<string> rawLines, IReadOnlyDictionary<string, PageFileEntry?> changes)
+    {
+        var pending = new Dictionary<string, PageFileEntry?>(changes, StringComparer.OrdinalIgnoreCase);
+        var outLines = new List<string>();
+        foreach (var raw in rawLines)
+        {
+            var line = (raw ?? "").Trim();
+            if (line.Length == 0) continue;
+            var drive = DriveOfRawLine(line);
+            if (drive != null && pending.TryGetValue(drive, out var replacement))
+            {
+                pending.Remove(drive);
+                if (replacement != null) outLines.Add(FormatPageFileEntry(replacement));
+                continue; // 移除：整行丢弃
+            }
+            outLines.Add(line); // 未改动的盘与读不懂的行：原文透传，一个字不改
+        }
+        foreach (var (drive, entry) in pending)
+            if (entry != null) outLines.Add(FormatPageFileEntry(entry));
+        return outLines;
+    }
+
     /// <summary>自定义大小校验：初始 ≥1 MB、最大 ≥初始、上限 1TB（防单位误填）。</summary>
     public static bool ValidateCustomSize(long initialMB, long maxMB, out string error)
     {

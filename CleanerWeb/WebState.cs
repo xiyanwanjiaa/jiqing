@@ -231,7 +231,11 @@ public static class WebState
 
     public static void SaveSettings()
     {
-        File.WriteAllText(SettingsPath, JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true }));
+        // F22-a（v0.3.8.1）：原子替换（tmp＋Move）——直写中途崩溃会把 settings.json
+        // 写坏，读回时整份设置（含 AI Key 密文、隔离区位置）静默回落默认。
+        var tmp = SettingsPath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(tmp, SettingsPath, overwrite: true);
         Quarantine = new QuarantineStore(Settings.QuarantineRoot);
     }
 

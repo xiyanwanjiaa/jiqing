@@ -24,7 +24,8 @@ window.AnalysisView = (function () {
   };
   // 直属文件直展的渲染防护（v0.2.8）：一个目录直属文件超过这个数（如 System32
   // 数千个），默认只展排序后的前 FILE_LIMIT 个文件行，余下一行「还有 M 个
-  // 文件…」点开全量——数据全在前端手里，放开只是重排重绘，不再走桥接。
+  // 文件…」点开全量。F34（v0.3.8.1）：宿主默认也只回前 FILE_LIMIT 个＋总数，
+  // 点开全量时才拉全量（limit=0），不再每次展开都搬整表。
   const FILE_LIMIT = 200;
 
   function sel() { return A.selected; }
@@ -462,6 +463,7 @@ window.AnalysisView = (function () {
       <div class="cmp-body" ${A.regrowthOpen ? '' : 'style="display:none"'}>
         <div class="cmp-note">这段时间净涨 ${esc(rg.totalGrewText)}${rg.freedText ? `（上次清理放掉约 ${esc(rg.freedText)}，涨回来的主要是下面这些）` : ''}。回涨不等于没清干净——多数是缓存重建、聊天回写这类「活着就会再长」的东西，逐项标了原因和处置。</div>
         ${rg.hibernateRestored ? '<div class="cmp-note" style="color:var(--warn,#d97706)">注意：休眠文件又出现了——多半是快速启动或厂商电源管理把休眠重新打开了，处置见榜里「休眠被重新打开」那项。</div>' : ''}
+        ${rg.note ? `<div class="cmp-note">${esc(rg.note)}</div>` : ''}
         ${rows ? `<div class="cmp-rows">${rows}</div>` : '<div class="cmp-empty">这段时间没有净涨的项，难得。</div>'}
       </div>
     </div>`;
@@ -598,14 +600,14 @@ window.AnalysisView = (function () {
     $('#anUp').disabled = !st.canUp;
     // 根级同样直展（v0.2.8）：子目录行随状态现成，当前目录的直属文件另走
     // localFiles 异步补进来再混排一次（盘根就有 pagefile.sys 这类直属文件）。
-    A.rootEntry = { dirRows: st.children || [], fileRows: [] };
+    A.rootEntry = { dirRows: st.children || [], fileRows: [], fileTotal: 0 };
     A.rootShowAll = false;
     paintRoot();
     markSort();
     refreshTreemap();
     if (st.currentPath) {
-      B.call('analysis.localFiles', { path: st.currentPath }).then((lr) => {
-        if (A.state === st && A.rootEntry) { A.rootEntry.fileRows = lr.rows || []; paintRoot(); }
+      B.call('analysis.localFiles', { path: st.currentPath, limit: FILE_LIMIT }).then((lr) => {
+        if (A.state === st && A.rootEntry) { A.rootEntry.fileRows = lr.rows || []; A.rootEntry.fileTotal = lr.total || 0; paintRoot(); }
       }).catch(() => { /* 取不到直属文件就只显示目录行，不拖累整页 */ });
     }
   }
@@ -646,18 +648,20 @@ window.AnalysisView = (function () {
       : (ka < kb ? -1 : ka > kb ? 1 : 0);
     return desc ? -c : c;
   }
-  function buildLevelRows(dirRows, fileRows, depth, showAll, parentPath) {
+  function buildLevelRows(dirRows, fileRows, depth, showAll, parentPath, fileTotal) {
     const items = [];
     (dirRows || []).forEach((dto) => items.push({ isDir: true, dto }));
     (fileRows || []).forEach((dto) => items.push({ isDir: false, dto }));
     items.sort(cmpItems);
     let hidden = 0;
     let list = items;
-    if (!showAll && (fileRows || []).length > FILE_LIMIT) {
+    // 总数以宿主报的 total 为准（F34）：fileRows 可能只是宿主按大小截的前 FILE_LIMIT 个
+    const totalFiles = (typeof fileTotal === 'number' && fileTotal > 0) ? fileTotal : (fileRows || []).length;
+    if (!showAll && totalFiles > FILE_LIMIT) {
       // 防护：目录行全留，文件行只留混排序里的前 FILE_LIMIT 个，其余收进尾行
       let kept = 0;
       list = items.filter((w) => w.isDir || ++kept <= FILE_LIMIT);
-      hidden = fileRows.length - FILE_LIMIT;
+      hidden = totalFiles - FILE_LIMIT;
     }
     const rows = list.map((w) => w.isDir
       ? rowOf(w.dto, depth)
@@ -668,7 +672,7 @@ window.AnalysisView = (function () {
   function paintRoot() {
     const e = A.rootEntry || { dirRows: [], fileRows: [] };
     const parentPath = A.state && A.state.currentPath ? A.state.currentPath : '';
-    A.rows = buildLevelRows(e.dirRows, e.fileRows, 0, A.rootShowAll, parentPath);
+    A.rows = buildLevelRows(e.dirRows, e.fileRows, 0, A.rootShowAll, parentPath, e.fileTotal);
     paintTree();
   }
   // 父级% 比例条（v0.2.6，对标 WizTree）：数字左边一根按占比填充的细条，
@@ -753,26 +757,32 @@ window.AnalysisView = (function () {
           // 直属文件取不到（权限等）时静默只展目录行，不让整次展开失败。
           const [cr, lr] = await Promise.all([
             B.call('analysis.children', { path: row.dto.path }),
-            B.call('analysis.localFiles', { path: row.dto.path }).catch(() => ({ rows: [] }))
+            B.call('analysis.localFiles', { path: row.dto.path, limit: FILE_LIMIT }).catch(() => ({ rows: [], total: 0 }))
           ]);
-          entry = { dirRows: cr.rows || [], fileRows: lr.rows || [] };
+          entry = { dirRows: cr.rows || [], fileRows: lr.rows || [], fileTotal: lr.total || 0 };
           A.childCache.set(row.dto.path, entry);
         }
         catch (e) { toast(e.message); return; }
       }
-      const kids = buildLevelRows(entry.dirRows, entry.fileRows, row.depth + 1, !!row.showAll, row.dto.path);
+      const kids = buildLevelRows(entry.dirRows, entry.fileRows, row.depth + 1, !!row.showAll, row.dto.path, entry.fileTotal);
       A.rows.splice(i + 1, 0, ...kids);
       row.expanded = true;
     }
     paintTree();
   }
   // 点「还有 M 个文件」尾行：把那一层的文件截断放开、整层重排重绘（v0.2.8）。
-  // 数据（dirRows/fileRows）本来就全在前端缓存里，不再走桥接；该层里已展开的
-  // 子目录会随整层重建收起——这是「显示全部」的明确动作，可接受。
-  function showAllFiles(idx) {
+  // F34 起缓存里可能只是宿主截断版，先拉全量再重建；该层里已展开的子目录
+  // 会随整层重建收起——这是「显示全部」的明确动作，可接受。
+  async function showAllFiles(idx) {
     const row = A.rows[idx];
     if (row.depth === 0) {
-      // 根级尾行：父层就是当前目录，重建整表
+      // 根级尾行：父层就是当前目录；缓存里若只是宿主截断版，先拉全量再重建整表（F34）
+      if (A.rootEntry && A.rootEntry.fileRows.length < (A.rootEntry.fileTotal || 0) && A.state && A.state.currentPath) {
+        try {
+          const lr = await B.call('analysis.localFiles', { path: A.state.currentPath, limit: 0 });
+          A.rootEntry.fileRows = lr.rows || []; A.rootEntry.fileTotal = lr.total || A.rootEntry.fileRows.length;
+        } catch (_) { /* 拉不到全量就用现有截断版展开 */ }
+      }
       A.rootShowAll = true;
       paintRoot();
       return;
@@ -783,8 +793,14 @@ window.AnalysisView = (function () {
     const parent = A.rows[p];
     const entry = A.childCache.get(parent.dto.path);
     if (!entry) return;
+    if (entry.fileRows.length < (entry.fileTotal || 0)) {
+      try {
+        const lr = await B.call('analysis.localFiles', { path: parent.dto.path, limit: 0 });
+        entry.fileRows = lr.rows || []; entry.fileTotal = lr.total || entry.fileRows.length;
+      } catch (_) { /* 拉不到全量就用现有截断版展开 */ }
+    }
     parent.showAll = true;
-    const kids = buildLevelRows(entry.dirRows, entry.fileRows, row.depth, true, parent.dto.path);
+    const kids = buildLevelRows(entry.dirRows, entry.fileRows, row.depth, true, parent.dto.path, entry.fileTotal);
     let end = p + 1;
     while (end < A.rows.length && A.rows[end].depth > parent.depth) end++;
     A.rows.splice(p + 1, end - p - 1, ...kids);

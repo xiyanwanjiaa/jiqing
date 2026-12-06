@@ -130,6 +130,9 @@ public sealed class AnalysisSession
         var cmp = SnapshotDiff.Compare(PreviousSnapshot, CurrentSnapshot);
         if (cmp.RouteChanged)
             dto.RouteNote = $"注：两次扫描方式不同（上次{RouteName(PreviousSnapshot.Route)}、这次{RouteName(CurrentSnapshot.Route)}），个别系统目录的数字可能对不齐，看个大势就行。";
+        if (cmp.CaliberChanged)
+            dto.RouteNote = (dto.RouteNote == null ? "" : dto.RouteNote + " ")
+                + "注：两次扫描的统计口径版本不同（上次那份是旧口径或口径不明），数字对不齐不代表真的涨了，这期对比仅供参考，下次起就同口径了。";
         dto.DirTotal = cmp.Dirs.Count;
         dto.FileTotal = cmp.Files.Count;
         dto.Dirs = cmp.Dirs.Take(40).Select(ToCompareEntry).ToList();
@@ -256,6 +259,8 @@ public sealed class AnalysisSession
         var cmp = SnapshotDiff.Compare(PreviousSnapshot, CurrentSnapshot);
         var report = RegrowthAnalyzer.Build(cmp);
         dto.HasData = true;
+        if (cmp.CaliberChanged)
+            dto.Note = "注：两次扫描的统计口径版本不同，这期回涨数字仅供参考，下次起就同口径了。";
         dto.OldTimeText = LocalTimeText(PreviousSnapshot.TimeUtc);
         dto.NewTimeText = LocalTimeText(CurrentSnapshot.TimeUtc);
         dto.TotalGrewText = Format.Bytes(report.TotalGrewBytes);
@@ -418,9 +423,16 @@ public sealed class AnalysisSession
 
     /// <summary>某目录的直属文件清单（v0.2.8 树内直展的数据来源）：按大小降序，
     /// Pct 以本目录总量为分母——与同级目录行同一分母，前端混排后可对平账。</summary>
-    public List<FileDto> LocalFilesOf(DirNode node)
-        => node.Files.OrderByDescending(f => f.Size)
-            .Select(f => FileDtoOf(f, node.TotalSize > 0 ? f.Size * 100.0 / node.TotalSize : 0)).ToList();
+    /// <summary>F34（v0.3.8.1）：支持「按大小排序后前 limit 个＋总数」——旧口径直属
+    /// 文件全量回传（单目录几万个文件时桥接一次搬整表 JSON，前端实际只展前
+    /// FILE_LIMIT 个）。limit&lt;=0 = 全量（前端点「显示全部」时才拉）。</summary>
+    public (List<FileDto> Items, int Total) LocalFilesOf(DirNode node, int limit = 0)
+    {
+        var sorted = node.Files.OrderByDescending(f => f.Size);
+        var taken = limit > 0 ? sorted.Take(limit) : sorted;
+        return (taken.Select(f => FileDtoOf(f, node.TotalSize > 0 ? f.Size * 100.0 / node.TotalSize : 0)).ToList(),
+                node.Files.Count);
+    }
 
     public DirNode? FindDir(string path)
     {
@@ -778,6 +790,11 @@ public sealed class AnalysisSession
         };
         var item = new ItemScanResult { Rule = rule };
         item.Files.AddRange(hits);
+        // F18（v0.3.8.1）：先清掉上一次的同 Id 送清项——旧口径只 Insert 不清旧，
+        // 历次送清以同一个 ruleId 叠在 LastScan 里，clean.execute 按 ruleId 集合
+        // 匹配会把历次的全捞出来一并执行（用户这次只挑了 A，上次的 B 也跟着清）。
+        // 与 AiService.SendUserFilesToClean 的 RemoveAll 口径对齐。
+        WebState.LastScan.RemoveAll(i => i.Rule.Id == "manual.analysis");
         WebState.LastScan.Insert(0, item);
         return new OpResult(true);
     }
@@ -924,6 +941,8 @@ public sealed class AnalysisSession
         sb.AppendLine();
         if (cmp.RouteChanged)
             sb.AppendLine($"（注：两次扫描方式不同，上次是{RouteName(PreviousSnapshot.Route)}、这次是{RouteName(CurrentSnapshot.Route)}，个别系统目录的数字可能有出入。）");
+        if (cmp.CaliberChanged)
+            sb.AppendLine("（注：两次扫描的统计口径版本不同，这期对比仅供参考，数字对不齐不代表真的涨了。）");
         sb.AppendLine("请结合这段对比帮我看看：这段时间什么在变大、涨势是否正常。");
         var grewDirs = cmp.Dirs.Where(c => c.Delta > 0).Take(10).ToList();
         if (grewDirs.Count > 0)

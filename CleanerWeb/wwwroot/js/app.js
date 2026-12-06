@@ -820,6 +820,11 @@ const BRAND_TILES = {
   firefox: ['#FF7139', 'F'], brave: ['#FB542B', 'B'], vivaldi: ['#EF3939', 'V'], chromium: ['#5B8DEF', 'C'],
   jianying: ['#161823', '剪'], capcut: ['#161823', 'C'], vscode: ['#007ACC', 'V']
 };
+// 图标缓存上限（F23，v0.3.8.1）：三张 Map 旧口径只增不减，长会话浏览大量
+// exe 后内存缓慢膨胀。Map 按插入序迭代，超限删最旧的即可（近似 LRU）。
+function trimIconCache(map, cap) {
+  while (map.size > cap) map.delete(map.keys().next().value);
+}
 const appIconCache = new Map();
 async function hydrateAppIcons(root) {
   const els = $$('.c-ic[data-appkey]', root || document).filter((el) => !el.dataset.done);
@@ -832,6 +837,7 @@ async function hydrateAppIcons(root) {
       (r.items || []).forEach((it) => appIconCache.set(it.key, it.data || null));
     } catch (_) { /* 取图标失败静默走兜底 */ }
     missing.forEach((k) => { if (!appIconCache.has(k)) appIconCache.set(k, null); });
+    trimIconCache(appIconCache, 256);
   }
   els.forEach((el) => {
     el.dataset.done = '1';
@@ -866,6 +872,7 @@ async function hydrateFileIcons(root) {
     } catch (_) { /* 取图标失败静默走兜底 */ }
     chunk.forEach((c) => { if (!fileIconCache.has(c.key)) fileIconCache.set(c.key, null); });
   }
+  trimIconCache(fileIconCache, 1024);
   els.forEach((el) => {
     el.dataset.done = '1';
     const data = fileIconCache.get(el.dataset.fkey);
@@ -895,6 +902,7 @@ async function hydrateFolderIcons(root) {
     } catch (_) { /* 静默走兜底 */ }
     chunk.forEach((c) => { if (!folderIconCache.has(c.key)) folderIconCache.set(c.key, null); });
   }
+  trimIconCache(folderIconCache, 1024);
   els.forEach((el) => {
     el.dataset.done = '1';
     const data = folderIconCache.get(el.dataset.fkey);
@@ -937,6 +945,7 @@ function selbarHtml() {
     <button class="btn small" id="btnSelAll">全选可清</button>
     <button class="btn small" id="btnSelNone">清空选择</button>
     <button class="btn primary" id="btnClean" ${S.cleaning ? 'disabled' : ''}>${icon('trash')}${S.home && S.home.dryRun ? '演习清理选中项' : '清理选中项'}</button>
+    ${S.cleaning ? '<button class="btn small" id="btnCleanCancel">取消清理</button>' : ''}
     <span class="progress-line" id="cleanProg"></span>
   </div>`;
 }
@@ -944,6 +953,7 @@ function bindSelbar(view) {
   const all = $('#btnSelAll', view); if (all) all.onclick = () => { allRows().forEach((x) => { if (x.row.canCheck) S.checked.add(x.row.ruleId); }); refreshCardsAndBar(); };
   const none = $('#btnSelNone', view); if (none) none.onclick = () => { S.checked.clear(); refreshCardsAndBar(); };
   const clean = $('#btnClean', view); if (clean) clean.onclick = doClean;
+  const cc = $('#btnCleanCancel', view); if (cc) cc.onclick = () => B.call('clean.cancel');
 }
 
 async function doScan() {
@@ -1151,7 +1161,7 @@ async function doClean() {
   });
   if (!ok) return;
   S.cleaning = true;
-  const btn = $('#btnClean'); if (btn) btn.disabled = true;
+  refreshCardsAndBar(); // 重渲染选择栏：清理钮禁用＋「取消清理」钮出现（F13）
   try {
     const report = await B.call('clean.execute', { ruleIds: sel.map((r) => r.ruleId) });
     S.report = report;
@@ -1159,7 +1169,8 @@ async function doClean() {
     S.home = await B.call('app.getHome');
     toast(h.dryRun ? '演习清理完成。' : '清理完成。');
   } catch (e) {
-    if (S.view === 'home') await alertDlg('极清', '清理出错：' + e.message);
+    if (e.message && e.message.startsWith('清理已取消')) toast(e.message);
+    else if (S.view === 'home') await alertDlg('极清', '清理出错：' + e.message);
   } finally {
     S.cleaning = false;
     if (S.view === 'home') renderHome();
@@ -1729,6 +1740,7 @@ async function loadCamBox(noAdmin, ep) {
 // 外链（项目地址/检查更新）一律走宿主 app.openUrl → 系统默认浏览器打开；
 // 检查更新纯手动——点一下才开浏览器，程序没有任何后台自动检查更新的行为。
 const RELEASE_NOTES = [
+  ['v0.3.8.1', '补课版：新增 8 条规则（共 159 条）——Dropbox 缓存、TeamViewer 本地缓存、Riot 崩溃报告、Photoshop 缓存与日志、iTunes 缓存库、微软商店状态缓存、Office 遥测缓存、操作中心缓存，全是评论区与开源社区双处对过路径才收的。再把去年 12 月代码审计攒下的老账清了一批：还原隔离文件改成先验哈希再落地（副本坏了先拦住、不往原路径放）；页面文件改设置时认不出的原有条目原样保留，不再被顺手抹掉；清理过程能中途取消了，也不会被重复点出两轮来；空间对比补了统计口径版本提示（旧快照口径不同会明说仅供参考）；设置与隔离清单改成原子写入，写一半断电也不坏账。'],
   ['v0.3.8.0', '这一版专治「清了还是满」：空间分析新增「空间对账单」——把盘的已用逐项拆开（顶层文件夹、卷影存储、休眠/页面文件、元数据差额），文件夹加起来对不上的那一半到底是谁，一张账摆平；新增「回涨榜」——清完又涨回来的逐项标原因（缓存重建、聊天回写、休眠被重新打开……）和处置，不再是「治标不治本」。新增「删不掉会诊」页：查占用、查旧账户权限异常，给分级处置，绝不强杀进程。系统空间页补「卷影总账」：按卷列卷影占用与上限，上限可调（走系统命令、强确认）。残留识别新增「重装失败会诊」：CAD/Keil/SolidWorks/Veeam 这类卸不净的，文件夹侧归极清清、注册侧指官方出路。规则 149 → 151 条：WPS 云文档本地副本只报告（副本与本地独有分不清，不给删除入口）；QQ 拼音词库旧备份可清了（每 6 小时备份一份、旧的从不删的那个老毛病，只收时间戳备份、永远留最新 2 份）。'],
   ['v0.3.7.9', '新增 6 条规则（共 149 条）：腾讯会议、DaVinci Resolve、万兴喵影的日志可以清了（只收日志子目录，达芬奇不碰缓存与工程，喵影的临时文件挨着文档、定了二档加 30 天门槛）；iPhone/iPad 备份、Ollama 本地模型、剪映草稿这三项大的只报告大小、不给删除入口——都是你的数据，想清报告里写了正道。权限记录日志（CAM）专项清理补了收尾校验：清完确认系统服务真的重新跑起来了，没起来会明确提醒你重启电脑。'],
   ['v0.3.7.8', '探活全异步：所有查看磁盘状态的动作改走后台探活＋缓存，界面任何时候都不再等盘回应——修掉个别机器上（如挂着未就绪的网络盘/映射盘时）启动要多开几次、系统空间页读取超时的问题；探不通的盘会被记下来，几分钟内不重复去问，它恢复了又会自动认出来。'],
@@ -1738,7 +1750,6 @@ const RELEASE_NOTES = [
   ['v0.3.7.4', '再修切页假死：空间分析页改骨架先行（页面先立住、数据后台分段到达）；分析会话门加超时与持门者留痕，任何一步卡住都降级为空态并在日志里点名；目录占用/占用图支持双击放大；空间对比两榜改上下堆叠全宽，数值不再贴边裁切。'],
   ['v0.3.7.3', '修切页假死：空间分析页激活路径全面异步化（整树取色改一遍聚合、桥接重活离开 UI 线程、异步装载加代际校验）；新增「关于」页；空间分析页排版收口（窄宽堆叠、表格列可收缩、占用图随面板尺寸重排）。'],
   ['v0.3.7.1', '修残留识别页假死（整树收集改后台＋可取消＋进度）；全站图标线宽统一；盘点导出丢数修复。'],
-  ['v0.3.7.0', '修系统空间 VolumeCache 崩溃（系统处理器改子进程隔离）；新增「一键询问 AI」全盘只读盘点；新增 Dell 恢复快照报告项、游戏转储规则、权限记录日志膨胀专项体检。'],
 
 ];
 function renderAbout() {

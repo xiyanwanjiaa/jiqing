@@ -133,34 +133,36 @@ public static class SystemSpace
             throw new Exception("改页面文件需要管理员权限：先用左侧的「以管理员身份重启」，再回来改。");
         drive = (drive ?? "").Trim().TrimEnd('\\').ToUpperInvariant();
         if (drive.Length != 2 || drive[1] != ':') throw new Exception("盘符不对。");
-        var current = SystemSpaceLogic.ParsePageFileEntries(ReadPagingFilesRaw());
-        var before = current.Count == 0 ? "（一个页面文件都没有）"
-            : string.Join("；", current.Select(SystemSpaceLogic.FormatPageFileEntry));
+        // F11（v0.3.8.1）：回写以注册表原文行为底，只动目标盘那一行——解析不了的
+        // 行（\??\ 前缀、自定义文件名、路径带空格）原样透传，不再被整体回写抹掉。
+        // 历史里的「原设置」也记原文，照着能一字不差改回来。
+        var rawLines = ReadPagingFilesRaw();
+        var before = rawLines.Length == 0 ? "（一个页面文件都没有）" : string.Join("；", rawLines);
 
-        List<SystemSpaceLogic.PageFileEntry> next;
+        SystemSpaceLogic.PageFileEntry? change;
         string changeDesc;
         switch (mode)
         {
             case "managed":
-                next = SystemSpaceLogic.SetEntry(current, new SystemSpaceLogic.PageFileEntry(drive, 0, 0));
+                change = new SystemSpaceLogic.PageFileEntry(drive, 0, 0);
                 changeDesc = $"{drive} 盘页面文件改为系统托管";
                 break;
             case "custom":
                 if (!SystemSpaceLogic.ValidateCustomSize(initialMB, maxMB, out var verr)) throw new Exception(verr);
-                next = SystemSpaceLogic.SetEntry(current, new SystemSpaceLogic.PageFileEntry(drive, initialMB, maxMB));
+                change = new SystemSpaceLogic.PageFileEntry(drive, initialMB, maxMB);
                 changeDesc = $"{drive} 盘页面文件改为自定义：初始 {initialMB} MB、最大 {maxMB} MB";
                 break;
             case "none":
-                next = SystemSpaceLogic.RemoveEntry(current, drive);
+                change = null;
                 changeDesc = $"{drive} 盘不再放页面文件";
                 break;
             default:
                 throw new Exception("未知的设置方式。");
         }
-        if (next.Count == 0)
+        var lines = SystemSpaceLogic.MergePagingFileLines(rawLines,
+            new Dictionary<string, SystemSpaceLogic.PageFileEntry?> { [drive] = change }).ToArray();
+        if (lines.Length == 0)
             throw new Exception("不能把所有盘的页面文件都去掉：Windows 至少要留一个页面文件（不然部分程序会崩、蓝屏时也生成不了转储）。极清不提供彻底关闭页面文件——想腾空间可以把页面文件移到别的盘，或者改小自定义大小。");
-
-        var lines = next.Select(SystemSpaceLogic.FormatPageFileEntry).ToArray();
         try
         {
             using var k = Registry.LocalMachine.OpenSubKey(MemoryKey, writable: true)

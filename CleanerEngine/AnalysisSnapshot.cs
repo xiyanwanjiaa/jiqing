@@ -13,6 +13,18 @@ public sealed class AnalysisSnapshot
     public const int CurrentVersion = 1;
 
     public int Version { get; set; } = CurrentVersion;
+
+    /// <summary>
+    /// 扫描口径版本（F15，v0.3.8.1）：Route 只区分 MFT/遍历，区分不了「同为 MFT
+    /// 但大小拼合/计数口径变过」——v0.3.1 漏扫修复前后就是同 Route 两套口径，
+    /// 直接对比会把漏扫的那部分全报成暴涨。本字段是扫描器语义版本：0 = 本字段
+    /// 引入前落盘的老快照（口径无从证明，按未知对待）；此后每次扫描口径变更
+    /// （拼合/计数/归属口径）必须把 CurrentCaliber +1。两份快照口径不同 →
+    /// 对比降级为「仅供参考」，与 RouteChanged 同级提示。
+    /// </summary>
+    public const int CurrentCaliber = 1;
+    public int Caliber { get; set; }
+
     /// <summary>盘根路径（归一化形态，如 C:\）。</summary>
     public string Drive { get; set; } = "";
     public DateTime TimeUtc { get; set; }
@@ -57,6 +69,7 @@ public static class AnalysisSnapshotBuilder
         {
             Drive = PathSafety.Normalize(drive),
             TimeUtc = timeUtc,
+            Caliber = AnalysisSnapshot.CurrentCaliber,
             Route = result.Route.ToString(),
             TotalSize = root.TotalSize,
             FileCount = root.FileCount,
@@ -99,6 +112,8 @@ public sealed class SnapshotComparison
     /// 不等于不存在，所以 Added 只表示「上次榜里没有它」。</summary>
     public required List<SnapChange> Files { get; init; }
     public bool RouteChanged => !string.Equals(Old.Route, New.Route, StringComparison.OrdinalIgnoreCase);
+    /// <summary>扫描口径版本不同（F15）：含「老快照口径未知（0）vs 现行口径」。</summary>
+    public bool CaliberChanged => Old.Caliber != New.Caliber;
 }
 
 /// <summary>两份快照的对比计算（纯函数，可测）。大小没变的项不进结果。</summary>

@@ -35,6 +35,10 @@ public sealed class MftScanStats
     public long NotInUse { get; set; }
     public long NoFileName { get; set; }
     public long SparseSlots { get; set; }
+    /// <summary>USA 头不可用、未做扇区尾校验就放行的记录数（F29）：非 0 时这批记录的可信度打折。</summary>
+    public long UsaSkipped { get; set; }
+    /// <summary>父链超过深度上限、被挂到根下的条目数（F28）：非 0 时这些条目的位置归属不准。</summary>
+    public long PathsHungToRoot { get; set; }
     public int ExtentCount { get; set; }
     public bool UsedAttributeList { get; set; }
     public int AttrListSegmentsMissed { get; set; }
@@ -88,6 +92,8 @@ public sealed class MftScanStats
     public string Summary()
         => $"MFT 扫描计数：区段 {ExtentCount}，记录槽 {TotalSlots}，解析成功 {Parsed}（文件 {Files} / 目录 {Dirs}），"
            + $"未使用 {NotInUse}，签名不符 {BadSignature}，USA 校验失败 {UsaMismatch}，无文件名 {NoFileName}，稀疏槽 {SparseSlots}"
+           + (UsaSkipped > 0 ? $"，USA 未校验放行 {UsaSkipped}" : "")
+           + (PathsHungToRoot > 0 ? $"，父链超深挂根 {PathsHungToRoot}" : "")
            + (UsedAttributeList ? "，区段表经 $ATTRIBUTE_LIST 拼合" : "")
            + (AttrListSegmentsMissed > 0 ? $"，属性列表区段未能定位 {AttrListSegmentsMissed} 段" : "")
            + $"；大小拼合 {DataMergedFiles} 个文件（比旧单记录口径多找回 {MergeGainBytes} 字节，拼合扩展记录 {MergedExtensionRecords} 条），"
@@ -132,6 +138,8 @@ public static class MftParser
         /// <summary>记录头未使用标志（v0.3.6 残留全景）：仅 allowDeleted 解析路径置位，
         /// 活记录流程永不产出这种片段（未使用记录在主流程按 NotInUse 拒绝）。</summary>
         public bool IsDeleted;
+        /// <summary>USA 头不可用、未做扇区尾校验就放行的记录（F29）：解析照常，可信度打折，组装时计数。</summary>
+        public bool UsaSkipped;
         public bool HasFileName;
         public string BestName = "";
         public long ParentRecord = -1;
@@ -201,7 +209,7 @@ public static class MftParser
     /// </summary>
     internal static RecordFragment? ParseFragment(ReadOnlySpan<byte> record, long recordNumber, out MftReject reject, bool allowDeleted = false)
     {
-        var buf = FixupCopy(record, out reject);
+        var buf = FixupCopy(record, out reject, out var usaSkipped);
         if (buf == null) return null;
 
         ushort flags = BitConverter.ToUInt16(buf, 22);
@@ -209,7 +217,7 @@ public static class MftParser
         bool isDir = (flags & 0x02) != 0;
         if (!inUse && !allowDeleted) { reject = MftReject.NotInUse; return null; }
 
-        var frag = new RecordFragment { RecordNumber = recordNumber, IsDirectory = isDir, IsDeleted = !inUse };
+        var frag = new RecordFragment { RecordNumber = recordNumber, IsDirectory = isDir, IsDeleted = !inUse, UsaSkipped = usaSkipped };
         if (buf.Length >= 40)
             frag.BaseRecordRef = BitConverter.ToInt64(buf, 32) & 0x0000FFFFFFFFFFFFL;
         string? bestName = null; int bestNsRank = int.MaxValue; long parent = -1;
@@ -352,6 +360,10 @@ public static class MftParser
     /// </summary>
     internal static List<MftEntry> AssembleEntries(IReadOnlyList<RecordFragment> fragments, long clusterSize, MftScanStats? stats)
     {
+        // F29：USA 未校验放行的片段计数（片段层是唯一能看见这个标记的地方）
+        if (stats != null)
+            foreach (var f in fragments)
+                if (f.UsaSkipped) stats.UsaSkipped++;
         var byRec = new Dictionary<long, RecordFragment>();
         foreach (var f in fragments) byRec[f.RecordNumber] = f;
         var consumed = new HashSet<long>();
@@ -451,10 +463,15 @@ public static class MftParser
         return entries;
     }
 
-    /// <summary>签名校验＋USA 修正，返回可解析的记录副本；失败时 reject 说明原因。</summary>
-    private static byte[]? FixupCopy(ReadOnlySpan<byte> record, out MftReject reject)
+    /// <summary>签名校验＋USA 修正，返回可解析的记录副本；失败时 reject 说明原因。
+    /// usaSkipped（F29，v0.3.8.1）：USA 头不可用（usaCount&lt;2 或越界）时旧口径是
+    /// 静默放行——记录带着未修复的扇区尾字节进解析，撕裂记录可能蒙混过关且账上
+    /// 无痕。新口径照常放行（不扩大拒绝面），但把「没做成 USA 校验」标出来，
+    /// 由组装阶段计入 stats.UsaSkipped，对账时看得见这批记录的可信度打了折。</summary>
+    private static byte[]? FixupCopy(ReadOnlySpan<byte> record, out MftReject reject, out bool usaSkipped)
     {
         reject = MftReject.None;
+        usaSkipped = false;
         if (record.Length < 512) { reject = MftReject.TooShort; return null; }
         if (record[0] != (byte)'F' || record[1] != (byte)'I' || record[2] != (byte)'L' || record[3] != (byte)'E')
         { reject = MftReject.BadSignature; return null; }
@@ -462,6 +479,7 @@ public static class MftParser
         var buf = record.ToArray();
         int usaOffset = BitConverter.ToUInt16(buf, 4);
         int usaCount = BitConverter.ToUInt16(buf, 6); // 含序列号本身
+        if (usaCount < 2 || usaOffset + usaCount * 2 > buf.Length) usaSkipped = true;
         if (usaCount >= 2 && usaOffset + usaCount * 2 <= buf.Length)
         {
             ushort seq = BitConverter.ToUInt16(buf, usaOffset);
@@ -528,7 +546,7 @@ public static class MftParser
         attrListRuns = new List<MftRun>();
         attrListDataSize = 0;
         endLcn = startLcn;
-        var buf = FixupCopy(record, out _);
+        var buf = FixupCopy(record, out _, out _);
         if (buf == null) return false;
         long lcnCursor = startLcn;
 
@@ -693,23 +711,33 @@ public static class MftParser
                 continue;
             }
             volume.Seek(run.StartLcn * (long)bytesPerCluster, SeekOrigin.Begin);
-            long done = 0;
-            while (done < toReadTotal)
+            // F30（v0.3.8.1）：按记录对齐的结转读——旧口径拿「本块读到的字节数」直接
+            // 推进，流一旦短读（got 不是 recordSize 整数倍），残尾被吞、后续记录
+            // 全部错位成片 BadSignature，与漏扫同形难分辨。新口径：工作缓冲尾部
+            // 不满一条记录的残尾结转到下一块头部拼齐，记录边界永远对齐；
+            // 区段末尾不足一条的残数（本就不是完整记录）照旧丢弃。
+            long readTotal = 0;   // 已从卷上读走的字节
+            long parsedTotal = 0; // 已拼成整记录消费的字节
+            int fill = 0;         // buffer 里待消费的字节（< recordSize 的残尾＋新读入）
+            while (readTotal < toReadTotal)
             {
                 ct.ThrowIfCancellationRequested();
-                int want = (int)Math.Min(buffer.Length, toReadTotal - done);
+                int want = (int)Math.Min(buffer.Length - fill, toReadTotal - readTotal);
+                if (want <= 0) break;
                 int got = 0;
                 while (got < want)
                 {
-                    int n = volume.Read(buffer, got, want - got);
+                    int n = volume.Read(buffer, fill + got, want - got);
                     if (n <= 0) break;
                     got += n;
                 }
                 if (got == 0) break;
-                int full = got / recordSize;
+                readTotal += got;
+                fill += got;
+                int full = fill / recordSize;
                 for (int i = 0; i < full; i++)
                 {
-                    long recNo = (mftStartByte + done + (long)i * recordSize) / recordSize;
+                    long recNo = (mftStartByte + parsedTotal + (long)i * recordSize) / recordSize;
                     var frag = ParseFragment(new ReadOnlySpan<byte>(buffer, i * recordSize, recordSize), recNo, out var reject);
                     if (frag != null) fragments.Add(frag);
                     else
@@ -719,7 +747,10 @@ public static class MftParser
                             CollectDeleted(new ReadOnlySpan<byte>(buffer, i * recordSize, recordSize), recNo, bytesPerCluster, deletedSink);
                     }
                 }
-                done += got;
+                int consumed = full * recordSize;
+                parsedTotal += consumed;
+                fill -= consumed;
+                if (fill > 0) Array.Copy(buffer, consumed, buffer, 0, fill); // 残尾挪到头部，等下一块拼齐
             }
         }
         ResolveAttrLists(volume, fragments, bytesPerCluster);
@@ -830,8 +861,11 @@ public static class MftParser
         return null;
     }
 
-    /// <summary>按父引用把条目拼成全路径原始记录（根记录 5 = 卷根）。</summary>
-    public static List<RawEntry> ToRawEntries(IReadOnlyList<MftEntry> entries, string rootPath)
+    /// <summary>按父引用把条目拼成全路径原始记录（根记录 5 = 卷根）。
+    /// F28（v0.3.8.1）：父链深度上限 64 → 512——深层 node_modules、嵌套备份目录
+    /// 在 64 层就会被误挂到根下（位置与占比归属全错）；512 层仍兜得住病态父链
+    /// 环，超限照旧挂根不丢数据，并计入 stats.PathsHungToRoot 让对账看得见。</summary>
+    public static List<RawEntry> ToRawEntries(IReadOnlyList<MftEntry> entries, string rootPath, MftScanStats? stats = null)
     {
         var byRec = new Dictionary<long, MftEntry>();
         foreach (var e in entries) byRec[e.RecordNumber] = e;
@@ -841,7 +875,8 @@ public static class MftParser
         {
             if (e.RecordNumber == 5) return PathSafety.Normalize(rootPath);
             if (pathCache.TryGetValue(e.RecordNumber, out var cached)) return cached;
-            if (depth > 64 || !byRec.TryGetValue(e.ParentRecord, out var parent))
+            if (depth > 512) { if (stats != null) stats.PathsHungToRoot++; return PathSafety.Normalize(rootPath) + "\\" + e.Name; }
+            if (!byRec.TryGetValue(e.ParentRecord, out var parent))
                 return PathSafety.Normalize(rootPath) + "\\" + e.Name; // 父链断裂：挂到根下，不丢数据
             var pp = BuildPath(parent, depth + 1);
             var full = pp.TrimEnd('\\') + "\\" + e.Name;
@@ -974,6 +1009,6 @@ public static class NtfsMftVolumeReader
         var runs = MftParser.ReadMftLayout(volume, mftStartByte, bytesPerCluster, recordSize, stats);
         var entries = MftParser.ReadViaRuns(volume, runs, bytesPerCluster, recordSize, mftValid, stats, deletedSink, ct);
         if (liveSink != null) liveSink.AddRange(entries);
-        return MftParser.ToRawEntries(entries, driveRoot);
+        return MftParser.ToRawEntries(entries, driveRoot, stats);
     }
 }

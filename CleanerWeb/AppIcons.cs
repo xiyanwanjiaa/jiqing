@@ -85,26 +85,56 @@ public static class AppIcons
         return data;
     }
 
+    /// <summary>落盘图标的出处记录（F23）：提取时把源 exe 路径＋修改时间＋大小记下，
+    /// 下次读盘前先对这三样——exe 换了版本（图标多半也换了）就重取，不再永远显旧图。</summary>
+    private sealed class IconMeta
+    {
+        public string Exe { get; set; } = "";
+        public long MtimeUtcTicks { get; set; }
+        public long Length { get; set; }
+    }
+
     private static string? ResolveCore(string key)
     {
         if (!Defs.TryGetValue(key, out var def)) return null;
 
-        // 落盘缓存优先：上次提取成功就直接读盘（PNG），连注册表都不用再翻。
+        // 落盘缓存优先，但要先验出处（F23，v0.3.8.1）：旧口径落盘后永不失效，
+        // 应用换了图标还显旧图。现在：出处记录在且源 exe 还在、修改时间与大小
+        // 都没变 → 直接读盘；源 exe 还在但变了 → 就地重取刷新；没有出处记录
+        // （老版本落的盘）或源 exe 已不在 → 照旧读盘兜底，定位不到新 exe 不硬来。
         string? cacheFile = null;
+        string? metaFile = null;
+        string? stalePng = null; // 有落盘但没验过的图：提取不到新图时兜底用
         try
         {
             var dir = Path.Combine(WebState.DataDir, "icons");
             cacheFile = Path.Combine(dir, key + ".png");
+            metaFile = Path.Combine(dir, key + ".json");
             if (File.Exists(cacheFile))
-                return "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(cacheFile));
+            {
+                stalePng = "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(cacheFile));
+                IconMeta? meta = null;
+                try { if (File.Exists(metaFile)) meta = System.Text.Json.JsonSerializer.Deserialize<IconMeta>(File.ReadAllText(metaFile)); }
+                catch { meta = null; }
+                if (meta != null && File.Exists(meta.Exe))
+                {
+                    var fi = new FileInfo(meta.Exe);
+                    if (fi.LastWriteTimeUtc.Ticks == meta.MtimeUtcTicks && fi.Length == meta.Length)
+                        return stalePng; // 出处验过、exe 没变：落盘图可信
+                    // exe 变了：往下走提取并刷新落盘
+                }
+                else if (meta != null)
+                    return stalePng; // 源 exe 已消失（应用多半已卸载）：图标只是品牌示意，读盘兜底
+                // 无出处记录（老版本落的盘）：往下走一次提取，顺手补记出处；提取不到再用 stalePng 兜底
+            }
         }
-        catch { cacheFile = null; }
+        catch { stalePng = null; /* 落盘缓存读不了就当没有，走正常定位提取 */ }
 
         var exe = LocateExe(def) ?? LocateFromRunningProcess(def);
-        if (exe == null) return null;
+        if (exe == null) return stalePng;
 
         using var icon = Icon.ExtractAssociatedIcon(exe);
-        if (icon == null) return null;
+        if (icon == null) return stalePng;
         using var bmp = icon.ToBitmap();
         using var ms = new MemoryStream();
         bmp.Save(ms, ImageFormat.Png);
@@ -115,6 +145,12 @@ public static class AppIcons
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
                 File.WriteAllBytes(cacheFile, bytes);
+                if (metaFile != null && File.Exists(exe))
+                {
+                    var fi = new FileInfo(exe);
+                    File.WriteAllText(metaFile, System.Text.Json.JsonSerializer.Serialize(
+                        new IconMeta { Exe = exe, MtimeUtcTicks = fi.LastWriteTimeUtc.Ticks, Length = fi.Length }));
+                }
             }
             catch { /* 落盘失败不影响本次返回 */ }
         }
@@ -139,6 +175,17 @@ public static class AppIcons
     // 前端放大到 20px 显示仍鲜明；缓存仍是进程内，旧小图不会跨启动残留。
 
     private static readonly ConcurrentDictionary<string, string?> FileIconCache = new();
+
+    /// <summary>F23（v0.3.8.1）：文件图标缓存上限——旧口径只增不减，长会话浏览
+    /// 大量 exe 后（每条一枚 PNG 的 base64 串）内存缓慢膨胀。超过上限时整表
+    /// 清空重来（图标随时可重取，代价只是一轮重新提取），不做精细 LRU。</summary>
+    private const int FileIconCacheCap = 1024;
+
+    private static void CacheFileIcon(string key, string? data)
+    {
+        if (FileIconCache.Count >= FileIconCacheCap) FileIconCache.Clear();
+        FileIconCache[key] = data;
+    }
 
     /// <summary>批量取文件真图标：items=(前端键, 扩展名, 路径)。未知/失败一律 Data=null。</summary>
     public static List<FileIconDto> GetFileIcons(IEnumerable<(string Key, string Ext, string Path)> items)
@@ -176,7 +223,7 @@ public static class AppIcons
         if (FileIconCache.TryGetValue(cacheKey, out var cached)) return cached;
         string? data = null;
         try { data = ExtractAssocIconByExt(ext); } catch { data = null; }
-        FileIconCache[cacheKey] = data;
+        CacheFileIcon(cacheKey, data);
         return data;
     }
 
@@ -194,7 +241,7 @@ public static class AppIcons
             }
         }
         catch { data = null; }
-        FileIconCache[cacheKey] = data;
+        CacheFileIcon(cacheKey, data);
         return data;
     }
 

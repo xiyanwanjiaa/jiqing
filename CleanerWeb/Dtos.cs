@@ -374,6 +374,8 @@ public sealed class RegrowthDto
     public string TotalGrewText { get; set; } = "";
     /// <summary>基线区间内有过清理时，当时释放量的文本；没有为空。</summary>
     public string FreedText { get; set; } = "";
+    /// <summary>口径提示（F15，v0.3.8.1）：两份快照统计口径不同时给一句「仅供参考」；同口径为空。</summary>
+    public string Note { get; set; } = "";
     public bool HibernateRestored { get; set; }
     public List<RegrowthItemDto> Items { get; set; } = new();
 }

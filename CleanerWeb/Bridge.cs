@@ -17,6 +17,7 @@ public sealed class Bridge
     private readonly MainForm _form;
     private readonly AnalysisSession _analysis = new();
     private CancellationTokenSource? _scanCts;
+    private CancellationTokenSource? _cleanCts;
     private CancellationTokenSource? _analysisCts;
 
     // 分析会话门（v0.3.7.3 引入；v0.3.7.4 加超时＋持门者留痕）：会话状态由这把
@@ -196,6 +197,7 @@ public sealed class Bridge
         "card.openTargetDir" => CardOpenTargetDir(p),
         "card.exportItem" => CardExportItem(p),
         "clean.execute" => await CleanExecuteAsync(p),
+        "clean.cancel" => CleanCancel(),
         "report.get" => WebState.LastReport == null ? null : ReportDto(WebState.LastReport),
         "quarantine.list" => QuarantineListDto(),
         "quarantine.restoreAll" => QuarantineRestoreAll(p),
@@ -599,16 +601,37 @@ public sealed class Bridge
 
     private async Task<object> CleanExecuteAsync(JsonElement p)
     {
-        var ids = new HashSet<string>(PList(p, "ruleIds"));
-        var selected = WebState.LastScan
-            .Where(i => ids.Contains(i.Rule.Id) && i.Rule.Tier != Tier.Three && i.DisabledReason == null)
-            .ToList();
-        if (selected.Count == 0) throw new Exception("还没有勾选任何可清理项。");
-        var progress = new Progress<string>(s => Push("clean.progress", new { text = s }));
-        var report = await WebCleanerService.CleanAsync(selected, WebState.Settings.DryRun, CancellationToken.None, progress);
-        WebState.LastReport = report;
-        return ReportDto(report);
+        // F13（v0.3.8.1）：与 scan 同款守卫——旧口径无并发闸且 token 写死 None，
+        // 前端按钮禁用只是呈现层，重复触发（双击/脚本重放/状态错乱）能并发两轮
+        // 清理对同一批文件建两个批次互相竞争，长清理也无法取消。现在：正在
+        // 清理时再触发直接拒绝；取消走 clean.cancel 臂，令牌一路传进引擎。
+        if (_cleanCts != null) throw new Exception("清理正在进行中。");
+        _cleanCts = new CancellationTokenSource();
+        try
+        {
+            var ids = new HashSet<string>(PList(p, "ruleIds"));
+            var selected = WebState.LastScan
+                .Where(i => ids.Contains(i.Rule.Id) && i.Rule.Tier != Tier.Three && i.DisabledReason == null)
+                .ToList();
+            if (selected.Count == 0) throw new Exception("还没有勾选任何可清理项。");
+            var progress = new Progress<string>(s => Push("clean.progress", new { text = s }));
+            try
+            {
+                var report = await WebCleanerService.CleanAsync(selected, WebState.Settings.DryRun, _cleanCts.Token, progress);
+                WebState.LastReport = report;
+                return ReportDto(report);
+            }
+            catch (OperationCanceledException)
+            {
+                // 取消不是出错：已处理的文件照常在隔离区里（批次清单增量落盘），
+                // 没轮到的原样不动。给前端一句人话，别让它把取消报成「清理出错」。
+                throw new Exception("清理已取消。已经处理的文件照常进了隔离区（可在隔离区查看或还原），没处理到的文件原样未动。");
+            }
+        }
+        finally { _cleanCts.Dispose(); _cleanCts = null; }
     }
+
+    private object CleanCancel() { _cleanCts?.Cancel(); return new { ok = true }; }
 
     private static object ReportDto(CleanReport r)
     {
@@ -833,7 +856,19 @@ public sealed class Bridge
         s.AiRedactPaths = PB(p, "aiRedact", s.AiRedactPaths);
         WebState.SaveSettings();
         string msg = "已保存。" + (WebState.QuarantineOnSystemDrive ? " 注意：隔离区在系统盘，移入不会立即释放空间。" : "");
+        // F31（v0.3.8.1）：AI 地址是 http 明文且非本机时，Key 会以明文 Bearer
+        // 头出门——localhost 自建服务是正当用例不硬禁，但保存时必须明说让用户知情。
+        if (IsInsecureAiUrl(s.AiBaseUrl))
+            msg += " 注意：AI 接口地址用的是 http 明文，API Key 会明文发出去——只在自家局域网或可信中转时才这样用，公网地址请改成 https。";
         return new { message = msg, settings = SettingsGet() };
+    }
+
+    /// <summary>F31：AI 接口地址是否「http 明文且非本机」（本机回环不算，IsLoopback 覆盖 localhost/127.0.0.1/[::1]）。</summary>
+    private static bool IsInsecureAiUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u)) return false;
+        return string.Equals(u.Scheme, "http", StringComparison.OrdinalIgnoreCase) && !u.IsLoopback;
     }
 
     private object PickQuarantineDir()
@@ -994,7 +1029,9 @@ public sealed class Bridge
     private object AnalysisLocalFiles(JsonElement p)
     {
         var node = _analysis.FindDir(PS(p, "path")) ?? throw new Exception("目录不在当前分析结果里。");
-        return new { rows = _analysis.LocalFilesOf(node) };
+        // F34：limit>0 只回按大小排序的前 N 个＋总数；limit 缺省/0 = 全量（兼容旧前端与「显示全部」）
+        var (rows, total) = _analysis.LocalFilesOf(node, PI(p, "limit", 0));
+        return new { rows, total };
     }
 
     /// <summary>

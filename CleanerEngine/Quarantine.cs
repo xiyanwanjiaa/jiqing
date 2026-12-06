@@ -164,6 +164,14 @@ public sealed class QuarantineStore
                     continue;
                 }
                 if (!File.Exists(stored)) { failed++; msgs.Add($"隔离文件丢失：{e.OriginalPath}"); continue; }
+                // F14（v0.3.8.1）：先验后移——旧顺序是先 Move 落地再验哈希，副本已损坏时
+                // 坏文件先占住原路径、副本还从隔离区消失，再还原只会报「丢失」。
+                // 现在移动前先对存储副本验大小与哈希，不一致就停下：条目保持
+                // Quarantined、副本原样保留，用户还能改走「打开隔离区目录」人工处置。
+                if (new FileInfo(stored).Length != e.Size)
+                { failed++; msgs.Add($"隔离副本大小与记录不一致（已保留副本、未还原）：{e.OriginalPath}"); continue; }
+                if (!string.IsNullOrEmpty(e.Sha256) && HashFile(stored) != e.Sha256)
+                { failed++; msgs.Add($"隔离副本哈希与记录不一致（已保留副本、未还原）：{e.OriginalPath}"); continue; }
                 Directory.CreateDirectory(Path.GetDirectoryName(e.OriginalPath)!);
                 File.Move(stored, e.OriginalPath);
                 var fi = new FileInfo(e.OriginalPath);
@@ -249,7 +257,13 @@ public sealed class QuarantineStore
     private void Save(QuarantineBatch batch)
     {
         Directory.CreateDirectory(batch.Dir);
-        File.WriteAllText(Path.Combine(batch.Dir, "manifest.json"), JsonSerializer.Serialize(batch, JsonOpts));
+        // F22-a（v0.3.8.1）：原子替换（tmp＋Move），与快照模块同一写法——直写中途
+        // 崩溃会把 manifest 写成半截坏文件，整批条目随之从账上消失（与 F5 的
+        // journal 兜底是两条不同的丢账路径，这条堵的是「清单写坏」）。
+        var mf = Path.Combine(batch.Dir, "manifest.json");
+        var tmp = mf + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(batch, JsonOpts));
+        File.Move(tmp, mf, overwrite: true);
         // manifest 已含全部条目，journal 的兜底使命结束（F5）
         try { var jf = JournalPath(batch); if (File.Exists(jf)) File.Delete(jf); } catch { }
     }

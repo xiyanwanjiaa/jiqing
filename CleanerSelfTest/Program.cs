@@ -174,7 +174,11 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["social.wemeet.logs"] = (2, false), ["app.davinci.logs"] = (2, false), ["app.filmora.logs"] = (2, false),
     ["apple.mobilesync.backup"] = (3, false), ["dev.ollama.models"] = (3, false), ["app.jianying.drafts"] = (3, false),
     // v0.3.8 新增：WPS 云文档副本三档仅报告；QQ 拼音词库旧备份二档（时间戳名＋留最新 2 份）
-    ["app.wps.cloudfiles"] = (3, false), ["app.qqpinyin.dictbackup"] = (2, false)
+    ["app.wps.cloudfiles"] = (3, false), ["app.qqpinyin.dictbackup"] = (2, false),
+    // v0.3.8.1 新增：双源狩猎 8 条（B 站二轮 5＋GitHub 扫尾 3；传递优化不另立、商店 LocalCache 不重复立项）
+    ["app.dropbox.cache"] = (2, false), ["app.teamviewer.cache"] = (1, true), ["app.riot.crashes"] = (1, true),
+    ["app.photoshop.cache"] = (2, false), ["app.itunes.cache"] = (2, false), ["store.statecache"] = (2, false),
+    ["app.office.otele"] = (2, false), ["sys.actioncenter.cache"] = (2, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -2223,8 +2227,175 @@ Check("exp-transit-hit", ExperienceRules.Match(@"C:\Program Files (x86)\Steam\st
 Check("exp-cloudsave-hit", ExperienceRules.Match(@"C:\Users\x\AppData\Local\UU\CloudSave")
     .Any(r => r.Id == "exp.cloud-save"));
 
+
+// ============ 14. v0.3.8.1：双源规则入仓 + 审计清账（F11/F14/F15/F22-a/F28/F29/F30） ============
+Console.WriteLine("[v0.3.8.1]");
+
+// ---- 规则：总数与档位分布（159 = 一档 80 / 二档 71 / 三档 8） ----
+Check("rules-tier-dist-159", rules.Count == 159
+    && rules.Count(r => r.Tier == Tier.One) == 80
+    && rules.Count(r => r.Tier == Tier.Two) == 71
+    && rules.Count(r => r.Tier == Tier.Three) == 8,
+    $"total={rules.Count} t1={rules.Count(r => r.Tier == Tier.One)} t2={rules.Count(r => r.Tier == Tier.Two)} t3={rules.Count(r => r.Tier == Tier.Three)}");
+
+// ---- 新规则形状与边界 ----
+var dropboxCache = rules.First(r => r.Id == "app.dropbox.cache");
+Check("dropbox-cache-shape", dropboxCache.Targets.Count == 1
+    && dropboxCache.Targets[0].Root == @"%AppData%\Dropbox" && dropboxCache.Targets[0].Sub == "*Cache*");
+var psRule = rules.First(r => r.Id == "app.photoshop.cache");
+Check("photoshop-targets-no-settings-body", psRule.Targets.Count == 4
+    && psRule.Targets.All(t => !t.Sub.EndsWith("Settings") && !t.Sub.EndsWith(@"Adobe Photoshop*")),
+    string.Join(";", psRule.Targets.Select(t => t.Sub)));
+var itunesRule = rules.First(r => r.Id == "app.itunes.cache");
+Check("itunes-single-file", itunesRule.Targets.Count == 1
+    && itunesRule.Targets[0].Mode == TargetMode.FilesOnly && itunesRule.Targets[0].FilePattern == "Cache.db");
+var storeState = rules.First(r => r.Id == "store.statecache");
+Check("store-statecache-shape", storeState.Targets.Count == 1
+    && storeState.Targets[0].Root.EndsWith("Microsoft.WindowsStore_8wekyb3d8bbwe")
+    && storeState.Targets[0].Sub == @"LocalState\Cache");
+// 传递优化不另立路径规则：现行 deliveryopt 走系统 cmdlet（Special），手工删服务目录是更差口径
+Check("no-manual-deliveryopt-dirs", !rules.Any(r => r.Targets.Any(t => (t.Root + "\\" + (t.Sub ?? "")).Contains("DeliveryOptimization"))));
+
+// ---- 扫描夹具：新规则的收窄口径 ----
+var env2 = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase) { ["AppData"] = Path.Combine(fx, "roaming") };
+var scanner3 = new Scanner(new PathSafety(env2));
+MakeFile("roaming/Dropbox/SomeCache/a.bin", 10, 1);
+MakeFile("roaming/Dropbox/installer/b.bin", 10, 1);
+MakeFile("roaming/Dropbox/Filecache.db", 10, 1); // 索引库是文件、不在 *Cache* 目录里，不收
+var rDrop = scanner3.ScanRule(dropboxCache);
+Check("dropbox-scan-scope", rDrop.Files.Count == 1 && rDrop.Files[0].Path.EndsWith("a.bin"),
+    string.Join(";", rDrop.Files.Select(f => f.Path)));
+
+MakeFile("roaming/Adobe/Adobe Photoshop 2024/TileCache/x.bin", 10, 1);
+MakeFile("roaming/Adobe/Adobe Photoshop 2024/Adobe Photoshop 2024 Settings/keep.8bp", 10, 1); // Settings 本体不碰
+MakeFile("roaming/Adobe/Adobe Photoshop 2024/Adobe Photoshop 2024 Settings/CrashLogs/c.log", 10, 1);
+MakeFile("roaming/Adobe/Adobe Photoshop 2024/Logs/l.log", 10, 1);
+MakeFile("roaming/Adobe/Adobe Photoshop 2024/Adobe Photoshop 2024 Settings/web-cache-temp/w.bin", 10, 1);
+var rPs = scanner3.ScanRule(psRule);
+Check("photoshop-scan-scope", rPs.Files.Count == 4 && !rPs.Files.Any(f => f.Path.EndsWith("keep.8bp")),
+    string.Join(";", rPs.Files.Select(f => f.Path)));
+
+MakeFile("local/Apple Computer/iTunes/Cache.db", 10, 1);
+MakeFile("local/Apple Computer/iTunes/other.db", 10, 1);
+var rIt = scanner.ScanRule(itunesRule);
+Check("itunes-scan-scope", rIt.Files.Count == 1 && rIt.Files[0].Path.EndsWith("Cache.db"),
+    string.Join(";", rIt.Files.Select(f => f.Path)));
+
+MakeFile("local/TeamViewer/EdgeBrowserCache/c.bin", 10, 1);
+MakeFile("local/TeamViewer/Database/tvchatfilecache.db", 10, 1); // 聊天文件缓存库不在 *Cache 目录口径内
+var tvRule = rules.First(r => r.Id == "app.teamviewer.cache");
+var rTv = scanner.ScanRule(tvRule);
+Check("teamviewer-scan-scope", rTv.Files.Count == 1 && rTv.Files[0].Path.EndsWith("c.bin"),
+    string.Join(";", rTv.Files.Select(f => f.Path)));
+
+// ---- F11：页面文件回写保真（解析不了的行原文透传） ----
+var rawPf = new List<string> { @"\\?\C:\pagefile.sys 0 0", @"D:\mypage.sys 1024 2048", @"E:\page file.sys 512 512" };
+var merged1 = SystemSpaceLogic.MergePagingFileLines(rawPf,
+    new Dictionary<string, SystemSpaceLogic.PageFileEntry?> { ["C:"] = new("C:", 100, 200) });
+Check("pf-merge-replaces-prefixed", merged1.Count == 3 && merged1[0] == @"C:\pagefile.sys 100 200"
+    && merged1[1] == @"D:\mypage.sys 1024 2048" && merged1[2] == @"E:\page file.sys 512 512", string.Join("|", merged1));
+var merged2 = SystemSpaceLogic.MergePagingFileLines(rawPf,
+    new Dictionary<string, SystemSpaceLogic.PageFileEntry?> { ["D:"] = null });
+Check("pf-merge-remove-keeps-unparsed", merged2.Count == 2 && merged2[0].StartsWith(@"\\?\") && merged2[1].StartsWith("E:"),
+    string.Join("|", merged2));
+var merged3 = SystemSpaceLogic.MergePagingFileLines(rawPf,
+    new Dictionary<string, SystemSpaceLogic.PageFileEntry?> { ["F:"] = new("F:", 0, 0) });
+Check("pf-merge-appends-new", merged3.Count == 4 && merged3[3] == @"F:\pagefile.sys 0 0", string.Join("|", merged3));
+Check("pf-driveofrawline", SystemSpaceLogic.DriveOfRawLine(@"\\?\D:\x.sys 1 2") == "D:"
+    && SystemSpaceLogic.DriveOfRawLine("garbage") == null);
+
+// ---- F14：还原先验后移；F22-a：manifest 原子写 ----
+var q2 = new QuarantineStore(Path.Combine(fx, "quar2"));
+var victim2 = MakeFile("victim/keep.txt", 64, 1);
+var batch2 = q2.CreateBatch("自测");
+var mv2 = q2.MoveIn(batch2, new[] { (victim2, "t.rule", "测试项") });
+Check("f14-setup-moved", mv2.Moved == 1 && !File.Exists(victim2));
+var entry2 = batch2.Entries.Single();
+var stored2 = Path.Combine(batch2.Dir, "files", entry2.StoredRelativePath);
+var storedBytes = File.ReadAllBytes(stored2); storedBytes[0] ^= 0xFF; File.WriteAllBytes(stored2, storedBytes); // 同大小篡改 → 哈希路径拦截
+var ro2 = q2.Restore(batch2);
+Check("f14-corrupt-copy-blocked", ro2.Restored == 0 && ro2.Failed == 1 && entry2.Status == "Quarantined"
+    && File.Exists(stored2) && !File.Exists(victim2),
+    $"restored={ro2.Restored} failed={ro2.Failed} status={entry2.Status}");
+Check("f22a-manifest-atomic", !File.Exists(Path.Combine(batch2.Dir, "manifest.json.tmp"))
+    && q2.ListBatches().Any(b => b.BatchId == batch2.BatchId));
+
+// ---- F15：快照口径版本 ----
+var snapBuilt = AnalysisSnapshotBuilder.Build(snapResult, @"C:\", DateTime.UtcNow);
+Check("f15-builder-stamps-caliber", snapBuilt.Caliber == AnalysisSnapshot.CurrentCaliber, $"caliber={snapBuilt.Caliber}");
+var snapLegacy = new AnalysisSnapshot { Caliber = 0, Route = "Mft" };
+var snapCurrent = new AnalysisSnapshot { Caliber = AnalysisSnapshot.CurrentCaliber, Route = "Mft" };
+Check("f15-caliber-changed", SnapshotDiff.Compare(snapLegacy, snapCurrent).CaliberChanged);
+Check("f15-caliber-same", !SnapshotDiff.Compare(snapCurrent, snapCurrent).CaliberChanged);
+
+// ---- F28：父链深度上限 512 + 超限计数 ----
+List<MftEntry> ChainOf(int depth)
+{
+    var list = new List<MftEntry> { new() { RecordNumber = 5, Name = ".", ParentRecord = 5, IsDirectory = true } };
+    for (int i = 1; i <= depth; i++)
+        list.Add(new MftEntry { RecordNumber = 100 + i, Name = "d" + i, ParentRecord = i == 1 ? 5 : 100 + i - 1, IsDirectory = true });
+    list.Add(new MftEntry { RecordNumber = 9999, Name = "leaf.bin", ParentRecord = 100 + depth, Size = 7 });
+    return list;
+}
+var leaf100 = MftParser.ToRawEntries(ChainOf(100), @"C:\").First(r => r.FullPath.EndsWith("leaf.bin"));
+Check("f28-deep-100-ok", leaf100.FullPath.Split('\\').Length == 102, leaf100.FullPath);
+var statsDeep = new MftScanStats();
+// 子先父后（逆序喂入）：pathCache 还没暖起来，第一条路径就得整链上溯，深度上限才会真的触发
+MftParser.ToRawEntries(ChainOf(600).AsEnumerable().Reverse().ToList(), @"C:\", statsDeep);
+Check("f28-deep-600-hung-counted", statsDeep.PathsHungToRoot >= 1, $"hung={statsDeep.PathsHungToRoot}");
+
+// ---- F29：USA 未校验放行计数；F30：涓流短读结果一致 ----
+var volC = new byte[(300 + 14) * CS];
+Array.Fill(volC, (byte)0xEE);
+var runsC = EncodeRuns((14, 300));
+PutRec(volC, 300L * CS, AssembleRecord(false, MakeFileNameAttr(5, "$MFT"), MakeDataAttr(0, runsC, 14L * CS)));
+PutRec(volC, 300L * CS + 5 * RS, MakeRecord(5, ".", true, 0, 0));
+var badUsaRec = MakeRecord(5, "nousa.bin", false, 4242, 8192);
+BitConverter.GetBytes((ushort)1).CopyTo(badUsaRec, 6);   // usaCount=1 → USA 头不可用
+BitConverter.GetBytes((ushort)0).CopyTo(badUsaRec, 510);  // 扇区尾摆回 fixup 本应还原的原值（记录本身完好）
+BitConverter.GetBytes((ushort)0).CopyTo(badUsaRec, 1022);
+PutRec(volC, 300L * CS + 6 * RS, badUsaRec);
+var statsC = new MftScanStats();
+List<MftEntry> entriesC;
+using (var msC = new MemoryStream(volC))
+{
+    var layoutC = MftParser.ReadMftLayout(msC, 300L * CS, CS, RS, statsC);
+    entriesC = MftParser.ReadViaRuns(msC, layoutC, CS, RS, 7L * RS, statsC);
+}
+Check("f29-usa-skipped-counted", entriesC.Any(e => e.Name == "nousa.bin" && e.Size == 4242) && statsC.UsaSkipped == 1,
+    $"usa={statsC.UsaSkipped} entries={entriesC.Count}");
+var statsT = new MftScanStats();
+using (var trickle = new TrickleStream(new MemoryStream(volC), 100))
+{
+    var layoutT = MftParser.ReadMftLayout(trickle, 300L * CS, CS, RS, statsT);
+    var entriesT = MftParser.ReadViaRuns(trickle, layoutT, CS, RS, 7L * RS, statsT);
+    Check("f30-trickle-identical", entriesT.Count == entriesC.Count
+        && entriesT.Any(e => e.Name == "nousa.bin" && e.Size == 4242)
+        && statsT.BadSignature == statsC.BadSignature && statsT.UsaSkipped == statsC.UsaSkipped,
+        $"n={entriesT.Count}/{entriesC.Count} bad={statsT.BadSignature}/{statsC.BadSignature} usa={statsT.UsaSkipped}/{statsC.UsaSkipped}");
+}
+
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
 if (failures.Count > 0) { Console.WriteLine("FAILED: " + string.Join(", ", failures)); return 1; }
 try { Directory.Delete(fx, true); } catch { }
 return 0;
+
+/// <summary>涓流 Stream（F30 自测用）：每次 Read 至多吐 maxChunk 字节，模拟驱动层短读；
+/// Seek/Position/length 全部委托内层流，与整读的结果必须逐项一致。</summary>
+internal sealed class TrickleStream : Stream
+{
+    private readonly Stream _inner;
+    private readonly int _maxChunk;
+    public TrickleStream(Stream inner, int maxChunk) { _inner = inner; _maxChunk = maxChunk; }
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => false;
+    public override long Length => _inner.Length;
+    public override long Position { get => _inner.Position; set => _inner.Position = value; }
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, Math.Min(count, _maxChunk));
+    public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}

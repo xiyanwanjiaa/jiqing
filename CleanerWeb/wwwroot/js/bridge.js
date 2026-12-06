@@ -67,12 +67,32 @@
     reportError('unhandledrejection', (r && r.message) || r, r && r.stack);
   });
 
+  // 调用超时（F32，v0.3.8.1）：旧口径 pending 的 Promise 没有超时，宿主任何
+  // 一条调用挂死（对话框未关、IO 阻塞），对应 UI 就永久转圈、无错误态。
+  // 现在普通调用 30 秒超时即 reject 并上报，UI 能落到错误态；长任务类方法
+  // （整轮扫描/分析/清理，走进度事件、时长不可预估）不在此列，不设超时。
+  // 超时后宿主迟到的回复会因 pending 已清被静默丢弃，不会串话。
+  const NO_TIMEOUT = new Set(['scan.start', 'analysis.start', 'clean.execute']);
+  const CALL_TIMEOUT_MS = 30000;
+
   window.B = {
     call(method, params) {
       return new Promise((resolve, reject) => {
         if (!wv) { reject(new Error('桥接不可用')); return; }
         const id = seq++;
-        pending.set(id, { resolve, reject });
+        let timer = null;
+        if (!NO_TIMEOUT.has(method)) {
+          timer = setTimeout(() => {
+            if (!pending.has(id)) return;
+            pending.delete(id);
+            reportError('bridge-timeout', method, '');
+            reject(new Error('操作超时，宿主没有回应——可以重试；反复超时请看日志。'));
+          }, CALL_TIMEOUT_MS);
+        }
+        pending.set(id, {
+          resolve: (v) => { if (timer) clearTimeout(timer); resolve(v); },
+          reject: (e) => { if (timer) clearTimeout(timer); reject(e); }
+        });
         wv.postMessage(JSON.stringify({ id, method, params: params || {} }));
       });
     },
