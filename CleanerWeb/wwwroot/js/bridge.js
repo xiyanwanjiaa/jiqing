@@ -72,7 +72,9 @@
   // 现在普通调用 30 秒超时即 reject 并上报，UI 能落到错误态；长任务类方法
   // （整轮扫描/分析/清理，走进度事件、时长不可预估）不在此列，不设超时。
   // 超时后宿主迟到的回复会因 pending 已清被静默丢弃，不会串话。
-  const NO_TIMEOUT = new Set(['scan.start', 'analysis.start', 'clean.execute']);
+  // quarantine.migrate（v0.3.8.6）：跨盘搬迁要复制＋逐个校验，时长同样不可
+  // 预估，走 quarantine.migrateProgress 推送报进度，同列不设超时。
+  const NO_TIMEOUT = new Set(['scan.start', 'analysis.start', 'clean.execute', 'quarantine.migrate']);
   const CALL_TIMEOUT_MS = 30000;
 
   window.B = {

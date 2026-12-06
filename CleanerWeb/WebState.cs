@@ -53,6 +53,12 @@ public sealed class AppSettings
     // 同一版本不再重复提示，出了更新的版本才再提示；空串＝从未关过。
     /// <summary>已关掉提示的更新版本 tag；空串＝未关过任何版本。</summary>
     public string DismissedUpdateTag { get; set; } = "";
+    // 隔离区改址遗留（v0.3.8.6 新增，新壳专用，WPF 版不认识、反序列化自动忽略）：
+    // 用户改过隔离区位置又没把旧内容搬走时，旧位置记在这里——设置页/隔离区页
+    // 据此提示「旧位置还有隔离文件、没丢」，免得用户以为文件凭空消失。内容被
+    // 搬走/清掉后现查为空、自动不再提示（见 WebState.LeftoverQuarantines）。
+    /// <summary>改址时没搬走、可能还留有隔离内容的旧位置清单。</summary>
+    public List<string> OrphanedQuarantineRoots { get; set; } = new();
 }
 
 /// <summary>
@@ -134,7 +140,7 @@ public static class WebState
         Timed("设置加载", () => { LoadSettings(); return 0; });
         if (string.IsNullOrWhiteSpace(Settings.QuarantineRoot))
         {
-            Settings.QuarantineRoot = Timed("隔离区选盘（本地口径）", DefaultQuarantineRoot);
+            Settings.QuarantineRoot = Timed("隔离区选盘（本地口径）", () => DefaultQuarantineRoot());
             QuarantineRootWasDefaulted = true;
         }
         Timed("隔离区与历史存储", () =>
@@ -189,8 +195,49 @@ public static class WebState
         }
     }
 
+    /// <summary>设置页「恢复默认」与 settings.get 下发用：与启动选盘同一口径现算默认位置
+    /// （不打启动面包屑日志，其余逻辑——选盘、建目录验证、回落系统盘——与启动完全一致）。</summary>
+    public static string GetDefaultQuarantineRoot() => DefaultQuarantineRoot(announce: false);
+
+    /// <summary>路径比较键：全路径＋去尾分隔符（盘符根不许修没），供改址/遗留清单比对共用。</summary>
+    public static string RootKey(string p)
+    {
+        try
+        {
+            var full = Path.GetFullPath(p.Trim());
+            var t = full.TrimEnd('\\', '/');
+            var rootLen = Path.GetPathRoot(full)?.Length ?? 0;
+            return t.Length >= rootLen ? t : full;
+        }
+        catch { return p.Trim().TrimEnd('\\', '/'); }
+    }
+
+    /// <summary>还真留有隔离内容的旧位置（v0.3.8.6）：登记过的旧位置逐个现查，
+    /// 只报有 Quarantined 条目的；当前根目录本身、已搬空/已清掉的自动不报。
+    /// 读不了（盘没插等）就跳过那一个，绝不拖死设置页/隔离区页。</summary>
+    public static List<(string Root, int Count, long Bytes)> LeftoverQuarantines()
+    {
+        var result = new List<(string Root, int Count, long Bytes)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { RootKey(Settings.QuarantineRoot) };
+        foreach (var root in Settings.OrphanedQuarantineRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            if (!seen.Add(RootKey(root))) continue;
+            try
+            {
+                int count = 0; long bytes = 0;
+                foreach (var b in new QuarantineStore(root).ListBatches())
+                    foreach (var e in b.Entries)
+                        if (e.Status == "Quarantined") { count++; bytes += e.Size; }
+                if (count > 0) result.Add((root, count, bytes));
+            }
+            catch { }
+        }
+        return result;
+    }
+
     /// <summary>隔离区默认放非系统固定盘（按盘符顺序第一块）；只有系统盘时用系统盘并由界面提示。</summary>
-    private static string DefaultQuarantineRoot()
+    private static string DefaultQuarantineRoot(bool announce = true)
     {
         var sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
         // 启动零同步探活（v0.3.7.8）：.7.7 在这里同步逐盘探就绪状态与
@@ -215,7 +262,7 @@ public static class WebState
                 root = Path.Combine(sysRoot, "CDiskCleanerQuarantine");
             }
         }
-        StartupLog.Stage($"[启动] 隔离区默认位置：{root}（本地口径选盘，未探就绪/容量）");
+        if (announce) StartupLog.Stage($"[启动] 隔离区默认位置：{root}（本地口径选盘，未探就绪/容量）");
         return root;
     }
 

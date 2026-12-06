@@ -2656,11 +2656,103 @@ Check("ai-cands-env", aiEnv.Any(c => c.Dir == @"D:\hf")
     && aiEnv.Any(c => c.Dir == @"E:\ms\models")
     && aiEnv.Any(c => c.Dir == @"F:\JanData\models"));
 
+// ============ 18. v0.3.8.6：隔离区改址迁移（同卷改名/跨卷复制校验/失败回滚/只改指向） ============
+Console.WriteLine("[v0.3.8.6 Quarantine Migration]");
+// 造一个带内容的隔离区：n 个源文件移入，返回 (store, 原路径→哈希)
+(QuarantineStore Store, Dictionary<string, string> Hashes) BuildMigStore(string root, string srcDir, int n, int seed)
+{
+    Directory.CreateDirectory(srcDir);
+    var map = new Dictionary<string, string>();
+    var r = new Random(seed);
+    for (int i = 0; i < n; i++)
+    {
+        var p = Path.Combine(srcDir, $"m{i}.bin");
+        var data = new byte[r.Next(50, 1500)];
+        r.NextBytes(data);
+        File.WriteAllBytes(p, data);
+        map[p] = Convert.ToHexString(SHA256.HashData(data));
+    }
+    var st = new QuarantineStore(root);
+    var bt = st.CreateBatch("migtest");
+    var mv = st.MoveIn(bt, map.Keys.Select(p => (p, "t.mig", "迁移测试")));
+    if (mv.Failed != 0) throw new Exception("迁移夹具造数失败");
+    return (st, map);
+}
+
+// ---- 同卷：直接改名 ----
+var migProg = new SyncProgress();
+var (storeA, mapA) = BuildMigStore(Path.Combine(fx, "migA"), Path.Combine(fx, "mig-src-a"), 5, 11);
+var ocA = storeA.MigrateTo(Path.Combine(fx, "migB"), migProg);
+Check("migrate-samevol-ok", ocA.Success && ocA.SameVolume && ocA.FileCount == 5 && ocA.BatchCount == 1,
+    $"ok={ocA.Success} same={ocA.SameVolume} files={ocA.FileCount} err={ocA.Error}");
+Check("migrate-samevol-source-gone", !Directory.Exists(Path.Combine(fx, "migA", "batches"))
+    && new QuarantineStore(Path.Combine(fx, "migA")).ListBatches().Count == 0);
+var storeB = new QuarantineStore(Path.Combine(fx, "migB"));
+var lbB = storeB.ListBatches();
+Check("migrate-samevol-listed", lbB.Count == 1 && lbB[0].Entries.Count(e => e.Status == "Quarantined") == 5);
+var firstEntry = lbB[0].Entries.First(e => e.Status == "Quarantined");
+var rstB = storeB.Restore(lbB[0], new[] { firstEntry.Id });
+Check("migrate-samevol-restore", rstB.Restored == 1
+    && Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(firstEntry.OriginalPath))) == mapA[firstEntry.OriginalPath],
+    $"restored={rstB.Restored}");
+Check("migrate-progress-reported", migProg.Lines.Count >= 2 && migProg.Lines.Any(l => l.Contains("完成")));
+
+// ---- 跨卷（forceCopyPath 强制走复制＋校验路径）：复制→按 manifest 哈希校验→删源 ----
+var (storeC, _) = BuildMigStore(Path.Combine(fx, "migC"), Path.Combine(fx, "mig-src-c"), 4, 22);
+var ocC = storeC.MigrateTo(Path.Combine(fx, "migD"), null, default, forceCopyPath: true);
+Check("migrate-crossvol-ok", ocC.Success && !ocC.SameVolume && ocC.FileCount == 4, $"ok={ocC.Success} err={ocC.Error}");
+Check("migrate-crossvol-source-gone", !Directory.Exists(Path.Combine(fx, "migC", "batches")));
+var lbD = new QuarantineStore(Path.Combine(fx, "migD")).ListBatches();
+bool crossHashes = lbD.Count == 1 && lbD[0].Entries.Where(e => e.Status == "Quarantined").All(e =>
+    QuarantineStore.HashFile(Path.Combine(lbD[0].Dir, "files", e.StoredRelativePath)) == e.Sha256);
+Check("migrate-crossvol-hashes", crossHashes);
+
+// ---- 跨卷校验失败：整批回滚（源不动、目标副本清净、报错点名哈希） ----
+var (storeE, _) = BuildMigStore(Path.Combine(fx, "migE"), Path.Combine(fx, "mig-src-e"), 3, 33);
+var lbE = storeE.ListBatches();
+var corruptEntry = lbE[0].Entries.First(e => e.Status == "Quarantined");
+var storedPath = Path.Combine(lbE[0].Dir, "files", corruptEntry.StoredRelativePath);
+var bytes = File.ReadAllBytes(storedPath); bytes[0] ^= 0xFF; File.WriteAllBytes(storedPath, bytes); // 等长翻转：大小不变、哈希必变
+var ocE = storeE.MigrateTo(Path.Combine(fx, "migF"), null, default, forceCopyPath: true);
+Check("migrate-verifyfail-stops", !ocE.Success && ocE.Error != null && ocE.Error.Contains("哈希"), $"ok={ocE.Success} err={ocE.Error}");
+Check("migrate-verifyfail-source-intact", storeE.ListBatches().Count == 1
+    && storeE.ListBatches()[0].Entries.Count(e => e.Status == "Quarantined") == 3
+    && File.Exists(storedPath));
+Check("migrate-verifyfail-dest-cleaned", !Directory.Exists(Path.Combine(fx, "migF", "batches")));
+
+// ---- 只改指向：不搬＝新店空、旧店原样（宿主登记遗留靠这组引擎事实） ----
+var (storeG, _) = BuildMigStore(Path.Combine(fx, "migG"), Path.Combine(fx, "mig-src-g"), 2, 44);
+var storeH = new QuarantineStore(Path.Combine(fx, "migH"));
+Check("migrate-repoint-newempty", storeH.ListBatches().Count == 0 && storeH.TotalQuarantinedBytes() == 0);
+Check("migrate-repoint-oldintact", storeG.ListBatches().Count == 1
+    && storeG.ListBatches()[0].Entries.Count(e => e.Status == "Quarantined") == 2
+    && storeG.TotalQuarantinedBytes() > 0);
+
+// ---- 边界：同根无操作成功；空区成功；目标同名批次预检拦截 ----
+var ocNoop = storeG.MigrateTo(Path.Combine(fx, "migG"));
+Check("migrate-noop-same-root", ocNoop.Success && ocNoop.FileCount == 0 && storeG.ListBatches().Count == 1);
+var ocEmpty = new QuarantineStore(Path.Combine(fx, "migEmpty")).MigrateTo(Path.Combine(fx, "migEmpty2"));
+Check("migrate-empty-ok", ocEmpty.Success && ocEmpty.BatchCount == 0);
+var (storeI, _) = BuildMigStore(Path.Combine(fx, "migI"), Path.Combine(fx, "mig-src-i"), 1, 55);
+var lbI = storeI.ListBatches();
+Directory.CreateDirectory(Path.Combine(fx, "migJ", "batches", lbI[0].BatchId)); // 目标先摆一个同名批次
+var ocCol = storeI.MigrateTo(Path.Combine(fx, "migJ"));
+Check("migrate-collision-blocked", !ocCol.Success && storeI.ListBatches().Count == 1
+    && Directory.Exists(lbI[0].Dir), $"ok={ocCol.Success} err={ocCol.Error}");
+
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
 if (failures.Count > 0) { Console.WriteLine("FAILED: " + string.Join(", ", failures)); return 1; }
 try { Directory.Delete(fx, true); } catch { }
 return 0;
+
+/// <summary>同步收集进度的 IProgress（v0.3.8.6 迁移自测用）：Progress&lt;T&gt; 的
+/// 回调是异步投递的，断言时可能还没到；这个实现当场记账，测得准。</summary>
+internal sealed class SyncProgress : IProgress<string>
+{
+    public List<string> Lines { get; } = new();
+    public void Report(string value) { lock (Lines) Lines.Add(value); }
+}
 
 /// <summary>涓流 Stream（F30 自测用）：每次 Read 至多吐 maxChunk 字节，模拟驱动层短读；
 /// Seek/Position/length 全部委托内层流，与整读的结果必须逐项一致。</summary>

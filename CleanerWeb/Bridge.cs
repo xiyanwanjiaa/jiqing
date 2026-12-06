@@ -19,6 +19,9 @@ public sealed class Bridge
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _cleanCts;
     private CancellationTokenSource? _analysisCts;
+    // 隔离区搬迁令牌（v0.3.8.6）：非 null＝正在搬——搬迁期间清理/扫描/隔离区
+    // 增删改一律拒绝（ThrowIfMigrating），防两边同时动同一批文件。
+    private CancellationTokenSource? _migrateCts;
 
     // 分析会话门（v0.3.7.3 引入；v0.3.7.4 加超时＋持门者留痕）：会话状态由这把
     // 信号量门串行化——分发臂级别取门，会话内部方法一律不重复取门（信号量
@@ -208,10 +211,13 @@ public sealed class Bridge
         "quarantine.restoreEntry" => QuarantineRestoreEntry(p),
         "quarantine.purge" => QuarantinePurge(p),
         "quarantine.openDir" => OpenDir(WebState.Settings.QuarantineRoot),
+        "quarantine.migrate" => await QuarantineMigrateAsync(p),
+        "quarantine.migrateCancel" => QuarantineMigrateCancel(),
         "history.list" => HistoryList(),
         "history.openDataDir" => OpenDir(WebState.DataDir),
         "settings.get" => SettingsGet(),
         "settings.save" => SettingsSave(p),
+        "settings.quarantineImpact" => SettingsQuarantineImpact(p),
         "settings.pickQuarantineDir" => PickQuarantineDir(),
         "drives.list" => DrivesList(),
         "analysis.start" => await AnalysisStartAsync(p),
@@ -488,6 +494,7 @@ public sealed class Bridge
 
     private async Task<object> ScanStartAsync()
     {
+        ThrowIfMigrating();
         if (_scanCts != null) throw new Exception("扫描正在进行中。");
         _scanCts = new CancellationTokenSource();
         try
@@ -614,6 +621,7 @@ public sealed class Bridge
         // 前端按钮禁用只是呈现层，重复触发（双击/脚本重放/状态错乱）能并发两轮
         // 清理对同一批文件建两个批次互相竞争，长清理也无法取消。现在：正在
         // 清理时再触发直接拒绝；取消走 clean.cancel 臂，令牌一路传进引擎。
+        ThrowIfMigrating();
         if (_cleanCts != null) throw new Exception("清理正在进行中。");
         _cleanCts = new CancellationTokenSource();
         try
@@ -665,6 +673,14 @@ public sealed class Bridge
 
     // ---------------- 隔离区 ----------------
 
+    /// <summary>搬迁忙碌门（v0.3.8.6）：隔离区正在搬家时，凡会读写隔离内容或
+    /// 改隔离区指向的操作一律先拒绝——搬迁的复制/校验/删源与清理、还原、
+    /// 彻底删除并发会互相踩文件。文案给人话，前端直接 toast。</summary>
+    private void ThrowIfMigrating()
+    {
+        if (_migrateCts != null) throw new Exception("隔离区正在搬迁中，等它搬完再操作。");
+    }
+
     private QuarantineBatch? FindBatch(string id)
         => WebState.Quarantine.ListBatches().FirstOrDefault(b => b.BatchId == id);
 
@@ -690,6 +706,7 @@ public sealed class Bridge
         return new
         {
             summary,
+            leftovers = LeftoverDtos(),
             batches = batches.Select(b =>
             {
                 var expires = b.ExpiresUtc(retention);
@@ -720,6 +737,7 @@ public sealed class Bridge
 
     private object QuarantineRestoreAll(JsonElement p)
     {
+        ThrowIfMigrating();
         var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
         var o = WebState.Quarantine.Restore(b);
         WebState.History.Append(new HistoryStore.Record
@@ -738,6 +756,7 @@ public sealed class Bridge
 
     private object QuarantineRestoreEntry(JsonElement p)
     {
+        ThrowIfMigrating();
         var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
         var entry = b.Entries.FirstOrDefault(e => e.Id == PS(p, "entryId")) ?? throw new Exception("该文件记录不存在。");
         var o = WebState.Quarantine.Restore(b, new[] { entry.Id });
@@ -757,6 +776,7 @@ public sealed class Bridge
 
     private object QuarantinePurge(JsonElement p)
     {
+        ThrowIfMigrating();
         var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
         try { WebState.Quarantine.Purge(b); }
         catch (Exception ex) { throw new Exception(HumanError.Wrap("删除失败", ex)); }
@@ -770,6 +790,58 @@ public sealed class Bridge
         });
         return new { message = "已彻底删除。", list = QuarantineListDto() };
     }
+
+    /// <summary>改址遗留提示 DTO（v0.3.8.6）：设置页与隔离区页共用同一份。</summary>
+    private static object LeftoverDtos() => WebState.LeftoverQuarantines()
+        .Select(l => new { path = l.Root, count = l.Count, totalBytes = l.Bytes, bytesText = Format.Bytes(l.Bytes) })
+        .ToList();
+
+    /// <summary>
+    /// 隔离区搬迁（v0.3.8.6）：前端在保存设置时发现位置变了且旧位置有内容、
+    /// 用户选了「一起搬过去」才调这里（参数与 settings.save 同一份整表）。
+    /// 顺序是定版口径：先经引擎 MigrateTo 把文件搬完并校验（失败＝抛错、
+    /// 设置一个字都不改），成功后才套用整表设置并落盘切换指向。进度经
+    /// quarantine.migrateProgress 推送，取消走 quarantine.migrateCancel。
+    /// </summary>
+    private async Task<object> QuarantineMigrateAsync(JsonElement p)
+    {
+        if (_migrateCts != null) throw new Exception("隔离区正在搬迁中。");
+        if (_cleanCts != null) throw new Exception("清理正在进行中，等它完成再搬迁隔离区。");
+        if (_scanCts != null) throw new Exception("扫描正在进行中，等它完成再搬迁隔离区。");
+        var newRoot = PS(p, "quarantineRoot").Trim();
+        if (string.IsNullOrWhiteSpace(newRoot)) throw new Exception("新位置是空的。");
+        var oldRoot = WebState.Settings.QuarantineRoot;
+        _migrateCts = new CancellationTokenSource();
+        try
+        {
+            var store = WebState.Quarantine;
+            var progress = new Progress<string>(s => Push("quarantine.migrateProgress", new { text = s }));
+            var outcome = await Task.Run(() => store.MigrateTo(newRoot, progress, _migrateCts.Token));
+            if (!outcome.Success)
+                throw new Exception(outcome.Error ?? "搬迁失败，旧位置原样未动，设置也没有切换。");
+            // 文件已落位且校验通过，此刻才套用设置并切换指向
+            ApplySettingsPayload(p);
+            WebState.SaveSettings();
+            TrackOrphanAfterRepoint(oldRoot);
+            string msg = outcome.FileCount > 0
+                ? $"隔离区已搬到 {WebState.Settings.QuarantineRoot}：{outcome.BatchCount} 批、{outcome.FileCount} 个文件（{Format.Bytes(outcome.TotalBytes)}）逐个校验无误。"
+                : "已保存。";
+            foreach (var w in outcome.Warnings) msg += " 注意：" + w;
+            if (WebState.QuarantineOnSystemDrive) msg += " 注意：隔离区在系统盘，移入不会立即释放空间。";
+            WebState.History.Append(new HistoryStore.Record
+            {
+                TimeUtc = DateTime.UtcNow,
+                Kind = "migrate",
+                Summary = $"隔离区搬迁：{oldRoot} → {WebState.Settings.QuarantineRoot}（{outcome.BatchCount} 批、{outcome.FileCount} 个文件，{Format.Bytes(outcome.TotalBytes)}）",
+                Bytes = outcome.TotalBytes,
+                Details = outcome.Warnings
+            });
+            return new { message = msg, settings = SettingsGet(), list = QuarantineListDto() };
+        }
+        finally { _migrateCts.Dispose(); _migrateCts = null; }
+    }
+
+    private object QuarantineMigrateCancel() { _migrateCts?.Cancel(); return new { ok = true }; }
 
     // ---------------- 历史 ----------------
 
@@ -786,7 +858,7 @@ public sealed class Bridge
                 kindText = h.Kind switch
                 {
                     "scan" => "扫描", "clean" => "清理", "clean-dryrun" => "演习清理",
-                    "restore" => "还原", "purge" => "彻底删除", "rename" => "重命名",
+                    "restore" => "还原", "purge" => "彻底删除", "rename" => "重命名", "migrate" => "隔离区搬迁",
                     "residue" => "残留识别",
                     "pagefile" => "虚拟内存", "hibernate" => "休眠开关", "dism" => "组件清理", _ => h.Kind
                 },
@@ -802,6 +874,8 @@ public sealed class Bridge
     private object SettingsGet() => new
     {
         quarantineRoot = WebState.Settings.QuarantineRoot,
+        defaultQuarantineRoot = WebState.GetDefaultQuarantineRoot(),
+        leftoverQuarantines = LeftoverDtos(),
         retentionDays = WebState.Settings.RetentionDays,
         capGB = WebState.Settings.QuarantineCapGB,
         tempAgeHours = WebState.Settings.TempAgeHours,
@@ -823,7 +897,27 @@ public sealed class Bridge
         aiRedact = WebState.Settings.AiRedactPaths
     };
 
-    private object SettingsSave(JsonElement p)
+    /// <summary>改址影响预检（v0.3.8.6）：前端保存前发现位置输入与当前不同才问。
+    /// 只读不改：变没变、旧位置还有多少隔离内容、同卷还是跨卷（给确认弹窗定措辞）。</summary>
+    private object SettingsQuarantineImpact(JsonElement p)
+    {
+        var target = PS(p, "root").Trim();
+        var cur = WebState.Quarantine;
+        bool changed = !string.IsNullOrWhiteSpace(target)
+            && !string.Equals(WebState.RootKey(target), WebState.RootKey(cur.Root), StringComparison.OrdinalIgnoreCase);
+        int count = 0; long bytes = 0;
+        if (changed)
+            foreach (var b in cur.ListBatches())
+                foreach (var e in b.Entries)
+                    if (e.Status == "Quarantined") { count++; bytes += e.Size; }
+        bool sameVolume = changed && QuarantineStore.SameVolume(cur.Root, target);
+        return new { changed, hasContent = count > 0, fileCount = count, totalBytes = bytes, totalText = Format.Bytes(bytes), sameVolume };
+    }
+
+    /// <summary>整表设置套用（settings.save 与 quarantine.migrate 共用同一口径）：
+    /// 只改内存里的 Settings，不落盘——落盘由调用方在合适的时机做
+    /// （保存＝立刻；搬迁＝文件校验全过之后）。</summary>
+    private void ApplySettingsPayload(JsonElement p)
     {
         var s = WebState.Settings;
         var root = PS(p, "quarantineRoot");
@@ -863,13 +957,65 @@ public sealed class Bridge
             if (!string.IsNullOrWhiteSpace(aiKey)) AiService.SetKey(aiKey);
         }
         s.AiRedactPaths = PB(p, "aiRedact", s.AiRedactPaths);
+    }
+
+    private object SettingsSave(JsonElement p)
+    {
+        ThrowIfMigrating();
+        var s = WebState.Settings;
+        var oldRoot = s.QuarantineRoot;
+        ApplySettingsPayload(p);
         WebState.SaveSettings();
+        TrackOrphanAfterRepoint(oldRoot);
         string msg = "已保存。" + (WebState.QuarantineOnSystemDrive ? " 注意：隔离区在系统盘，移入不会立即释放空间。" : "");
+        // 改址没搬走、旧位置还留着隔离内容时，保存回执里当场点名（设置页/
+        // 隔离区页另有常驻提示行，这里是保存那一刻的第一声）。
+        if (!string.Equals(WebState.RootKey(oldRoot), WebState.RootKey(s.QuarantineRoot), StringComparison.OrdinalIgnoreCase))
+        {
+            var left = WebState.LeftoverQuarantines()
+                .FirstOrDefault(l => string.Equals(WebState.RootKey(l.Root), WebState.RootKey(oldRoot), StringComparison.OrdinalIgnoreCase));
+            if (left.Root != null)
+                msg += $" 注意：旧位置 {left.Root} 里还有 {left.Count} 个隔离文件（{Format.Bytes(left.Bytes)}），没有丢，还在那里。";
+        }
         // F31（v0.3.8.1）：AI 地址是 http 明文且非本机时，Key 会以明文 Bearer
         // 头出门——localhost 自建服务是正当用例不硬禁，但保存时必须明说让用户知情。
         if (IsInsecureAiUrl(s.AiBaseUrl))
             msg += " 注意：AI 接口地址用的是 http 明文，API Key 会明文发出去——只在自家局域网或可信中转时才这样用，公网地址请改成 https。";
         return new { message = msg, settings = SettingsGet() };
+    }
+
+    /// <summary>改址后的遗留登记（v0.3.8.6）：指向变了之后——新位置若本身是
+    /// 登记过的旧位置（用户改回去了）从清单摘掉；旧位置现查还有隔离内容就
+    /// 登记进去（上限 5 个，防清单无限长）。清单有变才再落一次盘。
+    /// 搬迁路径也走这里：搬净的旧位置现查为空、不会登记；删源没删净的
+    /// 旧位置还有真内容，登记＋提示恰如其分。</summary>
+    private void TrackOrphanAfterRepoint(string oldRoot)
+    {
+        var s = WebState.Settings;
+        var list = s.OrphanedQuarantineRoots;
+        bool changed = false;
+        var newKey = WebState.RootKey(s.QuarantineRoot);
+        for (int i = list.Count - 1; i >= 0; i--)
+            if (string.Equals(WebState.RootKey(list[i]), newKey, StringComparison.OrdinalIgnoreCase))
+            { list.RemoveAt(i); changed = true; }
+        if (!string.IsNullOrWhiteSpace(oldRoot)
+            && !string.Equals(WebState.RootKey(oldRoot), newKey, StringComparison.OrdinalIgnoreCase)
+            && !list.Any(r => string.Equals(WebState.RootKey(r), WebState.RootKey(oldRoot), StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                bool has = new QuarantineStore(oldRoot).ListBatches()
+                    .Any(b => b.Entries.Any(e => e.Status == "Quarantined"));
+                if (has)
+                {
+                    list.Add(oldRoot);
+                    while (list.Count > 5) list.RemoveAt(0);
+                    changed = true;
+                }
+            }
+            catch { }
+        }
+        if (changed) WebState.SaveSettings();
     }
 
     /// <summary>F31：AI 接口地址是否「http 明文且非本机」（本机回环不算，IsLoopback 覆盖 localhost/127.0.0.1/[::1]）。</summary>
@@ -894,6 +1040,7 @@ public sealed class Bridge
 
     private async Task<object> ClinicQuarantineAsync(JsonElement p)
     {
+        ThrowIfMigrating();
         var (ok, message) = await Task.Run(() => LockClinicService.TryQuarantine(PS(p, "path")));
         return new { ok, message };
     }

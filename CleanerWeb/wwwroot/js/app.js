@@ -80,6 +80,27 @@ function promptDlg(title, label, initial) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(input.value); if (e.key === 'Escape') close(null); });
   });
 }
+// 多选对话框（v0.3.8.6）：buttons = [{id, text, primary?, danger?}]，点哪个
+// resolve 哪个 id；点遮罩/关不掉（没有右上角叉）一律 resolve(null) 当取消。
+// showModal 只有确定/取消两键，隔离区改址这种「搬 / 不搬 / 取消」三选走这里。
+function pickDlg({ title, body, iconName, buttons }) {
+  return new Promise((resolve) => {
+    const root = $('#modalRoot');
+    root.innerHTML = `
+      <div class="modal-mask">
+        <div class="modal">
+          <div class="modal-h">${iconName ? icon(iconName) : ''}${esc(title)}</div>
+          <div class="modal-b">${esc(body)}</div>
+          <div class="modal-f">
+            ${buttons.map((b) => `<button class="btn ${b.danger ? 'danger' : b.primary ? 'primary' : ''}" data-pick="${esc(b.id)}">${esc(b.text)}</button>`).join('')}
+          </div>
+        </div>
+      </div>`;
+    const close = (v) => { root.innerHTML = ''; resolve(v); };
+    $$('[data-pick]', root).forEach((btn) => { btn.onclick = () => close(btn.dataset.pick); });
+    $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(null); });
+  });
+}
 // 右键菜单：items = [{label, icon, danger, action} | {sep:true}]
 function showMenu(x, y, items) {
   const root = $('#menuRoot');
@@ -1291,6 +1312,11 @@ function renderQuarantineData(data) {
   if (!wrap) return;
   let html = `<div style="color:var(--muted);margin-bottom:12px">${esc(data.summary)}
     <button class="link-btn" id="qOpenDir" style="margin-left:10px">${icon('open')}打开隔离区目录</button></div>`;
+  // 改址遗留提示（v0.3.8.6）：换过位置又没搬走的旧内容在这里常驻点名，
+  // 路径写明——用户找不到文件时第一眼就知道去哪儿找、东西没丢。
+  (data.leftovers || []).forEach((l) => {
+    html += `<div style="color:var(--warn);margin-bottom:10px">旧位置 ${esc(l.path)} 里还有 ${l.count} 个隔离文件（${esc(l.bytesText)}）——之前改位置时没搬走的，都还在那里，没有丢。想还原它们，去「设置」里把隔离区位置改回那个路径。</div>`;
+  });
   if (!data.batches.length)
     html += `<div class="empty"><div class="big">隔离区是空的</div>清理的文件会先进这里，保留期内随时能还原。</div>`;
   html += data.batches.map((b) => `
@@ -1360,7 +1386,7 @@ async function renderHistory() {
   try { data = await withTimeout(B.call('history.list'), 15000, '读取历史'); }
   catch (e) { if (epochAlive(ep)) viewErrorState('历史读取失败', e, () => renderHistory()); return; }
   if (!epochAlive(ep)) return;
-  const kindBadge = { 'scan': '扫描', 'clean': '清理', 'clean-dryrun': '演习清理', 'restore': '还原', 'purge': '彻底删除', 'rename': '重命名', 'analyze': '空间分析', 'pagefile': '虚拟内存', 'hibernate': '休眠开关', 'dism': '组件清理' };
+  const kindBadge = { 'scan': '扫描', 'clean': '清理', 'clean-dryrun': '演习清理', 'restore': '还原', 'purge': '彻底删除', 'rename': '重命名', 'migrate': '隔离区搬迁', 'analyze': '空间分析', 'pagefile': '虚拟内存', 'hibernate': '休眠开关', 'dism': '组件清理' };
   view.innerHTML = `<div class="view-head"><h1>历史</h1><span class="sub">每一次扫描、清理、还原都有账</span>
       <span style="flex:1"></span><button class="btn small" id="hOpenDir">${icon('open')}打开数据目录</button></div>
     ${data.rows.length ? data.rows.map((r, i) => `
@@ -1388,8 +1414,9 @@ async function renderSettings() {
   <div class="view-head"><h1>设置</h1><span class="sub">与老版本共用同一份设置，改哪边都认</span></div>
   <div class="set-grid">
   <div class="set-group"><h2>隔离区</h2>
-    <div class="set-row"><label>隔离区位置</label><div class="grow"><input type="text" id="sRoot" value="${esc(s.quarantineRoot)}"><button class="btn small" id="sPick">选择目录</button></div></div>
+    <div class="set-row"><label>隔离区位置</label><div class="grow"><input type="text" id="sRoot" value="${esc(s.quarantineRoot)}"><button class="btn small" id="sPick">选择目录</button><button class="btn small" id="sRootDefault">恢复默认</button></div></div>
     ${s.quarantineOnSystemDrive ? '<div class="set-row"><label></label><span class="hint" style="color:var(--warn)">隔离区在系统盘：移入不会立即释放空间，要等保留期满删除后才真正腾出。</span></div>' : ''}
+    ${(s.leftoverQuarantines || []).map((l) => `<div class="set-row"><label></label><span class="hint" style="color:var(--warn)">旧位置 ${esc(l.path)} 里还有 ${l.count} 个隔离文件（${esc(l.bytesText)}），没有丢，还在那里——想还原它们，把位置改回那个路径就行。</span></div>`).join('')}
     <div class="set-row"><label>保留天数（1–30）</label><input type="number" id="sDays" min="1" max="30" value="${s.retentionDays}"><span class="hint">到期批次在下次启动时自动删除</span></div>
     <div class="set-row"><label>隔离区上限（GB）</label><input type="number" id="sCap" min="1" step="1" value="${s.capGB}"></div>
   </div>
@@ -1410,7 +1437,7 @@ async function renderSettings() {
       <option value="auto" ${s.elevationPolicy === 'auto' ? 'selected' : ''}>自动用管理员身份重启</option>
       <option value="never" ${s.elevationPolicy === 'never' ? 'selected' : ''}>不用管理员权限，能清多少算多少</option>
     </select></div>
-    <div class="set-row"><label></label><button class="btn primary" id="sSave">保存设置</button><span class="hint" id="sMsg"></span></div>
+    <div class="set-row"><label></label><button class="btn primary" id="sSave">保存设置</button><button class="btn small" id="sMigCancel" style="display:none">取消搬迁</button><span class="hint" id="sMsg"></span></div>
   </div>
   <div class="set-group"><h2>AI 分析</h2>
     <div class="set-row"><label>接口地址</label><div class="grow"><input type="text" id="sAiUrl" value="${esc(s.aiBaseUrl)}" placeholder="https://api.deepseek.com"></div></div>
@@ -1439,6 +1466,20 @@ async function renderSettings() {
     const r = await B.call('settings.pickQuarantineDir');
     if (r.path) $('#sRoot').value = r.path;
   };
+  // 恢复默认（v0.3.8.6）：把输入框填回宿主按启动同口径算出的默认位置，
+  // 只填框、不直接生效——仍走保存钮（改址该问的搬迁确认照样会问）。
+  $('#sRootDefault').onclick = () => {
+    if (!s.defaultQuarantineRoot) { toast('没算出默认位置。'); return; }
+    $('#sRoot').value = s.defaultQuarantineRoot;
+    toast('已填回默认位置，点「保存设置」生效。');
+  };
+  // 搬迁进度（v0.3.8.6）：宿主逐批推送，写进保存钮旁边的提示位——跨盘搬
+  // 大隔离区要一会儿，绝不许静默转圈没反馈。本页在场才写（元素不在就跳过）。
+  B.on('quarantine.migrateProgress', (d) => {
+    const el = $('#sMsg');
+    if (el && d && d.text) el.textContent = d.text;
+  });
+  $('#sMigCancel').onclick = () => B.call('quarantine.migrateCancel');
   $('#sOpenData').onclick = () => B.call('history.openDataDir');
   // 设置整表保存（保存按钮与主题即时保存共用同一入口一份口径）：主题两维从
   // S.theme 读（控件点选时先落 S.theme 再走这里），darkTheme 冗余带上「实际
@@ -1447,7 +1488,9 @@ async function renderSettings() {
   // 置起 aiClearPending 时才真清除；主题即时保存也会走这里，AI 字段从 DOM
   // 现读、原样带回，不会把已存的 Key 冲掉。
   let aiClearPending = false;
+  let migrating = false;
   const saveSettingsNow = async () => {
+    if (migrating) { toast('隔离区正在搬迁中，等它搬完再保存。'); return null; }
     const payload = {
       quarantineRoot: $('#sRoot').value,
       retentionDays: parseInt($('#sDays').value, 10) || s.retentionDays,
@@ -1466,6 +1509,34 @@ async function renderSettings() {
       aiClearKey: aiClearPending,
       aiRedact: $('#sAiRedact').checked
     };
+    // 隔离区改址闸（v0.3.8.6）：位置跟当前不一样、且旧位置还有隔离内容时，
+    // 先问清是「一起搬过去」还是「只改位置不搬」——绝不许静默改根、让旧
+    // 文件看起来像凭空消失。用户取消＝整表都不保存（返回 null，调用方收手）。
+    const newRoot = (payload.quarantineRoot || '').trim();
+    const curRoot = (s.quarantineRoot || '').trim();
+    if (newRoot && newRoot.toLowerCase() !== curRoot.toLowerCase()) {
+      let imp = null;
+      try { imp = await B.call('settings.quarantineImpact', { root: newRoot }); } catch (_) { }
+      if (imp && imp.changed && imp.hasContent) {
+        const choice = await pickDlg({
+          title: '隔离区位置变了', iconName: 'warn',
+          body: `旧位置 ${curRoot} 里还有 ${imp.fileCount} 个隔离文件（共 ${imp.totalText}），是清理时删下来、留着能还原的。\n\n一起搬过去：文件搬到新位置，逐个按清单校验，全对上了才切换；有一个对不上就整批停下、什么都不动。\n只改位置不搬：以后的清理进新位置；旧文件留在旧位置，设置页和隔离区页会一直提示你它们在哪。`,
+          buttons: [
+            { id: 'cancel', text: '取消' },
+            { id: 'repoint', text: '只改位置，不搬' },
+            { id: 'move', text: '一起搬过去', primary: true },
+          ]
+        });
+        if (!choice || choice === 'cancel') return null;
+        if (choice === 'move') {
+          migrating = true;
+          const msgEl = $('#sMsg'); if (msgEl) msgEl.textContent = '正在搬迁隔离区…';
+          const mc = $('#sMigCancel'); if (mc) mc.style.display = '';
+          try { return await B.call('quarantine.migrate', payload); }
+          finally { migrating = false; const mc2 = $('#sMigCancel'); if (mc2) mc2.style.display = 'none'; }
+        }
+      }
+    }
     return B.call('settings.save', payload);
   };
   $('#sAiClear').onclick = async () => {
@@ -1478,7 +1549,8 @@ async function renderSettings() {
     if (!ok) return;
     aiClearPending = true;
     try {
-      await saveSettingsNow();
+      const rr = await saveSettingsNow();
+      if (!rr) { toast('已取消，Key 没动。'); return; }
       s.aiHasKey = false;
       S.ai = null;
       // 元素在进门时已捕获：await 期间页面换掉就只剩游离节点，写它无害
@@ -1489,6 +1561,9 @@ async function renderSettings() {
     finally { aiClearPending = false; }
   };
   const syncFromSaved = (r) => {
+    // 隔离区位置以宿主回读为准同步进本页闭包（v0.3.8.6）：不然改完址后
+    // 本页再保存还会拿旧位置当「当前」再触发一次改址闸。
+    if (r.settings && r.settings.quarantineRoot) s.quarantineRoot = r.settings.quarantineRoot;
     S.theme = { family: r.settings.themeFamily, mode: r.settings.themeMode, systemDark: !!r.settings.systemDark };
     if (S.init) {
       S.init.themeFamily = r.settings.themeFamily; S.init.themeMode = r.settings.themeMode;
@@ -1502,7 +1577,7 @@ async function renderSettings() {
     : '配色只换底色和中性色，品牌青绿与放心清绿、需确认橙、危险红这些提醒色不变。';
   $('#sThemeHint').textContent = themeHint();
   const saveThemeNow = async () => {
-    try { syncFromSaved(await saveSettingsNow()); }
+    try { const r = await saveSettingsNow(); if (r) syncFromSaved(r); }
     catch (e) { toast('主题保存失败：' + e.message); }
   };
   $$('#sFams .theme-fam', view).forEach((b) => b.onclick = () => {
@@ -1523,6 +1598,7 @@ async function renderSettings() {
   $('#sSave').onclick = async () => {
     try {
       const r = await saveSettingsNow();
+      if (!r) return;   // 改址闸里用户取消了：什么都没保存，收手不报成功
       // 保存后同步前端缓存（v0.2.0.4 口径，多主题版沿用）：主题以宿主回读为准
       // 重新应用（边带底色随 applyTheme 同步）、提权策略刷进 S.init（清理流程
       // 直接读它）、首页数据作废下次进首页重读（保留天数等已变）
@@ -1831,6 +1907,7 @@ async function loadCamBox(noAdmin, ep) {
 // v0.3.8.2 起另有启动一次性轻量检查：有新版时本页按钮旁标「有新版」、
 // 首页挂一行可关的提示；下载永远是点按钮去发布页手动完成，不自动下载。
 const RELEASE_NOTES = [
+  ['v0.3.8.6', '隔离区能搬家了：在设置里改隔离区位置时，旧位置还有隔离文件会先问你——一起搬过去，还是只改位置不搬。搬的口径：同一个盘直接改名（瞬时）；跨盘逐个文件复制，再按隔离清单里记的哈希逐个校验，全对上了才删旧的、才切换；有一个对不上就整批停下、什么都不动、设置也不改。只改位置不搬的，旧文件留在旧位置，设置页和隔离区页会一直写明它们在哪，不会让你以为文件丢了。设置里另加了「恢复默认」按钮，一键把位置填回系统自动选的那个。搬迁全程有进度，搬的时候不能同时清理。规则仍是 198 条。'],
   ['v0.3.8.5', '规则涨到 198 条：新增一批小众浏览器（2345/UC/搜狗/Arc/Helium/Zen 与 Floorp 等 Gecko 系）与 Electron 应用（Codex/Figma/Obsidian/Notion/Postman/Signal 等）的缓存，还有 Playwright/Puppeteer 等开发工具的下载缓存；微信直播版 OBS 的日志并入 OBS 那条。再加 4 条「只报告」：其他 AI 工具的模型目录、腾讯/优酷/爱奇艺的离线下载视频（读客户端自己的下载记录定位你自选的目录，只报大小）、下载目录里躺了 7 天以上的未完成残件、源码项目的构建产物（带 git 闸门：被 git 跟踪的一律不报）。更新检查换了通道：原先问的接口在部分网络下会被限流挡回（403），改走发布页的订阅源，提醒口径不变。顺手两件界面事：空间分析的「目录占用＋占用图」挪到最顶上，对账单紧随其后；目录与文件行换成资源管理器同款系统图标（文件夹就是黄色那个），取不到时回退原来的线条图标。'],
   ['v0.3.8.4', '新增 7 条「只报告」规则（共 166 条），专盯录屏/录像在 C 盘的堆积：Steam 游戏录制、Xbox Game Bar 录像、AMD ReLive 录像、Bandicam 录像、英雄联盟回放与精彩集锦，再加一条全盘兜底——单个 ≥ 1 GB 的大视频文件单独报出来（专项规则已报过的目录不重复计）。录屏都是你的成果，所以这批只报大小、永不给删除入口，报告里写了各自的正道清法。起因是评论区有人发现光 Steam 录屏就占了 30 GB，自己还不知道。'],
   ['v0.3.8.3', '联网搜索加了谷歌：不认识的文件/文件夹右键「联网搜索」，除了百度、必应，现在也能用谷歌搜——有些东西国内搜不到、谷歌能搜到。还是老规矩：只拿文件名去搜，完整路径和用户名绝不带出去。规则仍是 159 条。'],
@@ -1840,7 +1917,6 @@ const RELEASE_NOTES = [
   ['v0.3.7.9', '新增 6 条规则（共 149 条）：腾讯会议、DaVinci Resolve、万兴喵影的日志可以清了（只收日志子目录，达芬奇不碰缓存与工程，喵影的临时文件挨着文档、定了二档加 30 天门槛）；iPhone/iPad 备份、Ollama 本地模型、剪映草稿这三项大的只报告大小、不给删除入口——都是你的数据，想清报告里写了正道。权限记录日志（CAM）专项清理补了收尾校验：清完确认系统服务真的重新跑起来了，没起来会明确提醒你重启电脑。'],
   ['v0.3.7.8', '探活全异步：所有查看磁盘状态的动作改走后台探活＋缓存，界面任何时候都不再等盘回应——修掉个别机器上（如挂着未就绪的网络盘/映射盘时）启动要多开几次、系统空间页读取超时的问题；探不通的盘会被记下来，几分钟内不重复去问，它恢复了又会自动认出来。'],
   ['v0.3.7.7', '设备硬化：任何一个怪设备（坏 U 盘、空读卡器、掉线的外置盘）不许拖死整表——全应用所有探盘的点改成逐盘隔离，坏盘只跳过它自己并记入日志；系统空间页与首次启动选隔离区盘不再被单个坏盘拖灭；空间分析扫慢盘/坏盘时取消能及时停，读不到分区格式自动降级目录遍历并说明原因。'],
-  ['v0.3.7.6', '修空间分析盘符下拉在慢机器上变空的问题：盘符改由程序启动时同步备好、进页直接填充，进页必有默认系统盘；自定义文件夹的选择按钮回到路径旁边；未选位置点开始分析只给中文提示、不再弹英文报错；全部错误提示加人话守卫，系统原始报错只记日志。'],
 ];
 function renderAbout() {
   const view = $('#view');
