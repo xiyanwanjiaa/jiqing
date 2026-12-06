@@ -12,6 +12,14 @@ Jiqing is a drive-C cleanup tool for Windows. Before cleaning anything, it spell
 
 Grab the latest zip from [Releases](https://github.com/xiyanwanjiaa/jiqing/releases), unzip it and run. No installation needed.
 
+## Before you begin
+
+- Before cleaning or deleting anything, review the preview and your selections carefully, and only proceed when you are sure.
+- Back up important data yourself.
+- Files Jiqing removes go to a quarantine area first (kept for 7 days by default) and can be restored during that time; items purged when the quarantine expires, and the few items deleted directly, cannot be recovered.
+- Before changing system settings (page file, hibernation, component store ResetBase, and the like), read each item's explanation and its cost first — some changes cannot be undone.
+- Jiqing is provided as-is, with no warranty for the consequences of using it.
+
 ## Cleanup
 
 96 built-in cleanup rules cover the usual space hogs: system temporary files, browser caches, chat app caches, game platform caches (Steam, Epic, WeGame, etc.), and developer tool caches (JetBrains, VS Code, Docker, etc.). Every rule records where it came from — official documentation, public hands-on reports, or cross-checks against other tools — in the rule itself.
