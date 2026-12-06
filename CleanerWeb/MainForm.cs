@@ -268,6 +268,7 @@ public sealed class MainForm : Form
     /// <summary>WebView2 初始化失败时的人话兜底面板（不许静默闪退）。</summary>
     private void ShowRuntimeFallback(Exception ex)
     {
+        StartupLog.LogException("WebView2 初始化失败（已显示运行时兜底面板）", ex);
         _web.Visible = false;
         var panel = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(0x0A, 0x16, 0x28) };
         var label = new Label
@@ -280,7 +281,7 @@ public sealed class MainForm : Form
             Text = "极清 的界面没能启动起来。\r\n\r\n" +
                    "多半是这台电脑缺了微软的 WebView2 运行时（Windows 11 自带；Windows 10 一般随 Microsoft Edge 一起装好）。\r\n" +
                    "点下面的按钮去微软官网下载安装，装好后重新打开极清 就行。\r\n\r\n" +
-                   $"（技术细节：{ex.Message}）"
+                   "（技术细节已记入诊断日志，开发者看日志即可定位。）"
         };
         var download = new Button
         {

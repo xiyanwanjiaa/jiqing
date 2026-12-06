@@ -180,7 +180,7 @@ public sealed class AnalysisSession
             if (info.Length > 256L * 1024 * 1024) return (new(), "这个缓存文件超过 256 MB，不做预览。");
             data = File.ReadAllBytes(f.FullPath);
         }
-        catch (Exception ex) { return (new(), $"读取失败：{ex.Message}"); }
+        catch (Exception ex) { return (new(), HumanError.Wrap("读取失败", ex)); }
         var images = CleanerEngine.CachePreview.ExtractImages(data)
             .Select(im => $"data:{im.Mime};base64,{Convert.ToBase64String(im.Bytes)}")
             .ToList();
@@ -425,7 +425,7 @@ public sealed class AnalysisSession
     {
         if (t.IsDir && t.Dir != null) { Current = t.Dir; return (true, null); }
         try { Process.Start(new ProcessStartInfo(t.FullPath) { UseShellExecute = true }); return (true, null); }
-        catch (Exception ex) { return (false, $"打开失败：{ex.Message}"); }
+        catch (Exception ex) { return (false, HumanError.Wrap("打开失败", ex)); }
     }
 
     // ---------------- 重命名 ----------------
@@ -459,7 +459,7 @@ public sealed class AnalysisSession
             if (t.IsDir) Directory.Move(t.FullPath, newPath);
             else File.Move(t.FullPath, newPath);
         }
-        catch (Exception ex) { return new OpResult(false, $"重命名失败：{ex.Message}"); }
+        catch (Exception ex) { return new OpResult(false, HumanError.Wrap("重命名失败", ex)); }
         if (t.Dir != null) RenameDirInModel(t.Dir, newName, newPath);
         else if (t.File != null) { t.File.Name = newName; t.File.FullPath = PathSafety.Normalize(newPath); }
         WebState.History.Append(new HistoryStore.Record

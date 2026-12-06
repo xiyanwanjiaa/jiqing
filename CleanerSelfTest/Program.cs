@@ -1798,6 +1798,80 @@ var emptyDir = MkDir("empty");
 var totals2 = SpaceAnalyzer.BuildExtensionTotals(emptyDir);
 Check("ext-totals-empty-dir-empty-map", totals2[emptyDir].Count == 0 && SpaceAnalyzer.DominantExtension(totals2[emptyDir]) == null);
 
+// ============ AnalysisTarget：盘符默认与目标校验（v0.3.7.6） ============
+// 真机回归三条路径的纯逻辑钉死：未选点开始（空目标必须在入口被中文拦下）、
+// 选自定义文件夹后开始（合法目录放行）、下拉默认态（任何情形都有默认盘）。
+Console.WriteLine("[AnalysisTarget]");
+var driveList = new List<AnalysisTarget.DriveChoice>
+{
+    new(@"C:\", true), new(@"D:\", false), new(@"E:\", false),
+};
+Check("pick-preferred-wins", AnalysisTarget.PickDefaultDrive(driveList, @"D:\") == @"D:\");
+Check("pick-preferred-case-insensitive", AnalysisTarget.PickDefaultDrive(driveList, @"d:\") == @"D:\");
+Check("pick-system-when-no-preferred", AnalysisTarget.PickDefaultDrive(driveList, null) == @"C:\");
+Check("pick-first-when-no-system", AnalysisTarget.PickDefaultDrive(
+    new List<AnalysisTarget.DriveChoice> { new(@"D:\", false), new(@"E:\", false) }, null) == @"D:\");
+Check("pick-unknown-preferred-falls-to-system", AnalysisTarget.PickDefaultDrive(driveList, @"X:\") == @"C:\");
+Check("pick-empty-list-null", AnalysisTarget.PickDefaultDrive(new List<AnalysisTarget.DriveChoice>(), null) == null);
+// drives.list 迟到/为空的兜底：清单为空也必须算得出默认系统盘，下拉脸面永不为空。
+Check("ensure-empty-list-system-root", AnalysisTarget.EnsureDefaultDrive(new List<AnalysisTarget.DriveChoice>(), null, @"C:\") == @"C:\");
+Check("ensure-empty-list-bare-letter", AnalysisTarget.EnsureDefaultDrive(new List<AnalysisTarget.DriveChoice>(), null, "C:") == @"C:\");
+Check("ensure-empty-list-null-root", AnalysisTarget.EnsureDefaultDrive(new List<AnalysisTarget.DriveChoice>(), null, null) == @"C:\");
+Check("ensure-normal-list", AnalysisTarget.EnsureDefaultDrive(driveList, null, @"C:\") == @"C:\");
+
+Func<string, bool> existsAll = _ => true;
+Func<string, bool> existsNone = _ => false;
+Check("validate-null-blocked", !AnalysisTarget.Validate(null, existsAll).Ok
+    && AnalysisTarget.Validate(null, existsAll).Error == AnalysisTarget.EmptyTargetError);
+Check("validate-empty-blocked", !AnalysisTarget.Validate("", existsAll).Ok
+    && AnalysisTarget.Validate("", existsAll).Error == AnalysisTarget.EmptyTargetError);
+Check("validate-blank-blocked", !AnalysisTarget.Validate("   ", existsAll).Ok);
+Check("validate-relative-blocked", !AnalysisTarget.Validate(@"foo\bar", existsAll).Ok
+    && AnalysisTarget.Validate(@"foo\bar", existsAll).Error == AnalysisTarget.NotRootedError);
+Check("validate-drive-root-ok", AnalysisTarget.Validate(@"C:\", existsAll) is { Ok: true, Normalized: @"C:\" });
+Check("validate-drive-letter-ok", AnalysisTarget.Validate("C:", existsAll) is { Ok: true, Normalized: @"C:\" });
+Check("validate-custom-folder-ok", AnalysisTarget.Validate(@"D:\jiqing-v0.3.7.5", existsAll) is { Ok: true, Normalized: @"D:\jiqing-v0.3.7.5" });
+Check("validate-custom-folder-slashes", AnalysisTarget.Validate("D:/data/sub/", existsAll) is { Ok: true, Normalized: @"D:\data\sub" });
+Check("validate-missing-blocked", !AnalysisTarget.Validate(@"C:\", existsNone).Ok
+    && AnalysisTarget.Validate(@"C:\", existsNone).Error == AnalysisTarget.MissingTargetError);
+Check("validate-unc-ok", AnalysisTarget.Validate(@"\\server\share\dir", existsAll).Ok);
+
+// ============ HumanError：错误文案人话守卫（v0.3.7.6） ============
+// 全局纪律：弹给用户的错误文案不许带英文异常特征串；原文只进日志。
+Console.WriteLine("[HumanError]");
+const string ScreenshotRaw = "Drive name must be a root directory (i.e. 'C:\\') or a drive letter ('C'). (Parameter 'driveName')";
+Check("raw-screenshot-looks-raw", HumanError.LooksRaw(ScreenshotRaw));
+Check("raw-screenshot-sanitized", HumanError.Sanitize(ScreenshotRaw) == HumanError.GenericFallback
+    && !HumanError.Sanitize(ScreenshotRaw).Contains("Parameter"));
+Check("raw-js-style-looks-raw", HumanError.LooksRaw("Cannot set properties of null (setting 'innerHTML')"));
+Check("raw-type-name-looks-raw", HumanError.LooksRaw("System.IO.IOException: The process cannot access the file"));
+Check("raw-hex-looks-raw", HumanError.LooksRaw("操作失败 0x80070005"));
+Check("own-busy-passes", HumanError.IsDisplayable("分析正忙（另一项分析操作还没结束），请稍等一下再试。"));
+Check("own-cancel-passes", HumanError.IsDisplayable("已取消。"));
+Check("own-wrapped-passes", HumanError.IsDisplayable("删除失败：这个文件正被别的程序占用"));
+Check("own-mft-note-passes", HumanError.IsDisplayable("目录遍历（MFT 读取失败，已改走目录遍历）"));
+Check("empty-not-displayable", !HumanError.IsDisplayable("") && !HumanError.IsDisplayable(null) && !HumanError.IsDisplayable("   "));
+Check("sanitize-keeps-own", HumanError.Sanitize("还没有分析结果。") == "还没有分析结果。");
+Check("forex-argument-human", !HumanError.ForException(new ArgumentException(ScreenshotRaw)).Contains("Parameter")
+    && HumanError.ForException(new ArgumentException(ScreenshotRaw)).Contains("不合法"));
+Check("forex-unauthorized-human", HumanError.ForException(new UnauthorizedAccessException("Access to the path is denied.")).Contains("权限不够"));
+Check("forex-io-human", HumanError.ForException(new IOException("The device is not ready.")).Contains("读写磁盘时出错"));
+Check("forex-own-message-passthrough", HumanError.ForException(new Exception("未知方法：foo.bar")) == "未知方法：foo.bar");
+Check("wrap-clean-appends", HumanError.Wrap("删除失败", new Exception("文件正被占用")) == "删除失败：文件正被占用");
+Check("wrap-raw-drops-detail", HumanError.Wrap("删除失败", new IOException("The process cannot access the file 'x' because it is being used by another process."))
+    == "删除失败（详情已记入日志）");
+// 守卫总断言：样本原文逐条过 Sanitize，产物一律不含英文异常特征串。
+var rawSamples = new[]
+{
+    ScreenshotRaw,
+    "Cannot set properties of null (setting 'onclick')",
+    "System.UnauthorizedAccessException: Access to the path 'C:\\x' is denied.",
+    "The drive name must be a root directory. (Parameter 'driveName')",
+    "Object reference not set to an instance of an object.",
+    "HRESULT: 0x80004005, Unspecified error",
+};
+Check("guard-samples-all-clean", rawSamples.All(s => !HumanError.LooksRaw(HumanError.Sanitize(s))));
+
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
 if (failures.Count > 0) { Console.WriteLine("FAILED: " + string.Join(", ", failures)); return 1; }

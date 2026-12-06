@@ -63,7 +63,7 @@ public static class WebCleanerService
                 catch (Exception ex)
                 {
                     item = new ItemScanResult { Rule = rule };
-                    item.Warnings.Add($"扫描失败：{ex.Message}");
+                    item.Warnings.Add(HumanError.Wrap("扫描失败", ex));
                 }
                 if (rule.Id == "wu.download")
                 {
@@ -187,7 +187,7 @@ public static class WebCleanerService
             catch (Exception ex)
             {
                 return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
-                    $"目录遍历（MFT 读取失败：{ex.Message}）");
+                    $"目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）");
             }
         }
         return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
@@ -922,7 +922,7 @@ public static class WebCleanerService
             p.WaitForExit(60000);
             return p.ExitCode == 0 ? (true, "") : (false, string.IsNullOrWhiteSpace(err) ? $"退出码 {p.ExitCode}" : err.Trim());
         }
-        catch (Exception ex) { return (false, ex.Message); }
+        catch (Exception ex) { return (false, HumanError.ForException(ex)); }
     }
 
     // ---------------- 空间分析 ----------------
@@ -935,6 +935,11 @@ public static class WebCleanerService
 
     public static async Task<AnalysisOutcome> AnalyzeAsync(string rootPath, CancellationToken ct)
     {
+        // 引擎入口校验（v0.3.7.6，与桥接层同口径双保险）：非法目标在这里
+        // 就回人话错误，不许走到 DriveInfo/遍历深处才炸出框架原文。
+        var targetCheck = AnalysisTarget.Validate(rootPath);
+        if (!targetCheck.Ok) throw new InvalidOperationException(targetCheck.Error);
+        rootPath = targetCheck.Normalized;
         return await Task.Run(() =>
         {
             var sw = Stopwatch.StartNew();
@@ -970,7 +975,7 @@ public static class WebCleanerService
                 {
                     raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct);
                     route = AnalysisRoute.Walk;
-                    note = $"本次路线：目录遍历（MFT 读取失败：{ex.Message}）";
+                    note = $"本次路线：目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）";
                 }
             }
             else

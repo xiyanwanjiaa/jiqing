@@ -140,7 +140,12 @@ public sealed class Bridge
         }
         catch (Exception ex)
         {
-            ReplyError(id, ex.Message);
+            // 全局纪律（v0.3.7.6）：回给前端的错误文案必须过人话守卫——框架
+            // 原始异常（英文＋参数名，如 DriveInfo 的 driveName 原文）只落
+            // 日志，绝不直达 UI。真机实证：空盘符目标把英文 ArgumentException
+            // 原文弹成 toast，就是从这一行漏出去的。
+            StartupLog.LogException($"桥接 {method} 出错（原文只记日志）", ex);
+            ReplyError(id, HumanError.ForException(ex));
         }
     }
 
@@ -310,7 +315,8 @@ public sealed class Bridge
         }
         catch (Exception ex)
         {
-            return new { ok = false, message = $"没能打开浏览器：{ex.Message}。地址是 {url}，可以手动复制到浏览器打开。" };
+            StartupLog.LogException("打开浏览器失败", ex);
+            return new { ok = false, message = $"没能打开浏览器。地址是 {url}，可以手动复制到浏览器打开。" };
         }
     }
 
@@ -318,20 +324,33 @@ public sealed class Bridge
 
     // ---------------- 应用 / 窗口 ----------------
 
-    private object AppInit() => new
+    private object AppInit()
     {
-        version = Program.AppVersion,
-        isAdmin = WebCleanerService.IsElevated(),
-        launchedElevated = WebState.LaunchedElevated,
-        isMaximized = Ui(() => _form.WindowState == FormWindowState.Maximized),
-        darkTheme = WebState.ResolvedDark(),
-        themeFamily = WebState.ThemeFamilyNormalized,
-        themeMode = WebState.ThemeModeNormalized,
-        systemDark = WebState.SystemDark(),
-        dataDir = WebState.DataDir,
-        rulesSource = WebState.RulesSource,
-        elevationPolicy = WebState.ElevationPolicyNormalized
-    };
+        // 盘符同步清单（v0.3.7.6）：宿主本来就知道逻辑盘符（GetLogicalDrives
+        // 是纯内核清单、不探 IsReady、同步毫秒级），随 init 一次性给前端——
+        // 空间分析页进页时先用这份同步清单把下拉填上（默认系统盘当场可选），
+        // drives.list 的异步精查（IsReady 过滤）只做增量刷新，迟到/被代际
+        // 校验丢弃都不再影响下拉有内容。回归定案见 build-v0.3.7.6-record。
+        var choices = LogicalDriveChoices();
+        var def = AnalysisTarget.EnsureDefaultDrive(choices, null, SystemRoot());
+        StartupLog.Stage($"[盘符] 启动同步清单：[{string.Join(", ", choices.Select(c => c.Name))}]，默认 {def}");
+        return new
+        {
+            version = Program.AppVersion,
+            isAdmin = WebCleanerService.IsElevated(),
+            launchedElevated = WebState.LaunchedElevated,
+            isMaximized = Ui(() => _form.WindowState == FormWindowState.Maximized),
+            darkTheme = WebState.ResolvedDark(),
+            themeFamily = WebState.ThemeFamilyNormalized,
+            themeMode = WebState.ThemeModeNormalized,
+            systemDark = WebState.SystemDark(),
+            dataDir = WebState.DataDir,
+            rulesSource = WebState.RulesSource,
+            elevationPolicy = WebState.ElevationPolicyNormalized,
+            drives = choices.Select(c => new { name = c.Name, isSystem = c.IsSystem }).ToList(),
+            defaultDrive = def
+        };
+    }
 
     private object RelaunchAdmin()
     {
@@ -343,7 +362,8 @@ public sealed class Bridge
         }
         catch (Exception ex)
         {
-            throw new Exception($"提权失败：{ex.Message}（可能在 UAC 弹窗中点了取消）");
+            StartupLog.LogException("提权启动失败", ex);
+            throw new Exception("提权失败（可能在 UAC 弹窗中点了取消）。");
         }
     }
 
@@ -679,7 +699,7 @@ public sealed class Bridge
     {
         var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
         try { WebState.Quarantine.Purge(b); }
-        catch (Exception ex) { throw new Exception($"删除失败：{ex.Message}"); }
+        catch (Exception ex) { throw new Exception(HumanError.Wrap("删除失败", ex)); }
         WebState.History.Append(new HistoryStore.Record
         {
             TimeUtc = DateTime.UtcNow,
@@ -798,16 +818,69 @@ public sealed class Bridge
         return new { path = picked };
     }
 
+    // ---------------- 盘符清单（v0.3.7.6 重构） ----------------
+    // 两层口径：①同步层 LogicalDriveChoices——GetLogicalDrives 纯清单、
+    // 不探就绪、毫秒级，app.init 随启动给前端做进页直填；②精查层
+    // DrivesList——逐个探 IsReady 过滤未就绪盘，但单个盘抛错只跳过它
+    // 自己（旧版一个 LINQ Where 里探全部，任一盘抛错整表全灭、前端静默
+    // 吞成空清单——慢机/精简系统上就是这么把下拉饿空的）。精查结果为空
+    // 时回落同步层、再空回落系统盘根：**返回清单永不为空**，且每次调用
+    // 把原始返回与默认项写进日志，下次同类问题一眼定案。
+
+    private static string SystemRoot() => Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+
+    private static bool IsSystemDrive(string name)
+        => string.Equals(name, SystemRoot(), StringComparison.OrdinalIgnoreCase);
+
+    private static List<AnalysisTarget.DriveChoice> LogicalDriveChoices()
+    {
+        var list = new List<AnalysisTarget.DriveChoice>();
+        try
+        {
+            foreach (var n in Environment.GetLogicalDrives())
+                list.Add(new AnalysisTarget.DriveChoice(n, IsSystemDrive(n)));
+        }
+        catch { /* 连逻辑盘符都取不到时返回空表，由调用方走系统盘根兜底 */ }
+        return list;
+    }
+
+    private int _drivesListCalls;
+
     private object DrivesList()
     {
-        var sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
+        var choices = new List<AnalysisTarget.DriveChoice>();
+        var skipped = new List<string>();
+        try
+        {
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                string name;
+                try { name = d.Name; } catch { continue; }
+                bool ready;
+                try { ready = d.IsReady; }
+                catch (Exception ex) { skipped.Add($"{name}（探测出错：{ex.GetType().Name}）"); continue; }
+                if (!ready) { skipped.Add($"{name}（未就绪）"); continue; }
+                choices.Add(new AnalysisTarget.DriveChoice(name, IsSystemDrive(name)));
+            }
+        }
+        catch (Exception ex)
+        {
+            StartupLog.LogException("drives.list 枚举盘符失败，改走逻辑盘符兜底", ex);
+        }
+        if (choices.Count == 0)
+        {
+            choices = LogicalDriveChoices();
+            if (choices.Count == 0) choices.Add(new AnalysisTarget.DriveChoice(SystemRoot(), true));
+        }
+        var preferred = _analysis.HasResult ? _analysis.Drive : null;
+        var def = AnalysisTarget.EnsureDefaultDrive(choices, preferred, SystemRoot());
+        var n = Interlocked.Increment(ref _drivesListCalls);
+        StartupLog.Stage($"[盘符] drives.list 第{n}次：返回 {choices.Count} 项 [{string.Join(", ", choices.Select(c => c.Name))}]，默认 {def}"
+            + (skipped.Count > 0 ? $"；跳过 {string.Join(", ", skipped)}" : ""));
         return new
         {
-            drives = DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => new
-            {
-                name = d.Name,
-                isSystem = string.Equals(d.Name, sysRoot, StringComparison.OrdinalIgnoreCase)
-            }).ToList()
+            drives = choices.Select(c => new { name = c.Name, isSystem = c.IsSystem }).ToList(),
+            defaultDrive = def
         };
     }
 
@@ -816,6 +889,12 @@ public sealed class Bridge
     private async Task<object> AnalysisStartAsync(JsonElement p)
     {
         if (_analysisCts != null) throw new Exception("分析正在进行中。");
+        // 入口校验（v0.3.7.6）：目标合法性在过门之前先判——空目标/相对
+        // 路径/不存在的位置直接回人话，绝不许流进引擎深处炸出框架原文
+        // （真机实证：空串一路喂到 DriveInfo，英文 ArgumentException
+        // 原文弹到用户脸上）。校验逻辑在引擎 AnalysisTarget，自测钉死。
+        var targetCheck = AnalysisTarget.Validate(PS(p, "drive", ""));
+        if (!targetCheck.Ok) throw new Exception(targetCheck.Error);
         _analysisCts = new CancellationTokenSource();
         // 扫描全程持门（v0.3.7.3）：StartAsync 会整体换掉会话结果树，期间不许
         // 其它分析臂读到半成品；扫描期间前端停在进度态、本就不会发其它分析
@@ -826,7 +905,7 @@ public sealed class Bridge
             throw new Exception("分析正忙（另一项分析操作还没结束），请稍等一下再试。");
         try
         {
-            await _analysis.StartAsync(PS(p, "drive", "C:\\"), _analysisCts.Token);
+            await _analysis.StartAsync(targetCheck.Normalized, _analysisCts.Token);
             return AnalysisState();
         }
         finally { ReleaseAnalysisGate(); _analysisCts.Dispose(); _analysisCts = null; }

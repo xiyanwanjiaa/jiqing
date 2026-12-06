@@ -160,7 +160,7 @@ public static class SystemSpace
                           ?? throw new Exception("打不开系统设置项。");
             k.SetValue("PagingFiles", lines, RegistryValueKind.MultiString);
         }
-        catch (Exception ex) { throw new Exception($"写入失败：{ex.Message}"); }
+        catch (Exception ex) { throw new Exception(HumanError.Wrap("写入失败", ex)); }
 
         var after = string.Join("；", lines);
         WebState.History.Append(new HistoryStore.Record
@@ -294,7 +294,7 @@ public static class SystemSpace
         catch (Exception ex)
         {
             dto.Available = false;
-            dto.ErrorText = ex.Message;
+            dto.ErrorText = HumanError.ForException(ex);
         }
         return dto;
     }
@@ -347,7 +347,7 @@ public static class SystemSpace
                     mo.Delete();
                     deleted++;
                 }
-                catch (Exception ex) { errors.Add(ex.Message); }
+                catch (Exception ex) { errors.Add(HumanError.ForException(ex)); }
             }
             if (deleted == 0)
                 throw new Exception($"一个还原点都没删掉：{errors.FirstOrDefault() ?? "未知错误"}");
@@ -430,7 +430,7 @@ public static class SystemSpace
         catch (Exception ex)
         {
             dto.Available = false;
-            dto.ErrorText = ex.Message;
+            dto.ErrorText = HumanError.ForException(ex);
         }
         return dto;
     }
@@ -458,7 +458,7 @@ public static class SystemSpace
                 var fi = new FileInfo(wal);
                 before = fi.Exists ? fi.Length : 0;
             }
-            catch (Exception ex) { throw new Exception($"读不到这个文件的大小：{ex.Message}"); }
+            catch (Exception ex) { throw new Exception(HumanError.Wrap("读不到这个文件的大小", ex)); }
             if (before <= 0)
                 return new OpResultDto { Ok = true, Message = "这个文件现在不在了（多半已被系统更新自动清掉），不用处理。" };
             var (build, ubr) = ReadWindowsBuild();
@@ -535,7 +535,7 @@ public static class SystemSpace
             return (p.ExitCode, text);
         }
         catch (Exception ex) when (ex.Message.Contains("超时")) { throw; }
-        catch (Exception ex) { throw new Exception($"调用 {exe} 失败：{ex.Message}"); }
+        catch (Exception ex) { throw new Exception(HumanError.Wrap($"调用 {exe} 失败", ex)); }
     }
 
     private static string TailOf(string s, int max)

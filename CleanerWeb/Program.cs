@@ -109,7 +109,7 @@ internal static class Program
     {
         var logPath = StartupLog.LogCrash(stage, ex);
         MessageBox.Show(
-            $"极清 在「{stage}」阶段出错，无法启动。\n\n{ex.Message}\n\n诊断日志：{logPath}\n把这个文件发给开发者就能定位问题。",
+            $"极清 在「{stage}」阶段出错，无法启动。\n\n{HumanError.ForException(ex)}\n\n诊断日志：{logPath}\n把这个文件发给开发者就能定位问题。",
             "极清 启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
         Environment.Exit(1);
     }

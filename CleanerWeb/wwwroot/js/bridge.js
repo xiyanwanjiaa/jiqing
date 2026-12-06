@@ -20,8 +20,24 @@
       if (!p) return;
       pending.delete(msg.id);
       if (msg.ok) p.resolve(msg.result);
-      else p.reject(new Error(msg.error || '操作失败'));
+      else p.reject(new Error(humanizeError(msg.error)));
     });
+  }
+
+  // 错误文案人话守卫（v0.3.7.6）：与宿主 HumanError 同口径的前端镜像。
+  // 宿主已在回复源头守卫，这里是第二道网：万一哪条路径漏过来的错误还带
+  // 框架原文特征（英文异常句式/参数名/类型名/十六进制码），换成人话再抛
+  // 给调用方，原文经 app.logError 落宿主日志，不许直达 toast/错误态。
+  const RAW_FEATURES = [/Parameter '/, /must be/i, /\bException\b/, /System\./, /Microsoft\./, /HRESULT/, /0x[0-9A-Fa-f]{4,}/, /Object reference/, /driveName/, /stack trace/i, /could not/i, /failed to/i, /cannot be/i];
+  function humanizeError(err) {
+    const s = String(err == null ? '' : err);
+    if (!s) return '操作失败';
+    const hasCjk = /[\u4e00-\u9fff]/.test(s);
+    const latin = (s.match(/[A-Za-z]/g) || []).length;
+    const raw = RAW_FEATURES.some((re) => re.test(s)) || (!hasCjk && latin >= 12);
+    if (!raw) return s;
+    reportError('bridge-raw-error', s, '');
+    return '操作失败，请重试（详情已记入日志）。';
   }
 
   // 全局错误上报（v0.2.0.3 防线）：未捕获异常与未处理的 Promise 异常统一经桥接

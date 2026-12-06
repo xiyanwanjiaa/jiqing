@@ -148,6 +148,12 @@ window.AnalysisView = (function () {
       }
     }
     A.rootEntry = { dirRows: [], fileRows: [] }; A.rootShowAll = false; paintRoot();
+    // 同步直填（v0.3.7.6）：宿主随 app.init 同步给的逻辑盘符清单先进下拉，
+    // 默认系统盘当场可选——不依赖 activate 的异步精查（它迟到、失败或被
+    // 代际校验丢弃，都只影响增量刷新）。差异定案：.7.1 及以前填充是同步
+    // 渲染路径的一部分、必达；.7.3 异步激活把它挪进可丢弃的续体，慢机上
+    // drives.list 一超时下拉就永久空置——本版把「必达」搬回同步层。
+    if (window.SysInitDrives) fillDriveOptions(window.SysInitDrives, null);
     // resize 监听只注册一次（v0.2.0.4）：旧写法每次进本页都叠加一个，切换页面
     // 次数越多，一次 resize 触发的树图刷新（桥接往返）就越多。
     if (!A._resizeBound) {
@@ -162,13 +168,24 @@ window.AnalysisView = (function () {
   // 两个调用都有前端超时（8s/10s）兜底：最坏情况降级为「无结果」空态，
   // 页面本体已经立住，用户随时能切走，不再有「完成行永不出现」。
   async function activate(ep) {
-    let drives = { drives: [] };
+    // 增量刷新（v0.3.7.6 改口径）：同步直填已在 renderInner 做过，下拉此时
+    // 必有默认项；这里只把精查清单（IsReady 过滤）与会话状态分段补上——
+    // 迟到、失败、被代际校验丢弃，统统无妨，不再是下拉有没有内容的命门。
+    let drives = null;
     try { drives = await withTimeout(B.call('drives.list'), 8000, '读取盘符'); } catch (_) {}
+    if (drives && (!drives.drives || !drives.drives.length)) {
+      // 精查回空（慢机首回枚举抖动）：留痕并重试一次；再空就沿用同步清单。
+      if (window.B && B.logError) B.logError('drives-empty', new Error('drives.list 返回空清单，已自动重试一次'));
+      try { drives = await withTimeout(B.call('drives.list'), 8000, '读取盘符'); } catch (_) { drives = null; }
+      if (drives && !drives.drives) drives = null;
+      if (drives && !drives.drives.length) drives = null;
+    }
+    if (drives && epochAlive(ep)) fillDriveOptions(drives, null);
     let cur = { hasResult: false };
     try { cur = await withTimeout(B.call('analysis.getCurrent'), 10000, '读取分析状态'); } catch (_) {}
     if (window.B && B.stage) B.stage('[切页] 数据就绪 analysis');
     if (!epochAlive(ep)) return;
-    fillDriveOptions(drives, cur);
+    if (drives) fillDriveOptions(drives, cur);
     if (!cur.hasResult) {
       const rt = $('#anRoute');
       if (rt) rt.textContent = '选一个盘，点「开始分析」。管理员身份下 NTFS 盘走 MFT 直读，快得多。';
@@ -205,19 +222,35 @@ window.AnalysisView = (function () {
     } catch (e) { toast(e.message); }
   }
 
-  // 盘符下拉的选项填充（activate 取到数据后调用）：系统盘标注、已有结果
-  // 的盘预选、自定义根目录补一项并同步到自定义文件夹行（v0.3.7.5：下拉
-  // 不再有「自定义文件夹…」哨兵项，选文件夹走工具条下方的专属行按钮）。
+  // 盘符下拉的选项填充：同步直填（renderInner，数据来自 app.init）与异步
+  // 精查刷新（activate）共用。选中优先级：已有结果的盘 > 用户当前选择
+  // （刷新不抢） > 宿主默认项 > 系统盘 > 第一项；定选后显式写 value 并
+  // 打一条 [盘符] 面包屑——填充结果从此在日志里可查，不再静默。
+  // 自定义根目录（已有结果且不在盘清单里）补一项并同步到专属行
+  // （v0.3.7.5：下拉不再有「自定义文件夹…」哨兵项，选文件夹走专属行按钮）。
   function fillDriveOptions(drives, cur) {
     const selEl = $('#anDrive');
     if (!selEl) return;
+    drives = drives || {};
     const list = drives.drives || [];
-    const opts = list.map((d) => `<option value="${esc(d.name)}" ${cur.hasResult && cur.drive === d.name ? 'selected' : ''}>${esc(d.name)}${d.isSystem ? '（系统盘）' : ''}</option>`).join('');
-    const custom = cur.hasResult && cur.drive && !list.some((d) => d.name === cur.drive)
-      ? `<option value="${esc(cur.drive)}" selected>${esc(cur.drive)}（自定义文件夹）</option>` : '';
-    selEl.innerHTML = `${opts}${custom}`;
+    const curDrive = cur && cur.hasResult ? cur.drive : null;
+    const custom = curDrive && !list.some((d) => d.name === curDrive) ? curDrive : null;
+    const prevSel = selEl.value || A._lastDriveSel || '';
+    selEl.innerHTML =
+      list.map((d) => `<option value="${esc(d.name)}">${esc(d.name)}${d.isSystem ? '（系统盘）' : ''}</option>`).join('') +
+      (custom ? `<option value="${esc(custom)}">${esc(custom)}（自定义文件夹）</option>` : '');
+    const names = list.map((d) => d.name); if (custom) names.push(custom);
+    const sysName = (list.find((d) => d.isSystem) || {}).name;
+    let chosen = '';
+    for (const cand of [curDrive, prevSel, drives.defaultDrive, sysName, names[0]]) {
+      if (!cand) continue;
+      const hit = names.find((n) => n.toLowerCase() === String(cand).toLowerCase());
+      if (hit) { chosen = hit; break; }
+    }
+    if (chosen) selEl.value = chosen;
     A._lastDriveSel = selEl.value;
-    if (custom) setCustomPath(cur.drive);
+    if (custom) setCustomPath(curDrive);
+    if (window.B && B.stage) B.stage(`[盘符] 下拉已填充 ${names.length} 项，选中 ${selEl.value || '（空）'}`);
   }
 
   // ---------------- 面板放大（v0.3.7.4） ----------------
@@ -262,8 +295,16 @@ window.AnalysisView = (function () {
 
   async function startAnalysis() {
     if (A.analyzing) return;
-    A.analyzing = true;
     const drive = $('#anDrive').value;
+    if (!drive) {
+      // 未选守卫（v0.3.7.6）：没有有效目标时只给人话提示、直接返回，绝不
+      // 调用引擎——旧版把空串一路喂到 DriveInfo，英文 ArgumentException
+      // 原文（Parameter 'driveName'）直接弹到用户脸上。
+      toast('先选一个文件夹再开始分析。');
+      const rt0 = $('#anRoute'); if (rt0) rt0.textContent = '还没有选要分析的位置。';
+      return;
+    }
+    A.analyzing = true;
     $('#anStart').disabled = true;
     $('#anCancel').style.display = '';
     $('#anRoute').textContent = '正在分析 ' + drive + ' …（大盘可能要一会儿）';
