@@ -446,8 +446,11 @@ public static class SystemSpace
     /// 强确认专项清理（前端已双重确认，这里是最后一道闸）：仅当引擎分流为
     /// 「可清理」时动手——未达修复构建的先指路 Windows Update，不给删。
     /// 流程：停 camsvc → takeown/icacls 夺权 → 只删 .db-wal（删前过引擎
-    /// IsCamWalPath 硬校验，.db 本体与 .db-shm 绝不碰）→ 无论成败重启服务
-    /// → 复量记账。整个过程不碰数据库本体，权限历史数据都在 .db 里。
+    /// IsCamWalPath 硬校验，.db 本体与 .db-shm 绝不碰）→ 重启服务 →
+    /// **校验服务实际运行状态**（v0.3.7.9 补硬：实测翻车点不在删 wal，
+    /// 而在服务停了没拉起来；校验走引擎 VerifyCamService 状态机，没在
+    /// 运行就补启一次，仍失败在结果里显式告警＋记日志）→ 复量记账。
+    /// 整个过程不碰数据库本体，权限历史数据都在 .db 里。
     /// </summary>
     public static async Task<OpResultDto> CamCleanupAsync()
     {
@@ -475,6 +478,7 @@ public static class SystemSpace
                 return new OpResultDto { Ok = true, Message = "这个文件现在没到需要处理的量级，不用动它。" };
 
             bool stopped = false;
+            Exception? failure = null;
             try
             {
                 RunTool("net", "stop camsvc /y", TimeSpan.FromSeconds(60));
@@ -487,16 +491,40 @@ public static class SystemSpace
                 File.Delete(wal);
                 if (File.Exists(wal)) throw new Exception("删除后文件仍在（可能正被系统占用），重启电脑后再试一次。");
             }
-            finally
+            catch (Exception ex) { failure = ex; }
+
+            // 收尾硬步骤（v0.3.7.9）：只要停过服务，就必须把「服务恢复」
+            // 走完并校验实际状态——成败两条路都走，不许只在成功路上做。
+            // 实测教训（B 站评论区楼中楼）：翻车不在删 wal，在 camsvc 停了
+            // 没拉起来，下次开机才发现 WiFi/蓝牙连不上。
+            var recovery = CamLogic.CamServiceRecovery.Running;
+            if (stopped)
             {
-                if (stopped)
-                {
-                    try { RunTool("net", "start camsvc", TimeSpan.FromSeconds(60)); } catch { }
-                }
+                try { RunTool("net", "start camsvc", TimeSpan.FromSeconds(60)); } catch { }
+                recovery = CamLogic.VerifyCamService(IsCamServiceRunning,
+                    () => { try { RunTool("net", "start camsvc", TimeSpan.FromSeconds(60)); } catch { } });
+                StartupLog.Note($"[CAM] 清理后 camsvc 恢复校验：{recovery}");
+                if (recovery == CamLogic.CamServiceRecovery.Failed)
+                    StartupLog.Note("[CAM] 警告：camsvc 补启一次后仍未运行，已在结果中告警用户重启电脑。");
             }
+            bool serviceAlarm = stopped && recovery == CamLogic.CamServiceRecovery.Failed;
+            const string alarmText = "另外提醒一句：camsvc 服务（系统权限记录服务）没能重新启动，它停着可能影响蓝牙、WiFi 和应用权限弹窗——请重启一次电脑，重启后它会随系统自己恢复。";
+            if (failure != null)
+            {
+                if (serviceAlarm)
+                    throw new Exception(failure.Message + " " + alarmText);
+                throw failure;
+            }
+
             long after = 0;
             try { var fi2 = new FileInfo(wal); after = fi2.Exists ? fi2.Length : 0; } catch { }
             long freed = Math.Max(0, before - after);
+            string serviceLine = recovery switch
+            {
+                CamLogic.CamServiceRecovery.Recovered => "camsvc 服务一度未启动，已再次启动并校验确认正在运行。",
+                CamLogic.CamServiceRecovery.Failed => "警告：camsvc 服务未能重新启动，已提醒用户重启电脑（可能影响蓝牙/WiFi）。",
+                _ => "camsvc 服务已重启，并校验确认正在运行。"
+            };
             WebState.History.Append(new HistoryStore.Record
             {
                 TimeUtc = DateTime.UtcNow,
@@ -506,15 +534,41 @@ public static class SystemSpace
                 {
                     $"删除前：{wal}｜{Format.Bytes(before)}",
                     $"删除后：{(after > 0 ? Format.Bytes(after) : "已删除")}",
-                    "只删了 .db-wal 预写日志；.db 本体与 .db-shm 未碰，camsvc 服务已重启。"
+                    "只删了 .db-wal 预写日志；.db 本体与 .db-shm 未碰。",
+                    serviceLine
                 }
             });
-            return new OpResultDto
-            {
-                Ok = true,
-                Message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务已重新启动，应用权限记录都在数据库本体里、没有丢。"
-            };
+            var message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务已重新启动并确认在运行，应用权限记录都在数据库本体里、没有丢。";
+            if (recovery == CamLogic.CamServiceRecovery.Recovered)
+                message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务中途确认了一次才拉起来、现在正在运行，应用权限记录都在数据库本体里、没有丢。";
+            else if (serviceAlarm)
+                message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。但" + alarmText;
+            return new OpResultDto { Ok = true, Message = message };
         });
+    }
+
+    /// <summary>
+    /// 查 camsvc 当前是否在运行：走 WMI 结构化读 Win32_Service.State，
+    /// 不解析 sc/net 的本地化文本输出。读不到（WMI 异常/服务不存在）一律
+    /// 按「没在运行」处理——校验会据此补启一次，宁可多试，不许把读不到
+    /// 冒充成在运行。
+    /// </summary>
+    private static bool IsCamServiceRunning()
+    {
+        try
+        {
+            using var s = new ManagementObjectSearcher(@"root\CIMV2",
+                "SELECT State FROM Win32_Service WHERE Name='camsvc'");
+            foreach (ManagementObject mo in s.Get())
+            {
+                using (mo)
+                {
+                    return string.Equals(mo["State"] as string, "Running", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        }
+        catch { }
+        return false;
     }
 
     // ---------------- 工具进程 ----------------

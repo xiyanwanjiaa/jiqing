@@ -329,4 +329,46 @@ public static class SpecialJudges
         }
         return picked;
     }
+
+    // ---------- N2 只报告项的目录收敛与 Ollama 路径解析（v0.3.7.9） ----------
+
+    /// <summary>
+    /// 只报告项的候选目录收敛（纯判定，存在性由宿主注入）：不存在的丢弃；
+    /// 同一物理目录被多个候选指到（写法/大小写不同）只留一条，先到先得；
+    /// 父子候选只留父目录——先到的父目录吞掉后到的子目录，后到的父目录
+    /// 则顶掉已收的子目录（顺序无关，防同一批字节在合计里数两遍）。
+    /// MobileSync 备份（旧版/商店版两处）、剪映草稿共用。
+    /// </summary>
+    public static List<(string Label, string Dir)> SelectReportDirs(
+        IEnumerable<(string Label, string Dir)> candidates, Func<string, bool> dirExists)
+    {
+        var picked = new List<(string Label, string Dir)>();
+        foreach (var (label, dir) in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !dirExists(dir)) continue;
+            var nd = PathSafety.Normalize(dir);
+            bool covered = picked.Any(p =>
+            {
+                var np = PathSafety.Normalize(p.Dir);
+                return np.Equals(nd, StringComparison.OrdinalIgnoreCase) || PathSafety.IsWithin(nd, np);
+            });
+            if (covered) continue;
+            picked.RemoveAll(p => PathSafety.IsWithin(PathSafety.Normalize(p.Dir), nd));
+            picked.Add((label, dir));
+        }
+        return picked;
+    }
+
+    /// <summary>
+    /// Ollama 模型目录解析（纯函数，口径以 Ollama 官方文档为准）：环境变量
+    /// OLLAMA_MODELS 设了非空值就用它（原样返回，用户的迁移意图优先）；
+    /// 没设/空白才回落默认位置 %USERPROFILE%\.ollama\models。用户目录也
+    /// 拿不到时返回空串，宿主据此不报——不许猜别的盘。
+    /// </summary>
+    public static string ResolveOllamaModelsDir(string? envValue, string? userProfileDir)
+    {
+        if (!string.IsNullOrWhiteSpace(envValue)) return envValue.Trim();
+        if (string.IsNullOrWhiteSpace(userProfileDir)) return "";
+        return userProfileDir.TrimEnd('\\') + @"\.ollama\models";
+    }
 }

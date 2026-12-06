@@ -44,6 +44,10 @@ public static class StartupLog
     /// <summary>记一行阶段打点（启动走到了哪一步）。</summary>
     public static void Stage(string message) => Append($"[阶段] {message}");
 
+    /// <summary>记一条宿主侧的事实备注（如 CAM 清理后的服务校验结局）：
+    /// 不是异常、不是阶段打点，但真机复盘时要能查到。</summary>
+    public static void Note(string text) => Append(text);
+
     /// <summary>记一个非致命异常（如外部规则加载失败已回落、到期清理失败）。</summary>
     public static void LogException(string context, Exception ex) =>
         Append($"[异常] {context}\r\n{ex}\r\n---");

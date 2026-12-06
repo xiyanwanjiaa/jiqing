@@ -57,6 +57,9 @@ public static class WebCleanerService
                         "big-dumps" => ScanBigDumps(rule, ct),
                         "dell-saremediation" => ScanDellSaRemediation(rule, ct),
                         "emulator-data" => ScanEmulatorData(rule, ct),
+                        "mobilesync-backup" => ScanMobileSyncBackup(rule, ct),
+                        "ollama-models" => ScanOllamaModels(rule, ct),
+                        "jianying-drafts" => ScanJianyingDrafts(rule, ct),
                         _ => scanner.ScanRule(rule, ct)
                     };
                 }
@@ -367,6 +370,90 @@ public static class WebCleanerService
         {
             item.ReportBytes = total;
             item.Note = "这些是模拟器的命根子数据（虚拟磁盘镜像），极清只报大小、不提供删除入口。想腾空间：在模拟器里删掉不用的多开实例，或用模拟器自带的磁盘清理/迁移功能，也可以正规卸载不用的模拟器。";
+        }
+        return item;
+    }
+
+    /// <summary>
+    /// iPhone/iPad 备份只报告（v0.3.7.9，三档）：量旧版 iTunes
+    /// （%AppData%\Apple Computer\MobileSync\Backup）与商店版
+    /// （%USERPROFILE%\Apple\MobileSync\Backup）两处备份目录，收敛判定
+    /// 在引擎 SelectReportDirs。备份是用户数据本体——只进 ReportBytes
+    /// 展示，永远不给删除入口，处置指路 iTunes/Apple Devices 内删。
+    /// </summary>
+    private static ItemScanResult ScanMobileSyncBackup(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("旧版 iTunes 备份目录", Path.Combine(appData, @"Apple Computer\MobileSync\Backup")),
+            ("商店版 iTunes/Apple Devices 备份目录", Path.Combine(userProfile, @"Apple\MobileSync\Backup")),
+        };
+        var picked = SpecialJudges.SelectReportDirs(candidates, p => Directory.Exists(p));
+        long total = 0;
+        foreach (var (label, dir) in picked)
+        {
+            long bytes = MeasureDirBytes(dir, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{label}：{dir}｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这些是 iPhone/iPad 的整机备份，极清只报大小、不提供删除入口。想清旧备份：打开 iTunes 或 Apple Devices，在备份列表里删（能看清每份是哪台设备、什么时候的）。";
+        }
+        return item;
+    }
+
+    /// <summary>
+    /// Ollama 本地模型只报告（v0.3.7.9，三档）：路径先读 OLLAMA_MODELS
+    /// 环境变量、缺省回落 %USERPROFILE%\.ollama\models，解析口径在引擎
+    /// ResolveOllamaModelsDir。模型是用户资产——只进 ReportBytes 展示，
+    /// 永远不给删除入口，处置指路 ollama rm / 改 OLLAMA_MODELS 迁移。
+    /// </summary>
+    private static ItemScanResult ScanOllamaModels(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var envVal = Environment.GetEnvironmentVariable("OLLAMA_MODELS");
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var dir = SpecialJudges.ResolveOllamaModelsDir(envVal, userProfile);
+        if (dir.Length == 0 || !Directory.Exists(dir)) return item;
+        long bytes = MeasureDirBytes(dir, ct);
+        if (bytes <= 0) return item;
+        item.ReportBytes = bytes;
+        item.ReportLines.Add($"模型目录：{dir}｜{Format.Bytes(bytes)}{(string.IsNullOrWhiteSpace(envVal) ? "（默认位置）" : "（按你设的 OLLAMA_MODELS）")}");
+        item.Note = "这些是你下载到本地的大模型，极清只报大小、不提供删除入口。想删某个模型用 ollama rm <模型名>；想挪到别的盘，设环境变量 OLLAMA_MODELS 指向新位置再重启 Ollama。";
+        return item;
+    }
+
+    /// <summary>
+    /// 剪映草稿只报告（v0.3.7.9，三档）：量草稿工程目录
+    /// （%LocalAppData%\JianyingPro\User Data\Projects\com.lveditor.draft）
+    /// 整体大小。草稿是工程数据且手删会留「幽灵草稿」索引残留——只进
+    /// ReportBytes 展示，永远不给删除入口，处置指路剪映内删草稿/改位置。
+    /// </summary>
+    private static ItemScanResult ScanJianyingDrafts(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var dir = Path.Combine(localApp, @"JianyingPro\User Data\Projects\com.lveditor.draft");
+        var picked = SpecialJudges.SelectReportDirs(
+            new List<(string Label, string Dir)> { ("剪映草稿目录", dir) }, p => Directory.Exists(p));
+        long total = 0;
+        foreach (var (label, d) in picked)
+        {
+            long bytes = MeasureDirBytes(d, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{label}：{d}｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这些是剪映的草稿工程（每个草稿都存了一份素材副本），极清只报大小、不提供删除入口——手工删文件夹会留下打不开的「幽灵草稿」。想清：打开剪映，在草稿列表里删不用的草稿，或在设置里把草稿位置改到别的盘。";
         }
         return item;
     }

@@ -80,4 +80,36 @@ public static class CamLogic
                && !name.Equals(DbFileName, StringComparison.OrdinalIgnoreCase)
                && !name.Equals(ShmFileName, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>清理后 camsvc 的恢复校验结局。</summary>
+    public enum CamServiceRecovery
+    {
+        /// <summary>校验时已在运行（收尾的重启已生效）。</summary>
+        Running,
+        /// <summary>校验时没在运行，补启一次后确认已运行。</summary>
+        Recovered,
+        /// <summary>补启一次后仍不在运行：宿主必须显式告警并记日志。</summary>
+        Failed
+    }
+
+    /// <summary>
+    /// 清理后服务恢复校验（纯状态机，探活/启动由宿主注入）：先探一次——
+    /// 在运行直接 Running；不在运行则调 startOnce 补启一次，再探——起来了
+    /// 是 Recovered，还没起来是 Failed。背景（B 站评论区楼中楼实测）：删
+    /// .db-wal 本身不断网，翻车点是 camsvc 停了没被拉起来，下次开机才
+    /// 连不上 WiFi/蓝牙——所以「重启服务」不能只是发个命令就完事，必须
+    /// 校验实际状态。探活/启动抛错一律按「没起来」处理：校验本身绝不
+    /// 许变成新的故障源，更不许把异常吞成「已恢复」。
+    /// </summary>
+    public static CamServiceRecovery VerifyCamService(Func<bool> isRunning, Action startOnce)
+    {
+        if (SafeProbe(isRunning)) return CamServiceRecovery.Running;
+        try { startOnce(); } catch { /* 补启失败不抛，靠复探定结局 */ }
+        return SafeProbe(isRunning) ? CamServiceRecovery.Recovered : CamServiceRecovery.Failed;
+    }
+
+    private static bool SafeProbe(Func<bool> isRunning)
+    {
+        try { return isRunning(); } catch { return false; }
+    }
 }

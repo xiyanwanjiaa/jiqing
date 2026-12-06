@@ -168,7 +168,11 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["sys.vc.chkdisk"] = (2, false), ["sys.vc.tempsync"] = (2, false), ["sys.vc.feedbackhub"] = (2, false),
     ["sys.vc.diagdata"] = (2, false), ["sys.vc.resetlogs"] = (2, false),
     // v0.3.7.0 新增：异常膨胀转储（二档单独确认）、Dell 快照与模拟器数据（三档仅报告）
-    ["dumps.oversized"] = (2, false), ["dell.saremediation"] = (3, false), ["emulators.data"] = (3, false)
+    ["dumps.oversized"] = (2, false), ["dell.saremediation"] = (3, false), ["emulators.data"] = (3, false),
+    // v0.3.7.9 新增：B 站评论区狩猎 6 条（WeMeet/DaVinci/Filmora 日志二档；
+    // MobileSync 备份/Ollama 模型/剪映草稿三档仅报告）
+    ["social.wemeet.logs"] = (2, false), ["app.davinci.logs"] = (2, false), ["app.filmora.logs"] = (2, false),
+    ["apple.mobilesync.backup"] = (3, false), ["dev.ollama.models"] = (3, false), ["app.jianying.drafts"] = (3, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -1637,6 +1641,64 @@ var emuRule = rules.First(r => r.Id == "emulators.data");
 Check("report-rules-shape", dellRule.Tier == Tier.Three && dellRule.Special == "dell-saremediation" && dellRule.Targets.Count == 0
     && emuRule.Tier == Tier.Three && emuRule.Special == "emulator-data" && emuRule.Targets.Count == 0);
 
+// ---- v0.3.7.9 B 站狩猎 6 条：形状与收窄口径（报告为准，不许放宽） ----
+// WeMeet：只收两个日志子目录，根目录（混登录信息/会议记录/下载）永不命中
+var wemeet = rules.First(r => r.Id == "social.wemeet.logs");
+Check("wemeet-logs-only", wemeet.Targets.Count == 2
+    && wemeet.Targets.All(t => t.Root == @"%AppData%\Tencent\WeMeet")
+    && wemeet.Targets.Any(t => t.Sub == @"Global\Logs") && wemeet.Targets.Any(t => t.Sub == "Logs"));
+Check("wemeet-root-not-hit", wemeet.Targets.All(t => t.Sub.Length > 0)
+    && !wemeet.Targets.Any(t => t.Sub.Equals("Global", StringComparison.OrdinalIgnoreCase)));
+// DaVinci：只收两处 Support\logs；证伪的固定缓存路径（RenderCache）全库不许出现
+var davinci = rules.First(r => r.Id == "app.davinci.logs");
+Check("davinci-logs-only", davinci.Targets.Count == 2
+    && davinci.Targets.All(t => t.Sub == "logs")
+    && davinci.Targets.Any(t => t.Root == @"%AppData%\Blackmagic Design\DaVinci Resolve\Support")
+    && davinci.Targets.Any(t => t.Root == @"%ProgramData%\Blackmagic Design\DaVinci Resolve\Support"));
+Check("davinci-no-cache-path", rules.All(r => r.Targets.All(t =>
+    !(t.Root + "\\" + t.Sub).Contains("RenderCache", StringComparison.OrdinalIgnoreCase)))
+    && davinci.Targets.All(t => !(t.Root + "\\" + t.Sub).Contains("Cache", StringComparison.OrdinalIgnoreCase)));
+// Filmora：二档默认不勾＋年龄门槛在场；目标恰为 ProgramFiles 的 log 与 Documents 下的自有 Temp
+var filmora = rules.First(r => r.Id == "app.filmora.logs");
+Check("filmora-shape", (int)filmora.Tier == 2 && !filmora.DefaultChecked && filmora.MinAgeHours > 0
+    && filmora.Targets.Count == 2
+    && filmora.Targets.Any(t => t.Root == @"%ProgramFiles%\Wondershare\Wondershare Filmora" && t.Sub == "log")
+    && filmora.Targets.Any(t => t.Root == @"%USERPROFILE%\Documents\Wondershare Filmora" && t.Sub == "Temp"));
+// 三条仅报告：Special 处理器在场、零路径目标（删除入口从数据层就不存在）
+var msRule = rules.First(r => r.Id == "apple.mobilesync.backup");
+var ollamaRule = rules.First(r => r.Id == "dev.ollama.models");
+var jyDraftRule = rules.First(r => r.Id == "app.jianying.drafts");
+Check("report3-shape", msRule.Special == "mobilesync-backup" && msRule.Targets.Count == 0
+    && ollamaRule.Special == "ollama-models" && ollamaRule.Targets.Count == 0
+    && jyDraftRule.Special == "jianying-drafts" && jyDraftRule.Targets.Count == 0);
+
+// ---- 只报告目录收敛：不存在丢弃/同目录去重/父目录吞子目录 ----
+var reportExisting = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    { @"C:\Users\x\AppData\Roaming\Apple Computer\MobileSync\Backup", @"C:\Users\x\Apple\MobileSync\Backup", @"C:\Users\x\Apple" };
+var reportPicked = SpecialJudges.SelectReportDirs(new[]
+{
+    ("旧版", @"C:\Users\x\AppData\Roaming\Apple Computer\MobileSync\Backup"),
+    ("旧版别名", @"c:\users\x\appdata\roaming\apple computer\mobilesync\backup"),
+    ("商店版", @"C:\Users\x\Apple\MobileSync\Backup"),
+    ("商店版父目录", @"C:\Users\x\Apple"),
+    ("不存在的", @"C:\Nope\Missing"),
+}, p => reportExisting.Contains(p));
+Check("reportdirs-pick", reportPicked.Count == 2 && reportPicked[0].Label == "旧版" && reportPicked[1].Label == "商店版父目录",
+    $"picked={reportPicked.Count}");
+// 父目录先到时子目录被吞（防同一批字节数两遍）
+var reportPicked2 = SpecialJudges.SelectReportDirs(new[]
+{
+    ("父", @"C:\Users\x\Apple"),
+    ("子", @"C:\Users\x\Apple\MobileSync\Backup"),
+}, p => reportExisting.Contains(p));
+Check("reportdirs-parent-covers-child", reportPicked2.Count == 1 && reportPicked2[0].Label == "父");
+
+// ---- Ollama 模型目录解析：环境变量优先，缺省回落 .ollama\models ----
+Check("ollama-env-first", SpecialJudges.ResolveOllamaModelsDir(@"D:\AI\Models", @"C:\Users\x") == @"D:\AI\Models");
+Check("ollama-env-blank-fallback", SpecialJudges.ResolveOllamaModelsDir("  ", @"C:\Users\x") == @"C:\Users\x\.ollama\models"
+    && SpecialJudges.ResolveOllamaModelsDir(null, @"C:\Users\x\") == @"C:\Users\x\.ollama\models");
+Check("ollama-no-home", SpecialJudges.ResolveOllamaModelsDir(null, null) == "" && SpecialJudges.ResolveOllamaModelsDir("", " ") == "");
+
 // ---- 大转储选择：名闸/阈值边界/系统排除/黑名单/去重/降序 ----
 const long MiB = 1024L * 1024;
 Check("dumps-name-gate", SpecialJudges.IsOversizedDumpName("CrashDump.dmp") && SpecialJudges.IsOversizedDumpName("x.DMP")
@@ -1707,6 +1769,24 @@ Check("cam-wal-path-rejects-db", !CamLogic.IsCamWalPath(@"C:\ProgramData\Microso
     && !CamLogic.IsCamWalPath(@"C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\CapabilityAccessManager.db-shm", camPd));
 Check("cam-wal-path-rejects-other", !CamLogic.IsCamWalPath(@"C:\Elsewhere\CapabilityAccessManager.db-wal", camPd)
     && !CamLogic.IsCamWalPath("", camPd) && !CamLogic.IsCamWalPath(null, camPd));
+
+// ---- CAM 清理后服务恢复校验（v0.3.7.9）：运行/补启成功/补启失败三分支 ----
+// 已在运行：直接 Running，补启一次都不许调
+int camStartCalls = 0;
+Check("cam-verify-running", CamLogic.VerifyCamService(() => true, () => camStartCalls++)
+    == CamLogic.CamServiceRecovery.Running && camStartCalls == 0);
+// 没在运行、补启后起来：Recovered，且恰好补启一次
+bool camSvcUp = false; camStartCalls = 0;
+Check("cam-verify-recovered", CamLogic.VerifyCamService(() => camSvcUp, () => { camStartCalls++; camSvcUp = true; })
+    == CamLogic.CamServiceRecovery.Recovered && camStartCalls == 1);
+// 没在运行、补启后仍没起来：Failed（宿主据此显式告警），补启仍只试一次
+camStartCalls = 0;
+Check("cam-verify-failed", CamLogic.VerifyCamService(() => false, () => camStartCalls++)
+    == CamLogic.CamServiceRecovery.Failed && camStartCalls == 1);
+// 探活抛错按没起来处理、补启抛错也不许把校验本身炸掉
+Check("cam-verify-probe-throws", CamLogic.VerifyCamService(
+    () => throw new InvalidOperationException("wmi down"), () => throw new InvalidOperationException("net start failed"))
+    == CamLogic.CamServiceRecovery.Failed);
 
 // ---- 一键询问 AI：模板原文钉死 + 询问包组装 ----
 var tpl = AiAdvisor.CensusPromptTemplate;

@@ -266,6 +266,12 @@ public static class CardCatalog
         "app.sumatra.cache" or "app.foxit.cache" or "app.libreoffice.cache" => "doc",
         "app.claudecode.cache" => "code",
         "app.samsungmagician.cache" => "drive",
+        // v0.3.7.9 B 站狩猎批：会议类归 video（同 Zoom）、纯日志归 doc
+        // （同 Riot/PowerToys 日志）；三条三档仅报告项不单列，走「残留」
+        // 分组兜底，与 Dell 快照/模拟器数据两条先例一致
+        "social.wemeet.logs" => "video",
+        "app.davinci.logs" => "doc",
+        "app.filmora.logs" => "video",
         _ => null
     };
 
