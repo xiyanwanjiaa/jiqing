@@ -1774,6 +1774,29 @@ bool collectThrew = false;
 try { Scanner.CollectTreeFiles(collectDir, preCancelled.Token); }
 catch (OperationCanceledException) { collectThrew = true; }
 Check("collect-tree-cancelled-throws", collectThrew);
+// 整树扩展名聚合（v0.3.7.3 切页假死根治的引擎侧）：一遍自底向上算清每个
+// 目录的子树扩展名字节，占用图取色从「每问一个目录重扫整棵子树」变查表。
+DirNode MkDir(string name, params FileNode[] files)
+{
+    var d = new DirNode { Name = name, FullPath = name };
+    d.Files.AddRange(files);
+    return d;
+}
+FileNode MkFile(string name, long size) => new() { Name = name, FullPath = name, Size = size };
+var leafA = MkDir("a", MkFile("x.txt", 100), MkFile("y.bin", 50));
+var leafB = MkDir("b", MkFile("z.txt", 30));
+var treeRoot = MkDir("root", MkFile("r.bin", 200));
+treeRoot.Children.Add(leafA); treeRoot.Children.Add(leafB);
+leafA.Parent = treeRoot; leafB.Parent = treeRoot;
+var totals = SpaceAnalyzer.BuildExtensionTotals(treeRoot);
+Check("ext-totals-leaf-own-only", totals[leafA][".txt"] == 100 && totals[leafA][".bin"] == 50 && totals[leafA].Count == 2);
+Check("ext-totals-root-aggregates-subtree", totals[treeRoot][".txt"] == 130 && totals[treeRoot][".bin"] == 250);
+Check("ext-totals-every-dir-present", totals.Count == 3 && totals.ContainsKey(leafB) && totals[leafB][".txt"] == 30);
+Check("ext-dominant-picks-largest", SpaceAnalyzer.DominantExtension(totals[treeRoot]) == ".bin");
+Check("ext-dominant-empty-null", SpaceAnalyzer.DominantExtension(new Dictionary<string, long>()) == null);
+var emptyDir = MkDir("empty");
+var totals2 = SpaceAnalyzer.BuildExtensionTotals(emptyDir);
+Check("ext-totals-empty-dir-empty-map", totals2[emptyDir].Count == 0 && SpaceAnalyzer.DominantExtension(totals2[emptyDir]) == null);
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

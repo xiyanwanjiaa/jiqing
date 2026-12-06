@@ -151,9 +151,9 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .sb-ver { color: var(--faint); font-size: 11px; }
 .sb-sign { color: var(--faint); font-size: 11px; margin-top: 2px; }
 #view { flex: 1; overflow-y: auto; padding: 18px 22px 26px; min-width: 0; }
-.view-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+.view-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
 .view-head h1 { font-size: 19px; font-weight: 700; }
-.view-head .sub { color: var(--muted); font-size: 12.5px; }
+.view-head .sub { color: var(--muted); font-size: 12.5px; min-width: 0; }
 
 /* ---------- 通用组件 ---------- */
 .btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); font-size: 13px; transition: filter .12s, background .12s; }
@@ -204,8 +204,8 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .report-box .r-line { color: var(--muted); font-size: 12.5px; margin-top: 4px; white-space: pre-wrap; word-break: break-all; }
 .report-box .r-fail { color: var(--bad); font-size: 12.5px; margin-top: 3px; white-space: pre-wrap; word-break: break-all; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-.card { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 13px 15px; cursor: pointer; transition: border-color .12s, background .12s; position: relative; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 13px 15px; cursor: pointer; transition: border-color .12s, background .12s; position: relative; min-width: 0; }
 .card:hover { border-color: var(--border); }
 .card.checked { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .card.notcheck { cursor: default; }
@@ -287,6 +287,15 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 /* ---------- 设置 ---------- */
 .set-group { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 16px 18px; margin-bottom: 12px; max-width: 760px; }
 .set-group h2 { font-size: 14.5px; font-weight: 600; margin-bottom: 12px; }
+/* 关于页（v0.3.7.3）：借 .set-group 卡面，宽度上限比设置表单略宽放更新记录；
+   版本行 flex 排布，版本号不缩、说明可折行，窄宽下不溢出。 */
+.about-group { max-width: 860px; }
+.about-name { font-size: 24px; font-weight: 700; }
+.about-slogan { color: var(--muted); font-size: 13.5px; margin: 2px 0 14px; }
+.rel-row { display: flex; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; align-items: baseline; }
+.rel-row:last-child { border-bottom: none; }
+.rel-ver { flex: none; width: 72px; font-weight: 600; }
+.rel-text { flex: 1; min-width: 0; color: var(--muted); line-height: 1.6; }
 .set-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
 .set-row > label:not(.switch) { width: 168px; flex: none; color: var(--muted); }
 .set-row .grow { flex: 1; display: flex; gap: 8px; align-items: center; }
@@ -342,8 +351,12 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .an-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .an-toolbar select { background: var(--input-bg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; }
 .an-route { color: var(--faint); font-size: 12px; }
-.an-grid { display: grid; grid-template-columns: minmax(430px, 1.05fr) 1fr; gap: 12px; align-items: start; }
-.an-panel { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; overflow: hidden; }
+.an-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+/* 面板可收缩（v0.3.7.3 排版收口）：旧版左列写死 minmax(430px,…) 下限、面板
+   又没有 min-width:0，内容区稍窄整行就被撑出视口——右缘连数值带按钮一起
+   被裁、还没有滚动条可救（填充模式 overflow:hidden）。现两列都允许缩到 0，
+   表格自身的最小宽由面板内的 .grid-scroll 横向滚动兜底，页面本身永不超宽。 */
+.an-panel { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; overflow: hidden; min-width: 0; }
 /* 整高填充模式（v0.2.2）：分析页进页给 #view 加 .fill，三块面板随窗口高度拉伸
    填满——旧版各面板写死高度（树表 430/文件榜 300/扩展名 330/树图 300），
    大窗口下半截整块空白（用户全宽截图为据）。填充模式下 #view 不再整页滚动，
@@ -356,8 +369,11 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 #view.fill .an-panel .p-head { flex: none; }
 #view.fill .grid-scroll { flex: 1; max-height: none; min-height: 0; }
 #view.fill #treemapCanvas { flex: 1; height: auto; min-height: 130px; }
-.an-panel .p-head { padding: 9px 13px; font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 9px; border-bottom: 1px solid var(--border-soft); }
-.an-panel .p-head .right { margin-left: auto; display: flex; gap: 7px; align-items: center; }
+.an-panel .p-head { padding: 9px 13px; font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 9px; border-bottom: 1px solid var(--border-soft); min-width: 0; }
+.an-panel .p-head .right { margin-left: auto; display: flex; gap: 7px; align-items: center; flex: none; }
+/* 面板头里的日期说明可省略、按钮永不被挤出（v0.3.7.3）：「与上次对比」头
+   的日期串很长，旧版把右侧「收起」钮顶出面板外被裁——现日期串先让位。 */
+.an-panel .p-head .cmp-dates { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .crumbs { display: flex; align-items: center; gap: 2px; padding: 7px 13px; border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; font-size: 12.5px; }
 .crumbs button { color: var(--muted); padding: 2px 6px; border-radius: 5px; }
 .crumbs button:hover { background: var(--hover); color: var(--text); }
@@ -381,7 +397,7 @@ table.grid .nm svg { width: 15px; height: 15px; color: var(--accent); flex: none
 #anTree td, #anFiles td { padding-top: 7px; padding-bottom: 7px; }
 table.grid .nm .tw { width: 13px; height: 13px; color: var(--faint); transition: transform .12s; flex: none; }
 table.grid .nm .tw.open { transform: rotate(90deg); }
-.grid-scroll { max-height: 430px; overflow: auto; }
+.grid-scroll { max-height: 430px; overflow: auto; min-width: 0; }
 /* 列宽自适应（v0.2.2）：表格设最小宽，窗口过窄时横向滚动而不是硬挤——旧版窄窗下
    文件夹名截成「Prog」、数字日期全带省略号（用户窄窗截图为据）。名称列给保底宽，
    大小等关键数字 nowrap 不截；次要列（分配/属性）视口窄时整列收起让位。 */
@@ -402,11 +418,22 @@ table.grid th.nm-cell, table.grid td.nm-cell { min-width: 165px; }
   .an-grid { grid-template-columns: minmax(340px, 1.05fr) 1fr; }
   table.grid .col-opt { display: none; }
 }
-#treemapCanvas { display: block; width: 100%; height: 300px; }
+#treemapCanvas { display: block; width: 100%; max-width: 100%; height: 300px; }
 /* 底部配比（v0.2.3 修复）：扩展名面板旧版写死 300px 且表 min-width 320px，
    面板比表还窄、数字列全被省略号吃掉；改为保底 350px、上限三成宽，
    大文件榜拿其余空间，两边都不憋。 */
-.an-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(350px, 30%); gap: 12px; margin-top: 12px; }
+.an-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 30%); gap: 12px; margin-top: 12px; }
+/* 窄宽堆叠（v0.3.7.3 排版收口）：视口不够宽时目录表/占用图改上下排、底部
+   两榜改单列，填充模式随之恢复整页纵向滚动——旧版两列硬撑是整页横向
+   溢出的主因之一。断点按视口算（含左侧导航约 230px，内容区约 ≤950px 时
+   触发），宽屏行为一字不变。 */
+@media (max-width: 1180px) {
+  .an-grid { grid-template-columns: 1fr; }
+  .an-bottom { grid-template-columns: 1fr; }
+  #view.fill { overflow-y: auto; }
+  #view.fill .an-grid, #view.fill .an-bottom { flex: none; }
+  #view.fill #treemapCanvas { flex: none; height: 260px; }
+}
 .check-line { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .ext-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
 
@@ -439,17 +466,22 @@ tr.more-row:hover td { text-decoration: underline; }
 /* 空间对比（v0.2.5）：工具栏与目录占用之间的一块面板。填充模式下高度封顶、
    内部滚动，不抢三块主面板的空间；非填充模式同口径。变化量是关键数字，
    与扩展名表同规矩：永不截断（max-width:none），让位的是名称列。 */
-.an-compare { margin-bottom: 12px; }
+.an-compare { margin-bottom: 12px; container-type: inline-size; }
 #view.fill .an-compare { flex: none; }
 .cmp-hint { background: var(--card); border: 1px dashed var(--border); border-radius: 12px; padding: 10px 13px; color: var(--muted); font-size: 12.5px; }
 .cmp-dates { color: var(--faint); font-weight: 400; font-size: 12px; }
-.cmp-body { padding: 9px 13px 11px; max-height: 208px; overflow-y: auto; }
+.cmp-body { padding: 9px 13px 11px; max-height: 208px; overflow-y: auto; overflow-x: hidden; }
 .cmp-note { color: var(--warn); font-size: 12px; margin-bottom: 8px; }
 .cmp-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 22px; }
 @media (max-width: 1080px) { .cmp-cols { grid-template-columns: 1fr; } }
+/* 对比区按自身实际宽堆叠（v0.3.7.3）：旧版只看视口宽的媒体查询——视口够宽
+   但内容区被导航吃掉一截时双列仍硬撑，右列被裁。改容器查询按面板实际
+   宽度判定；表格同时撤掉 330px 最小宽、路径列可缩可省略，数值列短不截。 */
+@container (max-width: 900px) { .cmp-cols { grid-template-columns: 1fr; } }
 .cmp-col-h { font-weight: 600; font-size: 12.5px; margin-bottom: 4px; }
-.cmp-scroll { overflow-x: auto; }
-.cmp-grid { min-width: 330px; }
+.cmp-scroll { overflow-x: auto; min-width: 0; }
+.cmp-grid { min-width: 0; }
+.cmp-grid .nm-cell { min-width: 0; }
 .cmp-grid td.num, .cmp-grid .cmp-trans { max-width: none; overflow: visible; text-overflow: clip; }
 .cmp-trans { color: var(--muted); white-space: nowrap; }
 .cmp-delta { font-weight: 600; white-space: nowrap; }

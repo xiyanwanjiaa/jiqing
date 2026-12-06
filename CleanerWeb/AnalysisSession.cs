@@ -47,7 +47,11 @@ public sealed class AnalysisSession
     public bool SortDesc => _sortDesc;
 
     private Dictionary<string, string> _extColors = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<DirNode, string> _dominantCache = new();
+    // 主导扩展名聚合缓存（v0.3.7.3）：整树一遍自底向上算好（引擎
+    // BuildExtensionTotals），占用图取色只查表。旧版是「每问一个目录就
+    // AllFiles() 重扫整棵子树」的惰性缓存，根级首问≈全树文件枚举、还跑在
+    // UI 线程上——切页假死的头号根因，现已废除。
+    private Dictionary<DirNode, Dictionary<string, long>>? _extTotals;
     private Dictionary<string, DirNode>? _dirLookup;
 
     public bool HasResult => Result != null;
@@ -60,11 +64,16 @@ public sealed class AnalysisSession
         RouteNote = $"{outcome.RouteNote} · 耗时 {Result.Elapsed.TotalSeconds:F2} 秒";
         DriveRoot = Result.Root;
         Current = DriveRoot;
-        _dominantCache.Clear();
+        _extTotals = null;
         _dirLookup = null;
         ExtPalette.Reset(Result.Extensions);
         _extColors = Result.Extensions.ToDictionary(
             s => s.Extension, s => ExtPalette.For(s.Extension, s.ColorHex), StringComparer.OrdinalIgnoreCase);
+        // 缓存预热（v0.3.7.3）：分析刚跑完的这一刻在后台续体上把目录索引与
+        // 扩展名聚合各建一遍（都是单遍线性活），进空间分析页时直接查表，
+        // 不再让页面激活路径现付整树枚举的钱。
+        _dirLookup = Result.Root.AllDirs().ToDictionary(d => d.FullPath, StringComparer.OrdinalIgnoreCase);
+        _extTotals = SpaceAnalyzer.BuildExtensionTotals(Result.Root);
         TrySaveSnapshot();
     }
 
@@ -356,14 +365,16 @@ public sealed class AnalysisSession
 
     private sealed class AggregateTag { public required int Count { get; init; } }
 
+    private Dictionary<DirNode, Dictionary<string, long>> ExtTotals
+        => _extTotals ??= Result == null
+            ? new Dictionary<DirNode, Dictionary<string, long>>()
+            : SpaceAnalyzer.BuildExtensionTotals(Result.Root);
+
     private string DominantColor(DirNode dir)
     {
-        if (_dominantCache.TryGetValue(dir, out var cached)) return cached;
-        var best = dir.AllFiles().GroupBy(f => f.Extension)
-            .OrderByDescending(g => g.Sum(f => f.Size)).FirstOrDefault();
-        string result = best != null && _extColors.TryGetValue(best.Key, out var c) ? c : "#a9a9a9";
-        _dominantCache[dir] = result;
-        return result;
+        if (!ExtTotals.TryGetValue(dir, out var totals) || totals.Count == 0) return "#a9a9a9";
+        var best = SpaceAnalyzer.DominantExtension(totals);
+        return best != null && _extColors.TryGetValue(best, out var c) ? c : "#a9a9a9";
     }
 
     private double PctOfCurrent(long size)
@@ -1033,7 +1044,7 @@ public sealed class AnalysisSession
     public void RefreshDerived()
     {
         if (Result == null) return;
-        _dominantCache.Clear();
+        _extTotals = null;
         _dirLookup = null;
         Result.Extensions.Clear();
         Result.Extensions.AddRange(SpaceAnalyzer.BuildExtensionStats(Result.Root));

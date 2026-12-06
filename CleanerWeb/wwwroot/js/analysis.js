@@ -5,6 +5,7 @@
 window.AnalysisView = (function () {
   const A = {
     state: null,        // analysis.getCurrent 的返回
+    _epoch: 0,          // 本页渲染代际（v0.3.7.3）：renderInner 进页时捕获 app.js 的 viewEpoch，异步续体碰 DOM 前先验
     analyzing: false,
     rows: [],           // 树表平铺行：{dto, depth, expanded, kind: dir|file|more, showAll}
     childCache: new Map(),   // 目录 path → {dirRows, fileRows}（原始 DTO，排序在构建行时现算）
@@ -42,11 +43,16 @@ window.AnalysisView = (function () {
     }
   }
   async function renderInner() {
+    const ep = viewEpoch();
+    A._epoch = ep;
     const view = $('#view');
     view.classList.add('fill');   // 整高填充模式（v0.2.2）：面板随窗口拉伸，离页时 app.js switchView 撤掉
     let drives = { drives: [] };
     try { drives = await B.call('drives.list'); } catch (_) {}
     const cur = await withTimeout(B.call('analysis.getCurrent'), 10000, '读取分析状态').catch(() => ({ hasResult: false }));
+    // 两个桥接往返期间用户已切走：收手——再往 #view 写就是盖掉当前页
+    // （v0.3.7.1 假死截图里「导航已切换、内容还停在旧页」正是这类时序问题）。
+    if (!epochAlive(ep)) return;
     view.innerHTML = `
     <div class="view-head"><h1>空间分析</h1><span class="sub">看清每个盘里到底是什么在占地方</span></div>
     <div class="an-toolbar">
@@ -131,6 +137,22 @@ window.AnalysisView = (function () {
       try { const r = await B.call('analysis.setSort', { key: th.dataset.k }); A.state.sortKey = r.sortKey; A.state.sortDesc = r.sortDesc; if (A.rootEntry) A.rootEntry.dirRows = r.children || []; A.rootShowAll = false; paintRoot(); markSort(); } catch (e) { toast(e.message); }
     });
     bindTreemap();
+    // 占用图尺寸自愈（v0.3.7.3）：画布位图按测量当刻的 clientWidth 一次性算定，
+    // 之后面板宽度再变（窗口缩放、布局重排）位图就与显示盒对不上、右半被裁。
+    // 挂 ResizeObserver 盯住画布，尺寸一变就重排——不管当初是什么原因变的，
+    // 位图永远跟显示盒一致。观察目标随进页重建，旧观察先断开防叠加。
+    if (A._tmObs) { A._tmObs.disconnect(); A._tmObs = null; }
+    {
+      const tmCv = $('#treemapCanvas');
+      if (tmCv && window.ResizeObserver) {
+        let tmT = 0;
+        A._tmObs = new ResizeObserver(() => {
+          clearTimeout(tmT);
+          tmT = setTimeout(() => { if (tmCv.isConnected) refreshTreemap(); }, 150);
+        });
+        A._tmObs.observe(tmCv);
+      }
+    }
     if (cur.hasResult) { applyState(cur); loadCompare(); loadResidue(); }
     else { A.rootEntry = { dirRows: [], fileRows: [] }; A.rootShowAll = false; paintRoot(); }
     // resize 监听只注册一次（v0.2.0.4）：旧写法每次进本页都叠加一个，切换页面
@@ -152,6 +174,9 @@ window.AnalysisView = (function () {
     $('#anRoute').textContent = '正在分析 ' + drive + ' …（大盘可能要一会儿）';
     try {
       const st = await B.call('analysis.start', { drive });
+      // 分析期间用户可以切走（导航没锁）：结果已在宿主会话里，下次进页
+      // renderInner 会现取——本续体不许再碰已卸下的页面元素。
+      if (!epochAlive(A._epoch)) return;
       A.childCache.clear(); A.extFilter = null; setSel(null);
       applyState(st);
       await loadFilesAndExts();
@@ -159,8 +184,10 @@ window.AnalysisView = (function () {
       loadResidue();
       toast('分析完成。');
     } catch (e) {
-      if (e.message !== '已取消。') toast('分析出错：' + e.message);
-      $('#anRoute').textContent = '分析未完成。';
+      if (epochAlive(A._epoch)) {
+        if (e.message !== '已取消。') toast('分析出错：' + e.message);
+        const rt = $('#anRoute'); if (rt) rt.textContent = '分析未完成。';
+      }
     } finally {
       A.analyzing = false;
       const b = $('#anStart'); if (b) b.disabled = false;
@@ -214,12 +241,25 @@ window.AnalysisView = (function () {
   // 每次分析完成宿主会存一份快照；这里拿本次与上一份比，列「谁长大了」。
   // 没有上一份（第一次分析这个盘）时明说下次起可对比；快照没存成功时整块不出现。
   async function loadCompare() {
+    const ep = A._epoch;
     const box = $('#anCompare');
     if (!box) return;
     if (!A.state || !A.state.hasResult) { box.style.display = 'none'; box.innerHTML = ''; return; }
     let cmp;
     try { cmp = await B.call('analysis.compare'); }
-    catch (e) { box.style.display = 'none'; return; }
+    catch (e) {
+      // 失败隔离（v0.3.7.3）：对比读不出来只坏这一节——节内错误态＋留痕，
+      // 不许整节静默消失、更不许拖累整页与导航（旧版 catch 里整节藏掉、
+      // 日志无痕，出了问题无从查起）。
+      if (!epochAlive(ep) || !box.isConnected) return;
+      box.style.display = '';
+      box.innerHTML = `<div class="cmp-hint">空间对比这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      if (window.B && B.logError) B.logError('analysis.compare', e);
+      return;
+    }
+    // await 期间页面可能已被换掉：box 是游离节点、往它写 innerHTML 不报错
+    // 却毫无意义，紧接着的现查文档更会拿到 null——先验代际与连接再动手。
+    if (!epochAlive(ep) || !box.isConnected) return;
     if (!cmp || !cmp.hasCurrent) { box.style.display = 'none'; box.innerHTML = ''; return; }
     box.style.display = '';
     if (!cmp.hasPrev) {
@@ -255,7 +295,10 @@ window.AnalysisView = (function () {
           : `<div class="cmp-cols">${listHtml('文件夹 · 谁长大了', cmp.dirs, cmp.dirTotal, '新增')}${listHtml('大文件 · 谁长大了', cmp.files, cmp.fileTotal, '新上榜')}</div>`}
       </div>
     </div>`;
-    $('#cmpToggle').onclick = () => { A.compareOpen = !A.compareOpen; loadCompare(); };
+    // 展开钮在 box 子树里 scoped 查（不再现查全文档）：元素与写入目标同属
+    // 一棵子树，杜绝「写的是旧节点、绑的是新文档」这类错位（v0.3.7.1 定案）。
+    const cmpTgl = box.querySelector('#cmpToggle');
+    if (cmpTgl) cmpTgl.onclick = () => { A.compareOpen = !A.compareOpen; loadCompare(); };
   }
 
   // ---------------- 残留全景（v0.3.6） ----------------
@@ -263,12 +306,24 @@ window.AnalysisView = (function () {
   // 和分布，没有、也不提供任何针对残留的动作。非整盘 MFT 路线没有这份
   // 数据（hasData=false），整节不出现。
   async function loadResidue() {
+    const ep = A._epoch;
     const box = $('#anResidue');
     if (!box) return;
     if (!A.state || !A.state.hasResult) { box.style.display = 'none'; box.innerHTML = ''; return; }
     let r;
     try { r = await B.call('analysis.residue'); }
-    catch (e) { box.style.display = 'none'; return; }
+    catch (e) {
+      // 失败隔离（v0.3.7.3）：同 loadCompare——节内错误态＋留痕，不静默、不拖整页。
+      if (!epochAlive(ep) || !box.isConnected) return;
+      box.style.display = '';
+      box.innerHTML = `<div class="cmp-hint">已删文件残留这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      if (window.B && B.logError) B.logError('analysis.residue', e);
+      return;
+    }
+    // ★ v0.3.7.1 真机定案点：旧版在这里不验页面是否已换掉——box 游离后写
+    // innerHTML 静默成功、下一行 $('#resToggle') 现查新文档得到 null、挂
+    // onclick 当场抛错（日志三连）。代际＋连接双验后，过期续体到此收手。
+    if (!epochAlive(ep) || !box.isConnected) return;
     if (!r || !r.hasData) { box.style.display = 'none'; box.innerHTML = ''; return; }
     box.style.display = '';
     const rows = (r.dirs || []).map((d) => `<tr>
@@ -284,11 +339,18 @@ window.AnalysisView = (function () {
         ${rows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${rows}</tbody></table></div>` : '<div class="cmp-empty">没有可按文件夹分布的残留。</div>'}
       </div>
     </div>`;
-    $('#resToggle').onclick = () => { A.residueOpen = !A.residueOpen; loadResidue(); };
+    const resTgl = box.querySelector('#resToggle');
+    if (resTgl) resTgl.onclick = () => { A.residueOpen = !A.residueOpen; loadResidue(); };
   }
 
   // ---------------- 树表 ----------------
   function applyState(st) {
+    // 代际哨兵（v0.3.7.3）：applyState 的调用方大半是桥接续体（点面包屑、
+    // 双击下钻、分析完成……）。页面已切走时整段收手——本函数第一行碰的
+    // $('#anRoute') 在新文档里就是 null，旧版在这里抛 TypeError 的同族
+    // 故障日志里有案底。本页 DOM 是同一批 innerHTML 建的，哨兵过后其余
+    // 元素必然齐备，不必逐个判空。
+    if (!epochAlive(A._epoch)) return;
     A.state = st;
     if (!st.hasResult) return;
     $('#anRoute').textContent = st.routeNote;
@@ -502,6 +564,7 @@ window.AnalysisView = (function () {
     // 空串专指无扩展名——与宿主 AnalysisFiles 的读法严格对应，不再用 '' 冒充 null。
     try { r = await B.call('analysis.files', { bigOnly: A.bigOnly, ext: A.extFilter }); }
     catch (e) { if (window.B && B.logError) B.logError('analysis.files', e); toast('读取文件榜失败：' + e.message); return; }
+    if (!epochAlive(A._epoch)) return;   // 已切走：下面是现查文档的写入，过期不许碰
     A.files = r.rows;
     $('#anFilesNote').textContent = r.note;
     const tb = $('#anFiles tbody');
@@ -524,6 +587,7 @@ window.AnalysisView = (function () {
     let r;
     try { r = await B.call('analysis.extStats'); }
     catch (e) { if (window.B && B.logError) B.logError('analysis.extStats', e); toast('读取扩展名统计失败：' + e.message); return; }
+    if (!epochAlive(A._epoch)) return;   // 同 loadFiles：过期续体收手
     A.exts = r.rows;
     const tb = $('#anExts tbody');
     // 行身份用 extKey（原始扩展名，无扩展名为空串）而非显示名 ext（无扩展名显示「(无)」）：
@@ -585,6 +649,7 @@ window.AnalysisView = (function () {
       const r = await B.call('analysis.treemap', { w: cv.width, h: cv.height, selectedPath: sel() ? sel().path : '' });
       A.treemapItems = r.items;
     } catch (_) { A.treemapItems = []; }
+    if (!epochAlive(A._epoch) || !cv.isConnected) return;   // 画布已随旧页卸下：不再画
     drawTreemap();
   }
   function drawTreemapSelection() { drawTreemap(); }

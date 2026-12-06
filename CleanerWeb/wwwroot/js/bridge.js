@@ -67,6 +67,15 @@
     // 主动上报一条前端异常（页面级错误态、渲染失败等都走这里留痕）
     logError(kind, err) {
       reportError(kind, (err && err.message) || err, err && err.stack);
+    },
+    // 切页面包屑（v0.3.7.3）：切页时把「[切页] 开始/完成 页名 耗时」发给宿主
+    // 落诊断日志，冻死时停在哪一行就点名哪一页。走 id=0 即发即忘（同错误
+    // 上报通道），失败一律静默——日志通道自己不许成为新的故障源。
+    stage(text) {
+      try {
+        if (!wv) return;
+        wv.postMessage(JSON.stringify({ id: 0, method: 'app.stage', params: { text: String(text || '') } }));
+      } catch (_) { /* 静默 */ }
     }
   };
 })();

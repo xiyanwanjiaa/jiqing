@@ -227,6 +227,42 @@ public static class SpaceAnalyzer
         return map;
     }
 
+    /// <summary>
+    /// 整树扩展名字节聚合（v0.3.7.3）：自底向上一遍算出每个目录「子树内各扩展名
+    /// 的总字节数」，供占用图按主导扩展名着色时查表。旧实现是每问一个目录就把
+    /// 它的整棵子树文件重扫一遍（根级一问≈全树文件枚举），还同步跑在 UI 线程
+    /// 上——切页假死的头号根因。改成一遍聚合＋查表后，单目录取色只剩字典查找。
+    /// 纯函数、无副作用，可测。
+    /// </summary>
+    public static Dictionary<DirNode, Dictionary<string, long>> BuildExtensionTotals(DirNode root)
+    {
+        var totals = new Dictionary<DirNode, Dictionary<string, long>>();
+        Accumulate(root);
+        return totals;
+
+        Dictionary<string, long> Accumulate(DirNode dir)
+        {
+            var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in dir.Files)
+                map[f.Extension] = map.GetValueOrDefault(f.Extension) + f.Size;
+            foreach (var c in dir.Children)
+                foreach (var kv in Accumulate(c))
+                    map[kv.Key] = map.GetValueOrDefault(kv.Key) + kv.Value;
+            totals[dir] = map;
+            return map;
+        }
+    }
+
+    /// <summary>扩展名→字节表里占大头的一个；空表返回 null（调用方走默认色）。</summary>
+    public static string? DominantExtension(IReadOnlyDictionary<string, long> totals)
+    {
+        string? best = null;
+        long bestSize = -1;
+        foreach (var kv in totals)
+            if (kv.Value > bestSize) { bestSize = kv.Value; best = kv.Key; }
+        return best;
+    }
+
     internal static string? ParentOf(string normalizedPath)
     {
         var idx = normalizedPath.LastIndexOf('\\');

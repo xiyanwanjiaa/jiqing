@@ -19,7 +19,29 @@ public sealed class Bridge
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _analysisCts;
 
+    // 分析会话门（v0.3.7.3）：v0.3.7.1 以前所有桥接处理都串行跑在 UI 线程上，
+    // 会话天然不并发——但整树重活堵 UI 线程正是切页假死的根因。本版把分析类
+    // 重活搬到线程池（AnalysisRunAsync），会话状态改由这把信号量门串行化：
+    // 分发臂级别取门，会话内部方法一律不重复取门（信号量不可重入）。
+    // analysis.cancel 不取门（它只 Cancel 令牌，必须随时能进）。
+    private readonly SemaphoreSlim _analysisGate = new(1, 1);
+
     public Bridge(MainForm form) => _form = form;
+
+    /// <summary>在分析门内同步执行（UI 线程上的轻量会话操作用）。</summary>
+    private T InAnalysis<T>(Func<T> f)
+    {
+        _analysisGate.Wait();
+        try { return f(); } finally { _analysisGate.Release(); }
+    }
+
+    /// <summary>在分析门内、线程池上执行（整树枚举/布局/WMI 级别的重活走这里，
+    /// UI 线程只收回复、不等计算）。</summary>
+    private async Task<object?> AnalysisRunAsync(Func<object?> f)
+    {
+        await _analysisGate.WaitAsync();
+        try { return await Task.Run(f); } finally { _analysisGate.Release(); }
+    }
 
     // ---------------- 基础设施 ----------------
 
@@ -96,8 +118,10 @@ public sealed class Bridge
     private async Task<object?> DispatchAsync(string method, JsonElement p) => method switch
     {
         "app.init" => AppInit(),
-        "app.icons" => new { items = AppIcons.GetIcons(PList(p, "keys")) },
+        "app.icons" => await Task.Run(() => new { items = AppIcons.GetIcons(PList(p, "keys")) }),
         "app.logError" => LogFrontendError(p),
+        "app.stage" => StageLog(p),
+        "app.openUrl" => OpenExternalUrl(p),
         "app.getHome" => GetHome(),
         "app.relaunchAdmin" => RelaunchAdmin(),
         "window.minimize" => WindowOp(() => Ui(() => _form.WindowState = FormWindowState.Minimized)),
@@ -126,39 +150,39 @@ public sealed class Bridge
         "drives.list" => DrivesList(),
         "analysis.start" => await AnalysisStartAsync(p),
         "analysis.cancel" => AnalysisCancel(),
-        "analysis.getCurrent" => AnalysisState(),
-        "analysis.setSort" => AnalysisSetSort(p),
-        "analysis.children" => AnalysisChildren(p),
-        "analysis.localFiles" => AnalysisLocalFiles(p),
-        "file.icons" => FileIcons(p),
-        "folder.icons" => FolderIcons(p),
-        "analysis.setCurrent" => AnalysisSetCurrent(p),
-        "analysis.up" => AnalysisUp(),
-        "analysis.files" => AnalysisFiles(p),
-        "analysis.extStats" => new { rows = _analysis.ExtStats() },
-        "analysis.compare" => AnalysisCompare(),
-        "analysis.residue" => _analysis.BuildResidue(),
-        "analysis.cachePreview" => AnalysisCachePreview(p),
-        "analysis.treemap" => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) },
-        "analysis.export" => AnalysisExport(p),
+        "analysis.getCurrent" => InAnalysis(() => AnalysisState()),
+        "analysis.setSort" => InAnalysis(() => AnalysisSetSort(p)),
+        "analysis.children" => await AnalysisRunAsync(() => AnalysisChildren(p)),
+        "analysis.localFiles" => await AnalysisRunAsync(() => AnalysisLocalFiles(p)),
+        "file.icons" => await Task.Run(() => FileIcons(p)),
+        "folder.icons" => await Task.Run(() => FolderIcons(p)),
+        "analysis.setCurrent" => await AnalysisRunAsync(() => AnalysisSetCurrent(p)),
+        "analysis.up" => InAnalysis(() => AnalysisUp()),
+        "analysis.files" => await AnalysisRunAsync(() => AnalysisFiles(p)),
+        "analysis.extStats" => await AnalysisRunAsync(() => new { rows = _analysis.ExtStats() }),
+        "analysis.compare" => await AnalysisRunAsync(() => AnalysisCompare()),
+        "analysis.residue" => await AnalysisRunAsync(() => _analysis.BuildResidue()),
+        "analysis.cachePreview" => await AnalysisRunAsync(() => AnalysisCachePreview(p)),
+        "analysis.treemap" => await AnalysisRunAsync(() => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) }),
+        "analysis.export" => InAnalysis(() => AnalysisExport(p)),
         "analysis.pickFolder" => AnalysisPickFolder(),
-        "analysis.exportItem" => AnalysisExportItem(p),
-        "node.open" => NodeOpen(p),
-        "node.openInExplorer" => NodeOpenInExplorer(p),
-        "node.locateInExplorer" => NodeLocate(p),
-        "node.properties" => NodeProperties(p),
-        "node.rename" => NodeRename(p),
-        "node.deletePreview" => NodeDeletePreview(p),
-        "node.deleteCommit" => NodeDeleteCommit(p),
-        "node.sendToClean" => NodeSendToClean(p),
+        "analysis.exportItem" => InAnalysis(() => AnalysisExportItem(p)),
+        "node.open" => InAnalysis(() => NodeOpen(p)),
+        "node.openInExplorer" => InAnalysis(() => NodeOpenInExplorer(p)),
+        "node.locateInExplorer" => InAnalysis(() => NodeLocate(p)),
+        "node.properties" => InAnalysis(() => NodeProperties(p)),
+        "node.rename" => InAnalysis(() => NodeRename(p)),
+        "node.deletePreview" => await AnalysisRunAsync(() => NodeDeletePreview(p)),
+        "node.deleteCommit" => await AnalysisRunAsync(() => NodeDeleteCommit(p)),
+        "node.sendToClean" => await AnalysisRunAsync(() => NodeSendToClean(p)),
         "sys.getState" => SystemSpace.GetState(),
         "sys.setPageFile" => SystemSpace.SetPageFile(PS(p, "drive"), PS(p, "mode"), (long)PD(p, "initialMB"), (long)PD(p, "maxMB")),
         "sys.setHibernate" => SystemSpace.SetHibernate(PB(p, "on")),
         "sys.dismAnalyze" => await SystemSpace.DismAnalyzeAsync(),
         "sys.dismCleanup" => await SystemSpace.DismCleanupAsync(PB(p, "resetBase")),
-        "sys.getShadowState" => SystemSpace.GetShadowState(),
+        "sys.getShadowState" => await Task.Run(() => SystemSpace.GetShadowState()),
         "sys.deleteShadows" => await SystemSpace.DeleteShadowsAsync(PS(p, "mode")),
-        "sys.getCamState" => SystemSpace.GetCamState(),
+        "sys.getCamState" => await Task.Run(() => SystemSpace.GetCamState()),
         "sys.camCleanup" => await SystemSpace.CamCleanupAsync(),
         "ai.status" => AiStatus(),
         "ai.censusAsk" => await AiCensusAskAsync(),
@@ -204,6 +228,42 @@ public sealed class Bridge
             StartupLog.FrontendError(text);
         }
         return new { ok = true };
+    }
+
+    private int _stageCount;
+
+    /// <summary>
+    /// 切页面包屑落点（app.stage，v0.3.7.3）：前端每次切页打「[切页] 开始/完成
+    /// 页名 耗时」两行。再冻死时：有开始没完成＝冻在那一页的渲染/桥接里；两行
+    /// 齐全＝冻在切页之外。单进程上限 1000 条，防前端异常时刷爆日志。
+    /// </summary>
+    private object StageLog(JsonElement p)
+    {
+        if (Interlocked.Increment(ref _stageCount) <= 1000)
+            StartupLog.PageSwitch(Truncate(PS(p, "text"), 300));
+        return new { ok = true };
+    }
+
+    /// <summary>
+    /// 外链打开（app.openUrl，v0.3.7.3 关于页）：只允许本项目 GitHub 地址，
+    /// 用系统默认浏览器打开（UseShellExecute）。打不开回 ok=false＋人话，
+    /// 前端给一行提示——不许抛错崩壳。检查更新同走这里：纯手动点击触发，
+    /// 程序没有任何后台/自动联网检查更新的行为。
+    /// </summary>
+    private object OpenExternalUrl(JsonElement p)
+    {
+        var url = PS(p, "url");
+        if (!url.StartsWith("https://github.com/xiyanwanjiaa/jiqing", StringComparison.Ordinal))
+            return new { ok = false, message = "只允许打开极清的 GitHub 项目页。" };
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            return new { ok = true };
+        }
+        catch (Exception ex)
+        {
+            return new { ok = false, message = $"没能打开浏览器：{ex.Message}。地址是 {url}，可以手动复制到浏览器打开。" };
+        }
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
@@ -709,12 +769,16 @@ public sealed class Bridge
     {
         if (_analysisCts != null) throw new Exception("分析正在进行中。");
         _analysisCts = new CancellationTokenSource();
+        // 扫描全程持门（v0.3.7.3）：StartAsync 会整体换掉会话结果树，期间不许
+        // 其它分析臂读到半成品；扫描期间前端停在进度态、本就不会发其它分析
+        // 调用，持门不挡任何人。取消走 AnalysisCancel（不取门）照常生效。
+        await _analysisGate.WaitAsync();
         try
         {
             await _analysis.StartAsync(PS(p, "drive", "C:\\"), _analysisCts.Token);
             return AnalysisState();
         }
-        finally { _analysisCts.Dispose(); _analysisCts = null; }
+        finally { _analysisGate.Release(); _analysisCts.Dispose(); _analysisCts = null; }
     }
 
     private object AnalysisCancel() { _analysisCts?.Cancel(); return new { ok = true }; }

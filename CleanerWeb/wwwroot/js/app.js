@@ -207,11 +207,27 @@ function viewErrorState(title, err, retry) {
   const b = $('#btnViewRetry', view);
   if (b) b.onclick = retry;
 }
+// 视图代际（v0.3.7.3）：每次切页代际 +1，是全前端统一的「页面就绪信号」。
+// 各页渲染器与页内异步装载器在入口捕获代际，每次 await 之后、碰 DOM 之前
+// 必须先验 epochAlive——过期的续体直接收手。根治的竞态（v0.3.7.1 真机实证）：
+// 装载器进门抓的元素引用在 await 期间随旧页 innerHTML 一起被换掉，续体拿
+// 游离节点写 innerHTML 不报错、紧接着用 $('#…') 去新文档找旧页元素得到
+// null 再挂 onclick 当场抛错（analysis.js loadResidue 的 resToggle 事件）。
+// 判空只是兜底，代际校验才是时序本身的理顺：旧页的续体根本不许再碰 DOM。
+let _viewEpoch = 0;
+function viewEpoch() { return _viewEpoch; }
+function epochAlive(ep) { return ep === _viewEpoch; }
+
 function switchView(v) {
   S.view = v;
+  _viewEpoch++;
   const viewEl = $('#view');
   if (viewEl) viewEl.classList.remove('fill');   // 分析页的整高填充模式由它自己进页时加，离页必撤
   $$('#nav .nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  // 切页面包屑（v0.3.7.3）：开始/完成两行落宿主诊断日志。再冻死时：有开始
+  // 没完成＝冻在那一页的渲染或桥接里；两行齐全＝冻因在切页之外。
+  if (window.B && B.stage) B.stage(`[切页] 开始 ${v}`);
+  const t0 = performance.now();
   const run = () => {
     if (v === 'home') return renderHome();
     if (v === 'analysis') return window.AnalysisView.render();
@@ -220,10 +236,13 @@ function switchView(v) {
     if (v === 'quarantine') return renderQuarantine();
     if (v === 'history') return renderHistory();
     if (v === 'settings') return renderSettings();
+    if (v === 'about') return renderAbout();
   };
   // 各页内部已有自己的数据错误态；这里兜住渲染期未预期的抛错，统一落错误态＋上报，
   // 不许任何一页因为数据形态意外而静默空白。
-  Promise.resolve().then(run).catch((e) => { if (S.view === v) viewErrorState('这一页没能打开', e, () => switchView(v)); });
+  Promise.resolve().then(run).then(() => {
+    if (S.view === v && window.B && B.stage) B.stage(`[切页] 完成 ${v} ${Math.round(performance.now() - t0)}ms`);
+  }).catch((e) => { if (S.view === v) viewErrorState('这一页没能打开', e, () => switchView(v)); });
 }
 
 // ---------------- 首页 ----------------
@@ -244,10 +263,14 @@ function allRows() { return S.cards.flatMap((c) => c.rows.map((r) => ({ card: c,
 function selectedRows() { return allRows().filter((x) => x.row.canCheck && S.checked.has(x.row.ruleId)).map((x) => x.row); }
 
 async function renderHome() {
+  const ep = viewEpoch();
   const view = $('#view');
   if (!S.home) {
     try { await withTimeout(loadHomeData(), 15000, '读取首页数据'); }
-    catch (e) { viewErrorState('首页加载失败', e, () => renderHome()); return; }
+    catch (e) { if (epochAlive(ep)) viewErrorState('首页加载失败', e, () => renderHome()); return; }
+    // 等数据期间用户已切走：本续体收手，不许拿首页 HTML 盖掉当前页
+    // （#view 元素本身跨页不变，写它就是写当前页）。
+    if (!epochAlive(ep)) return;
   }
   const h = S.home;
   const R = 52, CIRC = 2 * Math.PI * R;
@@ -417,16 +440,18 @@ function userFilesHtml() {
   </div>`;
 }
 async function loadUserFiles() {
+  const ep = viewEpoch();
   const body = $('#ufBody');
   if (!body) return;
   body.style.display = '';
   body.innerHTML = '<div class="ai-note">正在盘点照片 / 文档 / 下载…</div>';
   try {
     const uf = await B.call('userfiles.get');
+    if (!epochAlive(ep)) return;   // 已切走：paintUserFiles 是现查文档的，过期不许画
     S.uf = uf;
     S.ufChecked = new Set();
     paintUserFiles();
-  } catch (e) { body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`; }
+  } catch (e) { if (epochAlive(ep)) body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`; }
 }
 function paintUserFiles() {
   const body = $('#ufBody');
@@ -479,6 +504,7 @@ async function doUfExplain() {
 // 分析」：把残留清单存成文件丢给任意 AI 讲（在装清单不进报告）。
 // v0.3.4.4 起整块从首页搬到左侧导航的独立页「残留识别」，首页只管扫描清理。
 function renderResidue() {
+  const ep = viewEpoch();
   const view = $('#view');
   view.innerHTML = residueHtml();
   const brs = $('#btnResScan'); if (brs) brs.onclick = doResidueScan;
@@ -486,7 +512,7 @@ function renderResidue() {
   // AI 配置状态供讲解入口与导出脱敏口径用；首页一般已经取过，直奔本页时补取
   // 一次（失败就当未配置，手动解锁与导出报告照样能用），回来后按新状态重绘。
   if (!S.ai) {
-    B.call('ai.status').then((ai) => { S.ai = ai; if (S.view === 'residue' && S.res) paintResidue(); }).catch(() => {});
+    B.call('ai.status').then((ai) => { S.ai = ai; if (epochAlive(ep) && S.res) paintResidue(); }).catch(() => {});
   }
 }
 function residueHtml() {
@@ -499,6 +525,7 @@ function residueHtml() {
   </div>`;
 }
 async function doResidueScan() {
+  const ep = viewEpoch();
   const body = $('#resBody');
   if (!body || S.resScanning) return;
   S.resScanning = true;
@@ -510,9 +537,9 @@ async function doResidueScan() {
     S.res = res;
     S.resChecked = new Set();
     S.resText = '';
-    paintResidue();
+    if (epochAlive(ep)) paintResidue();
   } catch (e) {
-    body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    if (epochAlive(ep)) body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
   } finally {
     S.resScanning = false;
     if (btn) { btn.disabled = false; btn.textContent = '重新扫描残留'; }
@@ -865,8 +892,10 @@ B.on('clean.progress', (d) => { const p = $('#cleanProg'); if (p) p.textContent 
 
 // 明细对话框：成员说明 + 文件清单（前 200）+ 定位/复制 + 勾选本卡
 async function showDetail(ruleId) {
+  const v0 = S.view;
   let row;
   try { row = await B.call('card.detail', { ruleId }); } catch (e) { toast(e.message); return; }
+  if (S.view !== v0) return;   // 等明细期间已切走：不把详情框弹到别的页面上
   const root = $('#modalRoot');
   const files = row.files || [];
   const lines = row.reportLines || [];
@@ -1054,7 +1083,7 @@ async function doClean() {
     S.home = await B.call('app.getHome');
     toast(h.dryRun ? '演习清理完成。' : '清理完成。');
   } catch (e) {
-    await alertDlg('极清', '清理出错：' + e.message);
+    if (S.view === 'home') await alertDlg('极清', '清理出错：' + e.message);
   } finally {
     S.cleaning = false;
     if (S.view === 'home') renderHome();
@@ -1063,12 +1092,15 @@ async function doClean() {
 
 // ---------------- 隔离区 ----------------
 async function renderQuarantine() {
+  const ep = viewEpoch();
   const view = $('#view');
   view.innerHTML = `<div class="view-head"><h1>隔离区</h1><span class="sub">删错了随时还原；到期自动清掉</span></div><div id="qWrap"><div class="empty">正在读取…</div></div>`;
   try {
     const data = await withTimeout(B.call('quarantine.list'), 15000, '读取隔离区');
+    if (!epochAlive(ep)) return;   // 已切走/已重进：过期数据不许画进新页的 #qWrap
     renderQuarantineData(data);
   } catch (e) {
+    if (!epochAlive(ep)) return;
     if (B.logError) B.logError('quarantine', e);
     const w = $('#qWrap');
     if (w) {
@@ -1145,10 +1177,12 @@ function renderQuarantineData(data) {
 
 // ---------------- 历史 ----------------
 async function renderHistory() {
+  const ep = viewEpoch();
   const view = $('#view');
   let data;
   try { data = await withTimeout(B.call('history.list'), 15000, '读取历史'); }
-  catch (e) { viewErrorState('历史读取失败', e, () => renderHistory()); return; }
+  catch (e) { if (epochAlive(ep)) viewErrorState('历史读取失败', e, () => renderHistory()); return; }
+  if (!epochAlive(ep)) return;
   const kindBadge = { 'scan': '扫描', 'clean': '清理', 'clean-dryrun': '演习清理', 'restore': '还原', 'purge': '彻底删除', 'rename': '重命名', 'analyze': '空间分析', 'pagefile': '虚拟内存', 'hibernate': '休眠开关', 'dism': '组件清理' };
   view.innerHTML = `<div class="view-head"><h1>历史</h1><span class="sub">每一次扫描、清理、还原都有账</span>
       <span style="flex:1"></span><button class="btn small" id="hOpenDir">${icon('open')}打开数据目录</button></div>
@@ -1167,10 +1201,12 @@ async function renderHistory() {
 
 // ---------------- 设置 ----------------
 async function renderSettings() {
+  const ep = viewEpoch();
   const view = $('#view');
   let s;
   try { s = await withTimeout(B.call('settings.get'), 15000, '读取设置'); }
-  catch (e) { viewErrorState('设置读取失败', e, () => renderSettings()); return; }
+  catch (e) { if (epochAlive(ep)) viewErrorState('设置读取失败', e, () => renderSettings()); return; }
+  if (!epochAlive(ep)) return;
   view.innerHTML = `
   <div class="view-head"><h1>设置</h1><span class="sub">与老版本共用同一份设置，改哪边都认</span></div>
   <div class="set-grid">
@@ -1212,7 +1248,7 @@ async function renderSettings() {
     <div class="set-row"><label>数据目录</label><span class="mono">${esc(s.dataDir)}</span><button class="btn small" id="sOpenData">打开</button></div>
     <div class="set-row"><label>界面字体</label><span class="hint">苹方（系统自带）→ 鸿蒙黑体 HarmonyOS Sans SC（华为终端有限公司授权使用）→ 微软雅黑 UI</span></div>
     <div class="set-row"><label>制作</label><span>戏言玩家 与 Muse 好大儿 共同制作</span></div>
-    <div class="set-row"><label>致谢</label><span class="hint">部分清理规则的路径参考了肥鱼清理、winapp2、BleachBit 等公开资料，均经交叉核对后收录；规则的取舍、分档与安全边界由极清自定，代码与规则组织为原创。另感谢外部 AI 交叉验证对 v0.3.4.6 规则修订的贡献。</span></div>
+    <div class="set-row"><label>鸣谢</label><span class="hint">已移到左侧导航的「关于」页。</span></div>
   </div>
   </div>`;
   // 进设置页先以宿主回读刷新主题状态（老版本/WPF 版可能刚改过同一份设置）
@@ -1256,7 +1292,8 @@ async function renderSettings() {
     return B.call('settings.save', payload);
   };
   $('#sAiClear').onclick = async () => {
-    if (!s.aiHasKey && !$('#sAiKey').value) { toast('还没有保存过 Key。'); return; }
+    const keyEl = $('#sAiKey');
+    if (!s.aiHasKey && !(keyEl && keyEl.value)) { toast('还没有保存过 Key。'); return; }
     const ok = await showModal({
       title: '清除 API Key', iconName: 'warn', okText: '清除',
       body: '清除后 AI 功能回到未配置状态（首页的「用户文件」区也会消失），重新填 Key 才能再用。确认清除吗？'
@@ -1267,8 +1304,9 @@ async function renderSettings() {
       await saveSettingsNow();
       s.aiHasKey = false;
       S.ai = null;
-      $('#sAiKey').value = '';
-      $('#sAiKey').placeholder = '粘贴你的 API Key';
+      // 元素在进门时已捕获：await 期间页面换掉就只剩游离节点，写它无害
+      // 但没意义；还连着才回填（同族口径：续体只碰捕获且存活的元素）。
+      if (keyEl && keyEl.isConnected) { keyEl.value = ''; keyEl.placeholder = '粘贴你的 API Key'; }
       toast('Key 已清除。');
     } catch (e) { toast('清除失败：' + e.message); }
     finally { aiClearPending = false; }
@@ -1317,9 +1355,10 @@ async function renderSettings() {
       // AI 状态顺手刷新：刚填的 Key 立刻生效（回首页 AI 区与用户文件区就出现）；
       // Key 输入框清空并换上「已保存」占位，不把明文留在页面上
       try { S.ai = await B.call('ai.status'); } catch (_) { }
+      if (!epochAlive(ep)) return;   // 保存期间已切走：下面的回填不许碰新文档（旧版在这里对 null 写 textContent 会把「保存成功」误报成保存失败）
       const keyInput = $('#sAiKey');
       if (keyInput && keyInput.value) { keyInput.value = ''; keyInput.placeholder = '已保存（留空表示不改）'; s.aiHasKey = true; }
-      $('#sMsg').textContent = r.message;
+      const msgEl = $('#sMsg'); if (msgEl) msgEl.textContent = r.message;
       toast(r.message);
     } catch (e) { toast('保存失败：' + e.message); }
   };
@@ -1329,11 +1368,13 @@ async function renderSettings() {
 // 虚拟内存 / 休眠 / 组件存储：全走系统官方接口（宿主 SystemSpace），改动要管理员、
 // 进操作历史、页面文件要重启生效。彻底关闭页面文件只给说明、不给按钮（用户定版口径）。
 async function renderSysSpace() {
+  const ep = viewEpoch();
   const view = $('#view');
   view.innerHTML = `<div class="view-head"><h1>系统空间</h1><span class="sub">页面文件、休眠文件、组件存储、还原点——系统自己占的大头，在这里管</span></div><div class="empty">正在读取…</div>`;
   let st;
   try { st = await withTimeout(B.call('sys.getState'), 15000, '读取系统空间'); }
-  catch (e) { viewErrorState('系统空间读取失败', e, () => renderSysSpace()); return; }
+  catch (e) { if (epochAlive(ep)) viewErrorState('系统空间读取失败', e, () => renderSysSpace()); return; }
+  if (!epochAlive(ep)) return;
   const noAdmin = !st.isAdmin;
   const pfRows = st.entries.map((e) => {
     const cur = e.mode === 'managed' ? '系统托管' : e.mode === 'custom' ? `自定义 · 初始 ${e.initialMB} MB / 最大 ${e.maxMB} MB` : '没有页面文件';
@@ -1397,8 +1438,8 @@ async function renderSysSpace() {
       });
       if (!ok) return;
     }
-    try { const r = await B.call('sys.setPageFile', pfPayload); toast(r.message); renderSysSpace(); }
-    catch (e) { await alertDlg('虚拟内存', e.message); }
+    try { const r = await B.call('sys.setPageFile', pfPayload); toast(r.message); if (epochAlive(ep)) renderSysSpace(); }
+    catch (e) { if (epochAlive(ep)) await alertDlg('虚拟内存', e.message); }
   };
   $('#hibBtn').onclick = async () => {
     const turningOff = st.hibernateEnabled;
@@ -1409,8 +1450,8 @@ async function renderSysSpace() {
       });
       if (!ok) return;
     }
-    try { const r = await B.call('sys.setHibernate', { on: !turningOff }); toast(r.message); renderSysSpace(); }
-    catch (e) { await alertDlg('休眠', e.message); }
+    try { const r = await B.call('sys.setHibernate', { on: !turningOff }); toast(r.message); if (epochAlive(ep)) renderSysSpace(); }
+    catch (e) { if (epochAlive(ep)) await alertDlg('休眠', e.message); }
   };
   $('#dismBtn').onclick = async () => {
     const prog = $('#dismProg'); prog.textContent = '正在分析（DISM 要跑一会儿）…';
@@ -1418,6 +1459,12 @@ async function renderSysSpace() {
     try {
       const r = await B.call('sys.dismAnalyze');
       const box = $('#dismResult');
+      // ★ v0.3.7.3 并案定案点（与 analysis.js loadResidue 同族）：DISM 分析
+      // 要跑一会儿，期间用户切走页面，#dismResult 已不存在——旧版直接对
+      // null 写 innerHTML 抛 TypeError、再被自己的 catch 当成「分析出错」
+      // 把英文原文弹给用户。规矩：异步回调落点先验存活，元素不在就丢弃
+      // 结果（回本页会重新渲染成正常空态），绝不抛错、绝不弹原文。
+      if (!box) return;
       if (r.hasResult) {
         box.innerHTML = `<div class="pf-rows">
           <div class="pf-row"><span class="pf-drive">实际大小</span><span class="pf-cur">${esc(r.actualSizeText || '—')}</span></div>
@@ -1430,7 +1477,7 @@ async function renderSysSpace() {
       } else {
         box.innerHTML = `<div class="hint">没能从系统输出里读到数字，原始输出如下：</div><div class="raw-out">${esc(r.rawTail)}</div>`;
       }
-    } catch (e) { await alertDlg('组件存储分析', e.message); }
+    } catch (e) { if (epochAlive(ep)) await alertDlg('组件存储分析', e.message); }
     finally { prog.textContent = ''; const b = $('#dismBtn'); if (b) b.disabled = noAdmin; }
   };
   $('#dismCleanBtn').onclick = async () => {
@@ -1445,20 +1492,21 @@ async function renderSysSpace() {
     const prog = $('#dismCleanProg'); prog.textContent = '正在清理（可能要几分钟）…';
     $('#dismCleanBtn').disabled = true;
     try { const r = await B.call('sys.dismCleanup', { resetBase: rb }); toast(r.message); }
-    catch (e) { await alertDlg('组件存储清理', e.message); }
+    catch (e) { if (epochAlive(ep)) await alertDlg('组件存储清理', e.message); }
     finally { prog.textContent = ''; const b = $('#dismCleanBtn'); if (b) b.disabled = noAdmin; }
   };
-  loadShadowBox(noAdmin);
-  loadCamBox(noAdmin);
+  loadShadowBox(noAdmin, ep);
+  loadCamBox(noAdmin, ep);
 }
 
 // 还原点一节单独异步加载：WMI 读取与本页其他状态互不拖累，读失败只坏这一节。
-async function loadShadowBox(noAdmin) {
+async function loadShadowBox(noAdmin, ep) {
   const box = $('#shadowBox');
   if (!box) return;
   let sh;
   try { sh = await withTimeout(B.call('sys.getShadowState'), 30000, '读取还原点'); }
   catch (e) { box.innerHTML = `<div class="hint">读取失败：${esc(e.message)}</div>`; return; }
+  if (!box.isConnected) return;   // 等待期间已切走：不许把内容画进游离节点后又去新文档绑按钮
   if (!sh.available) {
     box.innerHTML = `<div class="hint">读取失败${sh.errorText ? '：' + esc(sh.errorText) : ''}。还原点信息要通过系统的 WMI 服务读取，服务不可用或权限不足时读不到——读不到就如实显示失败，极清不猜数字。</div>`;
     return;
@@ -1486,8 +1534,8 @@ async function loadShadowBox(noAdmin) {
     if (!ok) return;
     const prog = $('#shadowProg'); prog.textContent = '正在删除…';
     trimBtn.disabled = true; if (allBtn) allBtn.disabled = true;
-    try { const r = await B.call('sys.deleteShadows', { mode: 'keepNewest' }); toast(r.message); renderSysSpace(); }
-    catch (e) { await alertDlg('删除还原点', e.message); prog.textContent = ''; trimBtn.disabled = noAdmin; if (allBtn) allBtn.disabled = noAdmin; }
+    try { const r = await B.call('sys.deleteShadows', { mode: 'keepNewest' }); toast(r.message); if (epochAlive(ep)) renderSysSpace(); }
+    catch (e) { if (epochAlive(ep)) await alertDlg('删除还原点', e.message); prog.textContent = ''; trimBtn.disabled = noAdmin; if (allBtn) allBtn.disabled = noAdmin; }
   };
   if (allBtn) allBtn.onclick = async () => {
     const ok1 = await showModal({
@@ -1502,20 +1550,21 @@ async function loadShadowBox(noAdmin) {
     if (!ok2) return;
     const prog = $('#shadowProg'); prog.textContent = '正在删除…';
     allBtn.disabled = true; if (trimBtn) trimBtn.disabled = true;
-    try { const r = await B.call('sys.deleteShadows', { mode: 'all' }); toast(r.message); renderSysSpace(); }
-    catch (e) { await alertDlg('删除还原点', e.message); prog.textContent = ''; allBtn.disabled = noAdmin; if (trimBtn) trimBtn.disabled = noAdmin || sh.copies.length < 2; }
+    try { const r = await B.call('sys.deleteShadows', { mode: 'all' }); toast(r.message); if (epochAlive(ep)) renderSysSpace(); }
+    catch (e) { if (epochAlive(ep)) await alertDlg('删除还原点', e.message); prog.textContent = ''; allBtn.disabled = noAdmin; if (trimBtn) trimBtn.disabled = noAdmin || sh.copies.length < 2; }
   };
 }
 
 // CapabilityAccessManager 膨胀专项体检一节单独异步加载（与还原点同口径）：
 // 处置分流在宿主/引擎（未达修复构建只指路更新、不给按钮；已修仍大才给
 // 强确认专项清理），前端只照分流结论摆文案和按钮，不自己判断构建号。
-async function loadCamBox(noAdmin) {
+async function loadCamBox(noAdmin, ep) {
   const box = $('#camBox');
   if (!box) return;
   let cam;
   try { cam = await withTimeout(B.call('sys.getCamState'), 15000, '检查权限记录日志'); }
   catch (e) { box.innerHTML = `<div class="hint">读取失败：${esc(e.message)}</div>`; return; }
+  if (!box.isConnected) return;   // 同 loadShadowBox：过期续体收手
   if (!cam.available) {
     box.innerHTML = `<div class="hint">读取失败${cam.errorText ? '：' + esc(cam.errorText) : ''}</div>`;
     return;
@@ -1555,9 +1604,57 @@ async function loadCamBox(noAdmin) {
     if (!ok2) return;
     const prog = $('#camProg'); prog.textContent = '正在清理…';
     btn.disabled = true;
-    try { const r = await B.call('sys.camCleanup'); toast(r.message); renderSysSpace(); }
-    catch (e) { await alertDlg('专项清理', e.message); prog.textContent = ''; btn.disabled = noAdmin; }
+    try { const r = await B.call('sys.camCleanup'); toast(r.message); if (epochAlive(ep)) renderSysSpace(); }
+    catch (e) { if (epochAlive(ep)) await alertDlg('专项清理', e.message); prog.textContent = ''; btn.disabled = noAdmin; }
   };
+}
+
+// ---------------- 关于（v0.3.7.3） ----------------
+// 版本、署名、更新记录、鸣谢集中放这一页（设置页的鸣谢全文随之退役到这里）。
+// 外链（项目地址/检查更新）一律走宿主 app.openUrl → 系统默认浏览器打开；
+// 检查更新纯手动——点一下才开浏览器，程序没有任何后台自动检查更新的行为。
+const RELEASE_NOTES = [
+  ['v0.3.7.3', '修切页假死：空间分析页激活路径全面异步化（整树取色改一遍聚合、桥接重活离开 UI 线程、异步装载加代际校验）；新增「关于」页；空间分析页排版收口（窄宽堆叠、表格列可收缩、占用图随面板尺寸重排）。'],
+  ['v0.3.7.1', '修残留识别页假死（整树收集改后台＋可取消＋进度）；全站图标线宽统一；盘点导出丢数修复。'],
+  ['v0.3.7.0', '修系统空间 VolumeCache 崩溃（系统处理器改子进程隔离）；新增「一键询问 AI」全盘只读盘点；新增 Dell 恢复快照报告项、游戏转储规则、权限记录日志膨胀专项体检。'],
+  ['v0.3.6.0', '新增「残留全景」：已删文件残留只读盘点；新增 11 条系统委托清理项（走 Windows 官方接口）；规则扩容至 140 条。'],
+  ['v0.3.5.1', '新增超大日志专项规则；新增网盘缓存规则一批；英伟达更新包缓存规则。规则 110 条。'],
+  ['v0.3.5.0', '系统空间新增还原点管理；开发缓存规则一批（Cargo/Go/Maven/NuGet 等）；设置页加正式鸣谢。规则 103 条。'],
+  ['v0.3.4.7', '残留识别文案打磨（外部评审意见修订）。'],
+  ['v0.3.4.6', '规则交叉验证修订：微信规则收窄到 msg\\file 子目录、补媒体子目录；飞书登录态拆为独立二档项。'],
+  ['v0.3.4.5', '规则扩容至 96 条：Steam、JetBrains、哔哩哔哩 PC、Epic、战网、VS Code、Docker 日志等。'],
+  ['v0.3.4.4', '残留识别独立成页；新增手动解锁与残留报告导出（不用 AI 也能清）。']
+];
+function renderAbout() {
+  const view = $('#view');
+  const ver = (S.init && S.init.version) || '';
+  view.innerHTML = `
+  <div class="view-head"><h1>关于</h1></div>
+  <div class="set-group about-group">
+    <div class="about-name">极清</div>
+    <div class="about-slogan">简单型磁盘文件清理分析器</div>
+    <div class="set-row"><label>版本</label><span>极清 ${esc(ver)}</span></div>
+    <div class="set-row"><label>制作</label><span>戏言玩家 与 Muse 好大儿 共同制作</span></div>
+    <div class="set-row"><label>项目地址</label><button class="link-btn" id="abRepo">github.com/xiyanwanjiaa/jiqing</button></div>
+    <div class="set-row"><label>检查更新</label><button class="btn small" id="abUpdate">打开最新版发布页</button><span class="hint" id="abUrlMsg">纯手动：点一下才用浏览器打开；程序不会自动检查更新。</span></div>
+    <div class="set-row"><label>开源协议</label><span>GPLv3（GNU 通用公共许可证第 3 版）</span></div>
+    <div class="set-row"><label>运行前置</label><span class="hint">需要 .NET 8 桌面运行时（框架依赖发布）；缺失时双击会有系统提示，照提示去微软官网装一次即可。</span></div>
+  </div>
+  <div class="set-group about-group"><h2>更新记录</h2>
+    ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span><span class="rel-text">${esc(r[1])}</span></div>`).join('')}
+  </div>
+  <div class="set-group about-group"><h2>鸣谢</h2>
+    <div class="hint" style="line-height:1.75">部分清理规则的路径参考了肥鱼清理、winapp2、BleachBit 等公开资料，均经交叉核对后收录；规则的取舍、分档与安全边界由极清自定，代码与规则组织为原创。另感谢外部 AI 交叉验证对 v0.3.4.6 规则修订的贡献。</div>
+  </div>`;
+  const open = async (url) => {
+    const msg = $('#abUrlMsg');
+    try {
+      const r = await B.call('app.openUrl', { url });
+      if (r && r.ok === false && msg) msg.textContent = r.message;
+    } catch (e) { if (msg) msg.textContent = '没能打开浏览器：' + ((e && e.message) || e); }
+  };
+  const repo = $('#abRepo'); if (repo) repo.onclick = () => open('https://github.com/xiyanwanjiaa/jiqing');
+  const upd = $('#abUpdate'); if (upd) upd.onclick = () => open('https://github.com/xiyanwanjiaa/jiqing/releases/latest');
 }
 
 // ---------------- 启动 ----------------

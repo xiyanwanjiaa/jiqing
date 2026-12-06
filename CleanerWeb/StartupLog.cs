@@ -51,6 +51,11 @@ public static class StartupLog
     /// <summary>记一条前端上报的异常（桥接 app.logError 落点）：前端故障从这份日志直接定位。</summary>
     public static void FrontendError(string text) => Append($"[前端异常] {text}\r\n---");
 
+    /// <summary>切页面包屑（v0.3.7.3，桥接 app.stage 落点）：前端切页时原样传入
+    /// 「[切页] 开始/完成 页名 耗时」整行；再冻死时日志停在哪一行就点名哪一页、
+    /// 哪一侧（开始无完成＝渲染/桥接里冻住）。</summary>
+    public static void PageSwitch(string text) => Append(text);
+
     /// <summary>
     /// 清理失败的英文异常原文落盘（v0.2.0.4）：界面与历史只呈现归类后的人话计数，
     /// 原文只进这份日志备查。每批最多记 200 条防日志爆量。
