@@ -172,7 +172,9 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     // v0.3.7.9 新增：B 站评论区狩猎 6 条（WeMeet/DaVinci/Filmora 日志二档；
     // MobileSync 备份/Ollama 模型/剪映草稿三档仅报告）
     ["social.wemeet.logs"] = (2, false), ["app.davinci.logs"] = (2, false), ["app.filmora.logs"] = (2, false),
-    ["apple.mobilesync.backup"] = (3, false), ["dev.ollama.models"] = (3, false), ["app.jianying.drafts"] = (3, false)
+    ["apple.mobilesync.backup"] = (3, false), ["dev.ollama.models"] = (3, false), ["app.jianying.drafts"] = (3, false),
+    // v0.3.8 新增：WPS 云文档副本三档仅报告；QQ 拼音词库旧备份二档（时间戳名＋留最新 2 份）
+    ["app.wps.cloudfiles"] = (3, false), ["app.qqpinyin.dictbackup"] = (2, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -2092,6 +2094,134 @@ Check("selection-all-bad-system-fallback", DriveSelection.PickStartupDrive(selDr
 Func<string, DriveType?> selNoneFixed = _ => DriveType.Removable;
 Check("selection-none-fixed-system-fallback", DriveSelection.PickStartupDrive(selDrives, selNoneFixed, "C:") == @"C:\");
 Check("selection-empty-list-system-fallback", DriveSelection.PickStartupDrive(new List<string>(), selTypes, null) == @"C:\");
+
+// ============ 13. v0.3.8：问题反馈 B 类落地（对账单/回涨榜/会诊/SVI 总账/专业残留会诊/新规则） ============
+Console.WriteLine("[v0.3.8 ProblemHunting]");
+// ---- 新规则形状 ----
+var wpsRule = rules.First(r => r.Id == "app.wps.cloudfiles");
+Check("wps-report-shape", wpsRule.Special == "wps-cloud-files" && wpsRule.Targets.Count == 0 && wpsRule.Tier == Tier.Three);
+var qqpy = rules.First(r => r.Id == "app.qqpinyin.dictbackup");
+Check("qqpinyin-shape", qqpy.Targets.Count == 1 && qqpy.Targets[0].Sub == @"users\*\dict"
+    && qqpy.Targets[0].Mode == TargetMode.FilesOnly && qqpy.Targets[0].FilePattern == "1?????????"
+    && qqpy.Targets[0].KeepNewest == 2 && qqpy.Targets[0].Root.Contains("QQPinyin"),
+    $"targets={qqpy.Targets.Count}");
+Check("qqpinyin-glob-hits-backup", Scanner.GlobMatch("1699999999", "1?????????") && Scanner.GlobMatch("1700000001", "1?????????"));
+Check("qqpinyin-glob-spares-dict", !Scanner.GlobMatch("userdict.bin", "1?????????")
+    && !Scanner.GlobMatch("16999999999", "1?????????") && !Scanner.GlobMatch("2699999999", "1?????????"));
+
+// ---- B1 空间对账单 ----
+long G = 1024L * 1024 * 1024;
+LedgerInputs LedgerBase() => new()
+{
+    HasCapacity = true, CapacityBytes = 165 * G, FreeBytes = 50 * G, IsMftRoute = true,
+    ScanAllocatedBytes = 113 * G, SviScanBytes = 10 * G, SviRealBytes = 12 * G,
+    TopDirs = new() { ("Windows", @"C:\Windows", 40 * G), ("Users", @"C:\Users", 30 * G),
+                      ("Program Files", @"C:\Program Files", 20 * G), ("System Volume Information", @"C:\System Volume Information", 10 * G) },
+    RootFiles = new() { ("hiberfil.sys", 8 * G), ("pagefile.sys", 4 * G), ("dump.tmp", 1 * G) }
+};
+var led1 = LedgerLogic.Build(LedgerBase());
+Check("ledger-balanced", led1.DiffVerdict == LedgerDiffVerdict.Balanced && led1.DiffBytes == 0,
+    $"diff={led1.DiffBytes} explained={led1.ExplainedBytes}");
+Check("ledger-explained-math", led1.ExplainedBytes == 115 * G, $"explained={led1.ExplainedBytes}");
+Check("ledger-svi-line", led1.Lines.Any(l => l.Kind == LedgerLineKind.Svi && l.Bytes == 12 * G));
+Check("ledger-sysfiles-lines", led1.Lines.Any(l => l.Kind == LedgerLineKind.Hiberfil && l.Bytes == 8 * G)
+    && led1.Lines.Any(l => l.Kind == LedgerLineKind.Pagefile && l.Bytes == 4 * G)
+    && led1.Lines.Any(l => l.Kind == LedgerLineKind.RootOtherFiles && l.Bytes == 1 * G));
+Check("ledger-lines-sum", led1.Lines.Where(l => !l.IsReference).Sum(l => l.Bytes) == led1.ExplainedBytes);
+var led2in = LedgerBase(); led2in.CapacityBytes = 200 * G;
+var led2 = LedgerLogic.Build(led2in);
+Check("ledger-large-diff", led2.DiffVerdict == LedgerDiffVerdict.Large && led2.DiffBytes == 35 * G);
+var led3in = LedgerBase(); led3in.HasCapacity = false; led3in.SviRealBytes = null; led3in.SviScanBytes = 0; led3in.ScanAllocatedBytes = 103 * G;
+var led3 = LedgerLogic.Build(led3in);
+Check("ledger-nocapacity-unknown", led3.DiffVerdict == LedgerDiffVerdict.Unknown && led3.ExplainedBytes == 103 * G);
+var led4in = LedgerBase(); led4in.HasDeletedData = true; led4in.DeletedKnownBytes = 3 * G; led4in.DeletedUnknownCount = 5;
+var led4 = LedgerLogic.Build(led4in);
+Check("ledger-deleted-reference-only", led4.Lines.Any(l => l.Kind == LedgerLineKind.DeletedReference && l.IsReference)
+    && led4.ExplainedBytes == led1.ExplainedBytes);
+var led5in = LedgerBase();
+for (int i = 0; i < 10; i++) led5in.TopDirs.Add(($"Dir{i}", $@"C:\Dir{i}", 1 * G));
+led5in.ScanAllocatedBytes += 10 * G; led5in.CapacityBytes += 10 * G;
+var led5 = LedgerLogic.Build(led5in);
+Check("ledger-otherdirs-merged", led5.Lines.Any(l => l.Kind == LedgerLineKind.OtherDirs)
+    && led5.Lines.Count(l => l.Kind == LedgerLineKind.Dir) == 8);
+
+// ---- B2 回涨榜 ----
+Check("regrowth-cause-hibernate", RegrowthCauseClassifier.Classify(@"C:\hiberfil.sys", true) == RegrowthCause.HibernateRestored);
+Check("regrowth-cause-svi", RegrowthCauseClassifier.Classify(@"C:\System Volume Information", false) == RegrowthCause.ShadowCopyGrowth);
+Check("regrowth-cause-update", RegrowthCauseClassifier.Classify(@"C:\Windows\SoftwareDistribution\Download", false) == RegrowthCause.WindowsUpdate);
+Check("regrowth-cause-chat", RegrowthCauseClassifier.Classify(@"C:\Users\x\AppData\Roaming\Tencent\WeChat", false) == RegrowthCause.ChatRewrite);
+Check("regrowth-cause-cache", RegrowthCauseClassifier.Classify(@"C:\Users\x\AppData\Local\NVIDIA\DXCache", false) == RegrowthCause.CacheRebuild);
+Check("regrowth-cause-recording", RegrowthCauseClassifier.Classify(@"C:\Users\x\AppData\Roaming\ACCLOS\aclos-highlight", false) == RegrowthCause.GameRecording);
+Check("regrowth-cause-transit", RegrowthCauseClassifier.Classify(@"D:\Steam\steamapps\downloading", false) == RegrowthCause.DownloadTransit);
+Check("regrowth-cause-other", RegrowthCauseClassifier.Classify(@"C:\Users\x\Documents", false) == RegrowthCause.Other);
+AnalysisSnapshot SnapOf(long t, (string, long)[] dirs, (string, long)[] files) => new()
+{
+    Drive = @"C:\", TimeUtc = DateTime.UnixEpoch.AddDays(t), Route = "Mft",
+    Dirs = dirs.Select(d => new SnapDir { Path = d.Item1, Size = d.Item2 }).ToList(),
+    TopFiles = files.Select(f => new SnapFile { Path = f.Item1, Size = f.Item2 }).ToList()
+};
+var rgOld = SnapOf(1, new[] { (@"C:\Windows", 10 * G) }, Array.Empty<(string, long)>());
+var rgNew = SnapOf(2, new[] { (@"C:\Windows", 10 * G), (@"C:\Users\x\AppData\Local\NVIDIA\DXCache", 5 * G) },
+    new[] { (@"C:\hiberfil.sys", 8 * G) });
+var rgReport = RegrowthAnalyzer.Build(SnapshotDiff.Compare(rgOld, rgNew));
+Check("regrowth-total", rgReport.TotalGrewBytes == 13 * G, $"grew={rgReport.TotalGrewBytes}");
+Check("regrowth-hibernate-flag", rgReport.HibernateRestored);
+Check("regrowth-ranked", rgReport.Items.Count == 2 && rgReport.Items[0].Cause == RegrowthCause.HibernateRestored);
+
+// ---- B4 删不掉会诊 ----
+LockProbeFacts Facts() => new() { Exists = true, IsDir = false, OwnerSid = "S-1-5-21-1-2-3-1001", OwnerResolvable = true, OwnerIsCurrentUser = true };
+var lcFacts = Facts(); lcFacts.Exists = false;
+Check("clinic-notfound", LockClinic.Diagnose(lcFacts).Category == LockCategory.NotFound
+    && !LockClinic.Diagnose(lcFacts).CanTryQuarantine);
+var lcApp = Facts(); lcApp.Lockers.Add(new LockingProcessInfo { Name = "chrome.exe", Id = 42 });
+Check("clinic-app", LockClinic.Diagnose(lcApp).Category == LockCategory.LockedByApp);
+var lcExp = Facts(); lcExp.Lockers.Add(new LockingProcessInfo { Name = "explorer.exe", Id = 7, IsExplorer = true });
+Check("clinic-explorer", LockClinic.Diagnose(lcExp).Category == LockCategory.LockedByExplorer);
+var lcSvc = Facts(); lcSvc.Lockers.Add(new LockingProcessInfo { Name = "svchost.exe", Id = 3, IsServiceOrSystem = true });
+Check("clinic-service", LockClinic.Diagnose(lcSvc).Category == LockCategory.LockedByService);
+var lcOwn = Facts(); lcOwn.OwnerResolvable = false; lcOwn.OwnerIsCurrentUser = false;
+var lcOwnDiag = LockClinic.Diagnose(lcOwn);
+Check("clinic-owner-anomaly", lcOwnDiag.Category == LockCategory.OwnerAnomaly && lcOwnDiag.CanTryQuarantine);
+var lcBoth = Facts(); lcBoth.OwnerResolvable = false; lcBoth.OwnerIsCurrentUser = false;
+lcBoth.Lockers.Add(new LockingProcessInfo { Name = "QQ.exe", Id = 9 });
+var lcBothDiag = LockClinic.Diagnose(lcBoth);
+Check("clinic-lock-wins-owner-noted", lcBothDiag.Category == LockCategory.LockedByApp && lcBothDiag.Explanation.Contains("旧账户"));
+var lcAdmin = Facts(); lcAdmin.OwnerResolvable = false; lcAdmin.OwnerIsCurrentUser = false; lcAdmin.OwnerIsAdminsOrSystem = true;
+Check("clinic-admin-owner-not-anomaly", LockClinic.Diagnose(lcAdmin).Category == LockCategory.NotLocked);
+var lcFail = Facts(); lcFail.ProbeFailed = true;
+Check("clinic-probe-failed-unknown", LockClinic.Diagnose(lcFail).Category == LockCategory.Unknown);
+Check("clinic-notlocked", LockClinic.Diagnose(Facts()).Category == LockCategory.NotLocked);
+
+// ---- B3 卷影上限 ----
+Check("shadow-validate-min", !SystemSpaceLogic.ValidateShadowMaxSize(512, 0, out _));
+Check("shadow-validate-ok", SystemSpaceLogic.ValidateShadowMaxSize(1024, 0, out _));
+Check("shadow-validate-over-volume", !SystemSpaceLogic.ValidateShadowMaxSize(2048, 1 * G, out _));
+Check("shadow-resize-args", SystemSpaceLogic.BuildResizeShadowArgs("C:", 10240)
+    == "resize shadowstorage /for=C: /on=C: /maxsize=10240MB");
+
+// ---- B7 专业软件残留会诊 ----
+Check("pro-autodesk", ProSoftwareFamilies.MatchFamily("Autodesk")?.Id == "autodesk");
+Check("pro-solidworks", ProSoftwareFamilies.MatchFamily("SOLIDWORKS")?.Id == "solidworks");
+Check("pro-keil", ProSoftwareFamilies.MatchFamily("Keil_v5")?.Id == "keil");
+Check("pro-veeam", ProSoftwareFamilies.MatchFamily("Veeam")?.Id == "veeam");
+Check("pro-none", ProSoftwareFamilies.MatchFamily("Tencent") == null);
+ResidueFolderInfo RF(string name, ResidueKind kind, long size) => new()
+{ Path = @"C:\Users\x\AppData\Local\" + name, RootLabel = "本地（Local）", Name = name, Size = size, FileCount = 3, Kind = kind };
+var clinics = ProResidueClinic.Build(new List<ResidueFolderInfo>
+{
+    RF("Autodesk", ResidueKind.Orphan, 5 * G), RF("AutoCAD 2024", ResidueKind.Orphan, 2 * G),
+    RF("Autodesk", ResidueKind.Owned, 9 * G), RF("Tencent", ResidueKind.Orphan, 1 * G)
+});
+Check("pro-clinic-groups-orphans-only", clinics.Count == 1 && clinics[0].Folders.Count == 2 && clinics[0].TotalSize == 7 * G,
+    $"clinics={clinics.Count}");
+
+// ---- B6/B8 经验库新条文 ----
+Check("exp-recording-hit", ExperienceRules.Match(@"C:\Users\x\AppData\Roaming\ACCLOS\aclos-highlight\wonderfulVideos123")
+    .Any(r => r.Id == "exp.game-recording"));
+Check("exp-transit-hit", ExperienceRules.Match(@"C:\Program Files (x86)\Steam\steamapps\downloading")
+    .Any(r => r.Id == "exp.launcher-transit"));
+Check("exp-cloudsave-hit", ExperienceRules.Match(@"C:\Users\x\AppData\Local\UU\CloudSave")
+    .Any(r => r.Id == "exp.cloud-save"));
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

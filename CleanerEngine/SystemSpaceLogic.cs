@@ -153,6 +153,29 @@ public static class SystemSpaceLogic
     public static string FormatShadowTime(DateTime local)
         => local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
+    // ---------------- 卷影存储上限调整（v0.3.8，B3 SVI 总账配套） ----------------
+
+    /// <summary>
+    /// 卷影上限校验：至少 1 GB（vssadmin 的实际下限在 320 MB 量级，这里按
+    /// 产品口径收紧到 1 GB——上限太小还原点形同虚设），且不许超过卷容量
+    /// （防单位误填）。volumeBytes ≤ 0 表示宿主没读到容量，跳过上限校验。
+    /// </summary>
+    public static bool ValidateShadowMaxSize(long maxMB, long volumeBytes, out string error)
+    {
+        error = "";
+        if (maxMB < 1024) { error = "上限至少设 1 GB：再小的话还原点存不下几个，系统保护等于白开。"; return false; }
+        if (volumeBytes > 0 && maxMB * 1024L * 1024L > volumeBytes) { error = "上限比整个盘还大，多半是单位填错了（这里填的是 GB 对应的 MB 数）。"; return false; }
+        return true;
+    }
+
+    /// <summary>
+    /// 组装 vssadmin resize shadowstorage 的参数：/for 与 /on 同卷（本产品只
+    /// 管存储与卷同盘的标准形态）、/maxsize 用 MB 整数。盘符入参是 "C:" 形态。
+    /// 宿主只执行、不解析它的本地化输出（成败看退出码），与全产品口径一致。
+    /// </summary>
+    public static string BuildResizeShadowArgs(string drive, long maxMB)
+        => $"resize shadowstorage /for={drive} /on={drive} /maxsize={maxMB}MB";
+
     // ---------------- 导出报告脱敏 ----------------
 
     /// <summary>

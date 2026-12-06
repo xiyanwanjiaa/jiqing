@@ -492,6 +492,8 @@ tr.more-row:hover td { text-decoration: underline; }
 .cmp-dates { color: var(--faint); font-weight: 400; font-size: 12px; }
 .cmp-body { padding: 11px 13px 13px; max-height: 340px; overflow-y: auto; overflow-x: hidden; }
 .cmp-note { color: var(--warn); font-size: 12px; margin-bottom: 8px; }
+/* 对账单行内副文案（v0.3.8）：这是什么＋能不能动，两句人话跟在账目名下 */
+.led-sub { color: var(--muted); font-size: 12px; font-weight: 400; margin-top: 2px; white-space: normal; }
 .cmp-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 22px; }
 @media (max-width: 1080px) { .cmp-cols { grid-template-columns: 1fr; } }
 /* 对比区按自身实际宽堆叠（v0.3.7.3）：旧版只看视口宽的媒体查询——视口够宽

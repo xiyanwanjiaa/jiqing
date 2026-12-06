@@ -272,6 +272,9 @@ public static class CardCatalog
         "social.wemeet.logs" => "video",
         "app.davinci.logs" => "doc",
         "app.filmora.logs" => "video",
+        // v0.3.8：QQ 拼音词库备份归 doc（词库文件）；WPS 云文档副本是三档
+        // 仅报告项，不单列，走「残留」分组兜底（同 .7.9 三条先例）
+        "app.qqpinyin.dictbackup" => "doc",
         _ => null
     };
 

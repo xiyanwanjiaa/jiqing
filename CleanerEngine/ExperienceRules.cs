@@ -54,6 +54,50 @@ public static class ExperienceRules
         },
         new ExperienceRule
         {
+            Id = "exp.game-recording",
+            Title = "游戏录制回填",
+            SegmentKeys = new[] { "aclos-highlight", "recordings", "replays", "highlights" },
+            SubstringKeys = new[] { "wonderfulvideos", "aclos" },
+            Condition = "游戏/启动器自动录制的高光与回放视频（如无畏契约 ACLOS 的 aclos-highlight，里面是 wonderfulVideos 开头的录像夹）。",
+            Cost = "这些是你的游戏录像素材，不是缓存：删了就是素材没了，找不回来。",
+            Tier = Tier.Three,
+            Advice = "经验库条文（游戏录制）：这是游戏自动录的高光/回放视频，属于用户素材，只指认不代删。量级可以很大（实测有攒到上百 GB 的）。治本是去游戏设置里把录制保存位置改到其他盘或关掉自动录制；要清也请用户自己在录像列表里挑着删。"
+        },
+        new ExperienceRule
+        {
+            Id = "exp.cloud-save",
+            Title = "云存档本地副本",
+            SegmentKeys = new[] { "cloudsave", "cloudsaves" },
+            SubstringKeys = new[] { "cloud_save", "云存档" },
+            Condition = "游戏加速器/启动器的云存档本地副本（退出游戏时上传、进游戏时拉回的那一份）。",
+            Cost = "删了可能让云存档与本地进度对不上，个别实现会拿空副本覆盖云端——先确认云端进度是新的再说。",
+            Tier = Tier.Three,
+            Advice = "经验库条文（云存档）：这是云存档的本地副本，只指认不代删。建议用户先在加速器/启动器里确认云端存档已同步且是最新进度，再考虑处理本地副本；拿不准就留着，它的量级通常不值得冒丢档风险。"
+        },
+        new ExperienceRule
+        {
+            Id = "exp.crash-reports",
+            Title = "崩溃报告堆积",
+            SegmentKeys = new[] { "crashreports", "crashreportclient" },
+            SubstringKeys = new[] { "crashreport" },
+            Condition = "程序/游戏的崩溃报告与转储索引目录（崩溃一次攒一份，反复崩就反复攒）。",
+            Cost = "删了不影响程序运行，只是没法再把崩溃报告发给开发者排查。",
+            Tier = Tier.Two,
+            Advice = "经验库条文（崩溃报告）：崩溃报告与转储删了不影响使用；但如果某个游戏/软件一直在崩，先留最近一份方便排查，其余可清。通用崩溃目录（CrashDumps/WER）另有 app.crash 规则管，别重复计。"
+        },
+        new ExperienceRule
+        {
+            Id = "exp.launcher-transit",
+            Title = "下载中转缓存",
+            SegmentKeys = new[] { "downloading" },
+            SubstringKeys = new[] { "vaultcache" },
+            Condition = "游戏启动器下载/解压的中转缓存（Steam 的 steamapps\\downloading、Epic 的 VaultCache 等）：下载时先落这里，装完再搬进库目录。",
+            Cost = "下载进行中删它，等于把下了一半的东西作废、要重下；没在下载时它通常是空的或只剩残渣。",
+            Tier = Tier.Two,
+            Advice = "经验库条文（下载中转）：中转缓存和「库位置」设置无关——库设在 D 盘，中转照样先过 C 盘，所以下载高峰期 C 盘涨得最快、下完自己缩回去。讲解时要把这个预期说清，免得用户按库位置去排查、白忙一场。正在下载时不要建议删。"
+        },
+        new ExperienceRule
+        {
             Id = "exp.installer-cache",
             Title = "安装包缓存代价",
             SegmentKeys = new[] { "installer", "installers", "downloader" },

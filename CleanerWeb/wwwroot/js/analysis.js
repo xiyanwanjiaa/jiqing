@@ -14,6 +14,8 @@ window.AnalysisView = (function () {
     selected: null,     // {path, isDir}
     compareOpen: true,  // 对比区展开态（v0.2.5）
     residueOpen: true,  // 残留全景区展开态（v0.3.6）
+    ledgerOpen: true,   // 对账单展开态（v0.3.8）
+    regrowthOpen: true, // 回涨榜展开态（v0.3.8）
     bigOnly: false,
     extFilter: null,
     treemapItems: [],
@@ -70,6 +72,8 @@ window.AnalysisView = (function () {
       <span class="an-custom-path none" id="anCustomPath">未选择（点右侧按钮选一个文件夹作分析根目录）</span>
       <button class="btn small" id="anPickFolder">选择文件夹…</button>
     </div>
+    <div class="an-compare" id="anLedger" style="display:none"></div>
+    <div class="an-compare" id="anRegrowth" style="display:none"></div>
     <div class="an-compare" id="anCompare" style="display:none"></div>
     <div class="an-compare" id="anResidue" style="display:none"></div>
     <div class="an-grid">
@@ -203,7 +207,7 @@ window.AnalysisView = (function () {
     }
     applyState(cur);
     if (window.B && B.stage) B.stage('[切页] 首帧完成 analysis');
-    loadCompare(); loadResidue();
+    loadLedger(); loadRegrowth(); loadCompare(); loadResidue();
   }
 
   // 自定义文件夹行（v0.3.7.5）：路径全文写专属行（可断行、带 title 悬停），
@@ -326,6 +330,8 @@ window.AnalysisView = (function () {
       A.childCache.clear(); A.extFilter = null; setSel(null);
       applyState(st);
       await loadFilesAndExts();
+      loadLedger();
+      loadRegrowth();
       loadCompare();
       loadResidue();
       toast('分析完成。');
@@ -381,6 +387,86 @@ window.AnalysisView = (function () {
       });
     }
     catch (e) { toast(e.message); }
+  }
+
+  // ---------------- 空间对账单（v0.3.8） ----------------
+  // 整盘分析才有账可对：盘的已用 = 各顶层目录 + 看不见的系统账（卷影/休眠/
+  // 页面文件/元数据），逐项拆开摆平，最后给差额与结论。组装在宿主引擎，
+  // 这里只渲染；读不到容量时只出拆解、不下差额结论（宿主 diffVerdict 已处理）。
+  async function loadLedger() {
+    const ep = A._epoch;
+    const box = $('#anLedger');
+    if (!box) return;
+    if (!A.state || !A.state.hasResult) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    let led;
+    try { led = await B.call('analysis.ledger'); }
+    catch (e) {
+      if (!epochAlive(ep) || !box.isConnected) return;
+      box.style.display = '';
+      box.innerHTML = `<div class="cmp-hint">空间对账单这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      if (window.B && B.logError) B.logError('analysis.ledger', e);
+      return;
+    }
+    if (!epochAlive(ep) || !box.isConnected) return;
+    if (!led || !led.hasData) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = '';
+    const rows = (led.lines || []).map((l) => `<tr>
+        <td class="nm-cell"><span class="nm"><span>${esc(l.label)}</span></span>
+          <div class="led-sub">${esc(l.what)} ${esc(l.verdict)}</div></td>
+        <td class="num">${l.isReference ? '参考' : esc(l.sizeText)}</td></tr>`).join('');
+    box.innerHTML = `
+    <div class="an-panel cmp-panel">
+      <div class="p-head">空间对账单<span class="cmp-dates">${esc(led.driveText)} · 把「对不上的那一半」逐项摆出来</span>
+        <span class="right"><button class="btn small" id="ledToggle">${A.ledgerOpen ? '收起' : '展开'}</button></span></div>
+      <div class="cmp-body" ${A.ledgerOpen ? '' : 'style="display:none"'}>
+        ${led.hasCapacity
+          ? `<div class="cmp-note">总容量 ${esc(led.capacityText)}，已用 ${esc(led.usedText)}，可用 ${esc(led.freeText)}。下面逐项拆完能对上 ${esc(led.explainedText)}，差额 ${esc(led.diffText)}。</div>`
+          : `<div class="cmp-note">这次没读到这个盘的容量与可用空间（设备可能未就绪），只把扫描到的部分逐项拆开，不下差额结论。</div>`}
+        ${rows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${rows}</tbody></table></div>` : ''}
+        <div class="cmp-note" style="color:var(--muted)">${esc(led.diffNote)}</div>
+      </div>
+    </div>`;
+    const ledTgl = box.querySelector('#ledToggle');
+    if (ledTgl) ledTgl.onclick = () => { A.ledgerOpen = !A.ledgerOpen; loadLedger(); };
+  }
+
+  // ---------------- 回涨榜（v0.3.8） ----------------
+  // 与空间对比同源（两份快照），但只看「涨」并逐项给原因标签与处置——
+  // 回答的是「清完怎么又满了」，不是「谁变大了」。基线口径由宿主按清理
+  // 标记决定（上次清理之后 / 与上次分析对比）。
+  async function loadRegrowth() {
+    const ep = A._epoch;
+    const box = $('#anRegrowth');
+    if (!box) return;
+    if (!A.state || !A.state.hasResult) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    let rg;
+    try { rg = await B.call('analysis.regrowth'); }
+    catch (e) {
+      if (!epochAlive(ep) || !box.isConnected) return;
+      box.style.display = '';
+      box.innerHTML = `<div class="cmp-hint">回涨榜这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      if (window.B && B.logError) B.logError('analysis.regrowth', e);
+      return;
+    }
+    if (!epochAlive(ep) || !box.isConnected) return;
+    if (!rg || !rg.hasData) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = '';
+    const rows = (rg.items || []).map((e) => `<div class="cmp-row">
+        <span class="cmp-nm" title="${esc(e.path)}">${esc(e.name)}</span>
+        <span class="cmp-trans"><span class="cmp-tag add">${esc(e.causeLabel)}</span> ${esc(e.advice)}</span>
+        <span class="cmp-delta-cell"><span class="cmp-delta up">${esc(e.deltaText)}</span></span></div>`).join('');
+    box.innerHTML = `
+    <div class="an-panel cmp-panel">
+      <div class="p-head">回涨榜<span class="cmp-dates">${esc(rg.baselineText)} · ${esc(rg.oldTimeText)} → ${esc(rg.newTimeText)}</span>
+        <span class="right"><button class="btn small" id="rgToggle">${A.regrowthOpen ? '收起' : '展开'}</button></span></div>
+      <div class="cmp-body" ${A.regrowthOpen ? '' : 'style="display:none"'}>
+        <div class="cmp-note">这段时间净涨 ${esc(rg.totalGrewText)}${rg.freedText ? `（上次清理放掉约 ${esc(rg.freedText)}，涨回来的主要是下面这些）` : ''}。回涨不等于没清干净——多数是缓存重建、聊天回写这类「活着就会再长」的东西，逐项标了原因和处置。</div>
+        ${rg.hibernateRestored ? '<div class="cmp-note" style="color:var(--warn,#d97706)">注意：休眠文件又出现了——多半是快速启动或厂商电源管理把休眠重新打开了，处置见榜里「休眠被重新打开」那项。</div>' : ''}
+        ${rows ? `<div class="cmp-rows">${rows}</div>` : '<div class="cmp-empty">这段时间没有净涨的项，难得。</div>'}
+      </div>
+    </div>`;
+    const rgTgl = box.querySelector('#rgToggle');
+    if (rgTgl) rgTgl.onclick = () => { A.regrowthOpen = !A.regrowthOpen; loadRegrowth(); };
   }
 
   // ---------------- 空间对比（v0.2.5） ----------------

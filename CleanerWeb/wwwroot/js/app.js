@@ -233,6 +233,7 @@ function switchView(v) {
     if (v === 'analysis') return window.AnalysisView.render();
     if (v === 'sysspace') return renderSysSpace();
     if (v === 'residue') return renderResidue();
+    if (v === 'clinic') return renderClinic();
     if (v === 'quarantine') return renderQuarantine();
     if (v === 'history') return renderHistory();
     if (v === 'settings') return renderSettings();
@@ -503,6 +504,71 @@ async function doUfExplain() {
 // 都是按次的，重新扫描/关软件后回到锁定。看不懂清单时还有「导出给 AI
 // 分析」：把残留清单存成文件丢给任意 AI 讲（在装清单不进报告）。
 // v0.3.4.4 起整块从首页搬到左侧导航的独立页「残留识别」，首页只管扫描清理。
+// ---------------- 删不掉会诊（v0.3.8） ----------------
+// 输入一个删不掉的路径：宿主查占用（Restart Manager）与所有者，引擎判
+// 类别给分级处置。处置动作只有「移入隔离区」一个，走既有安全模型；
+// 强杀进程、夺权改 ACL 这类事只给指引、极清不代劳。
+function renderClinic() {
+  const ep = viewEpoch();
+  const view = $('#view');
+  view.innerHTML = `<div class="ai-panel">
+    <div class="ai-head">${icon('shield')}<div class="ai-titles"><div class="ai-title">删不掉会诊</div>
+      <div class="ai-sub">文件删不掉，先别急着找强删工具。把路径填进来（或选一个），极清先查清楚：是被程序占着、被资源管理器抓着、被系统服务锁着，还是重装系统留下的旧账户权限问题——再按类型给你处置办法。</div></div></div>
+    <div class="ai-body" style="display:block">
+      <div class="set-row"><label>路径</label>
+        <input type="text" id="clinicPath" placeholder="如 C:\\某文件夹\\删不掉的文件.dat" style="flex:1;min-width:280px">
+        <button class="btn small" id="clinicPickFile">选文件…</button>
+        <button class="btn small" id="clinicPickFolder">选文件夹…</button>
+        <button class="btn primary" id="clinicGo">开始会诊</button>
+      </div>
+      <div id="clinicResult"></div>
+    </div>
+  </div>`;
+  const input = $('#clinicPath');
+  $('#clinicPickFile').onclick = async () => {
+    try { const r = await B.call('clinic.pickFile'); if (r && r.path) input.value = r.path; } catch (e) { toast(e.message); }
+  };
+  $('#clinicPickFolder').onclick = async () => {
+    try { const r = await B.call('clinic.pickFolder'); if (r && r.path) input.value = r.path; } catch (e) { toast(e.message); }
+  };
+  $('#clinicGo').onclick = async () => {
+    const path = input.value.trim();
+    if (!path) { toast('先填一个路径，或用右边的按钮选。'); return; }
+    const box = $('#clinicResult');
+    box.innerHTML = '<div class="ai-note">正在查占用与权限…</div>';
+    try {
+      const d = await B.call('clinic.diagnose', { path });
+      if (!epochAlive(ep)) return;
+      box.innerHTML = `
+        <div class="uf-folder"><div class="uf-fhead"><span class="uf-label">${esc(d.title)}</span><span class="uf-root">${esc(d.path)}</span></div>
+          <div class="ai-note" style="margin-top:6px">${esc(d.explanation)}</div>
+          ${d.lockers && d.lockers.length ? `<div class="ai-note" style="margin-top:4px">查到的占用进程：${d.lockers.map(esc).join('、')}</div>` : ''}
+          <div style="margin-top:8px">${(d.steps || []).map((s, i) => `<div class="ai-note">${i + 1}. ${esc(s)}</div>`).join('')}</div>
+          ${d.canTryQuarantine ? `<div class="ai-actions"><button class="btn primary" id="clinicQuarantine">移入隔离区试试</button><span class="ai-note" id="clinicQState"></span></div>` : ''}
+        </div>`;
+      const qb = $('#clinicQuarantine');
+      if (qb) qb.onclick = async () => {
+        const days = (S.home && S.home.retentionDays) || 7;
+        const ok = await showModal({
+          title: '移入隔离区', iconName: 'warn', okText: '移入隔离区',
+          body: `将试着把这一项移入隔离区（保留 ${days} 天，期间能在「隔离区」页还原）。\n\n还被程序占着的话可能移不动——那不是极清不努力，是 Windows 不让动打开中的文件，按会诊步骤先把占用放开再来。继续吗？`
+        });
+        if (!ok) return;
+        const st = $('#clinicQState'); if (st) st.textContent = '正在移动…';
+        qb.disabled = true;
+        try {
+          const r = await B.call('clinic.quarantine', { path: d.path });
+          if (st) st.textContent = '';
+          await alertDlg('移入隔离区', r.message);
+        } catch (e) { if (st) st.textContent = ''; await alertDlg('移入隔离区', e.message); }
+        finally { qb.disabled = false; }
+      };
+    } catch (e) {
+      if (epochAlive(ep)) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    }
+  };
+}
+
 function renderResidue() {
   const ep = viewEpoch();
   const view = $('#view');
@@ -568,6 +634,16 @@ function paintResidue() {
       <div class="uf-row"><span class="uf-name" title="${esc(it.path)}">${icon('folder')}<span class="uf-nm">${esc(it.name)}</span><span class="uf-sub"> · ${esc(it.rootLabel)}${it.matchedApp ? ' · ' + esc(it.matchedApp) : ''}</span></span>
         <span class="uf-size">${esc(it.sizeText)}</span></div>`).join('');
     h += '</div>';
+  }
+  if (r.clinics && r.clinics.length) {
+    h += `<div class="uf-folder"><div class="uf-fhead"><span class="uf-label">重装失败会诊</span><span class="uf-root">专业软件的残留：文件夹侧归极清，安装器/注册侧走官方出路</span></div>`;
+    h += r.clinics.map((c) => `
+      <div class="uf-row" style="display:block">
+        <div><span class="uf-nm">${esc(c.family)}</span><span class="uf-sub"> · 残留 ${esc(c.totalText)}</span></div>
+        <div class="ai-note" style="margin-top:4px">${c.folders.map((f) => esc(f.name) + '（' + esc(f.sizeText) + '）').join('、')}</div>
+        <div class="ai-note" style="margin-top:2px">官方出路：${esc(c.officialRoute)}</div>
+      </div>`).join('');
+    h += `<div class="ai-note">${esc(r.clinicBoundary || '')}</div></div>`;
   }
   h += `<div class="ai-note">这次共认亲：有主 ${r.ownedCount} 个文件夹、系统与公共组件 ${r.systemCount} 个（不显示、不会动）。在装清单只在这台电脑本地匹配，没有发给任何人。</div>`;
   if (r.orphans.length) {
@@ -1531,8 +1607,18 @@ async function loadShadowBox(noAdmin, ep) {
     return;
   }
   const rows = sh.copies.map((c, i) => `<div class="pf-row"><span class="pf-drive">${i === 0 ? '最新' : '还原点'}</span><span class="pf-cur">${esc(c.timeText)}</span></div>`).join('');
+  // SVI 总账（v0.3.8）：卷影存储按卷拆开摆——「还原点删完了怎么还剩这么多」
+  // 的答案在这里：卷影里不只有还原点，还有以前版本与备份软件的卷影副本。
+  const volRows = (sh.volumes || []).map((v) => `<div class="pf-row"><span class="pf-drive">${esc(v.drive)} 盘卷影</span><span class="pf-cur">已用 ${esc(v.usedText)} · 上限 ${esc(v.maxText)}</span></div>`).join('');
+  const sysVol = (sh.volumes || []).find((v) => /^[A-Za-z]:$/.test(v.drive));
   box.innerHTML = `
     ${sh.usedText ? `<div class="pf-rows"><div class="pf-row"><span class="pf-drive">卷影存储</span><span class="pf-cur">已用 ${esc(sh.usedText)}${sh.maxText ? ' · 上限 ' + esc(sh.maxText) : ''}</span></div></div>` : ''}
+    ${volRows ? `<div class="pf-rows">${volRows}</div>
+    <div class="hint">这是「卷影总账」：卷影存储里不只有还原点，还有文件「以前版本」和备份软件留下的卷影副本。所以删完还原点卷影还剩不少是正常现象，不是没删干净。想从源头压住总量，就把上限调到合理值：系统超了会自己从最旧的卷影开始删。</div>
+    ${sysVol ? `<div class="set-row"><label>卷影上限</label>
+      <span>${esc(sysVol.drive)} 盘改为 <input type="number" id="shadowMaxGB" min="1" max="1024" step="1" value="10" style="width:72px"> GB</span>
+      <button class="btn" id="shadowResizeBtn" ${noAdmin ? 'disabled' : ''}>调整上限</button>
+      <span class="progress-line" id="shadowResizeProg"></span></div>` : ''}` : ''}
     ${sh.copies.length ? `<div class="pf-rows">${rows}</div>` : '<div class="hint">系统保护开着，但现在还没有还原点。</div>'}
     <div class="set-row"><label></label>
       <button class="btn" id="shadowTrimBtn" ${noAdmin || sh.copies.length < 2 ? 'disabled' : ''}>删旧留新</button>
@@ -1567,6 +1653,20 @@ async function loadShadowBox(noAdmin, ep) {
     allBtn.disabled = true; if (trimBtn) trimBtn.disabled = true;
     try { const r = await B.call('sys.deleteShadows', { mode: 'all' }); toast(r.message); if (epochAlive(ep)) renderSysSpace(); }
     catch (e) { if (epochAlive(ep)) await alertDlg('删除还原点', e.message); prog.textContent = ''; allBtn.disabled = noAdmin; if (trimBtn) trimBtn.disabled = noAdmin || sh.copies.length < 2; }
+  };
+  const resizeBtn = $('#shadowResizeBtn');
+  if (resizeBtn && sysVol) resizeBtn.onclick = async () => {
+    const gb = parseInt(($('#shadowMaxGB') || {}).value, 10);
+    if (!gb || gb < 1) { toast('先填一个合理的上限（至少 1 GB）。'); return; }
+    const ok = await showModal({
+      title: '调整卷影存储上限', iconName: 'warn', danger: true, okText: '调整上限',
+      body: `将把 ${sysVol.drive} 盘的卷影存储上限改为 ${gb} GB（当前已用 ${sysVol.usedText}、上限 ${sysVol.maxText}）。\n\n如果新上限比当前已用还小，系统会立刻从最旧的卷影副本开始删（含旧还原点），删掉的找不回来。调整会记入「历史」。继续吗？`
+    });
+    if (!ok) return;
+    const prog = $('#shadowResizeProg'); if (prog) prog.textContent = '正在调整…';
+    resizeBtn.disabled = true;
+    try { const r = await B.call('sys.resizeShadow', { drive: sysVol.drive, maxGB: gb }); toast(r.message); if (epochAlive(ep)) renderSysSpace(); }
+    catch (e) { if (epochAlive(ep)) await alertDlg('调整卷影上限', e.message); if (prog) prog.textContent = ''; resizeBtn.disabled = noAdmin; }
   };
 }
 
@@ -1629,6 +1729,7 @@ async function loadCamBox(noAdmin, ep) {
 // 外链（项目地址/检查更新）一律走宿主 app.openUrl → 系统默认浏览器打开；
 // 检查更新纯手动——点一下才开浏览器，程序没有任何后台自动检查更新的行为。
 const RELEASE_NOTES = [
+  ['v0.3.8.0', '这一版专治「清了还是满」：空间分析新增「空间对账单」——把盘的已用逐项拆开（顶层文件夹、卷影存储、休眠/页面文件、元数据差额），文件夹加起来对不上的那一半到底是谁，一张账摆平；新增「回涨榜」——清完又涨回来的逐项标原因（缓存重建、聊天回写、休眠被重新打开……）和处置，不再是「治标不治本」。新增「删不掉会诊」页：查占用、查旧账户权限异常，给分级处置，绝不强杀进程。系统空间页补「卷影总账」：按卷列卷影占用与上限，上限可调（走系统命令、强确认）。残留识别新增「重装失败会诊」：CAD/Keil/SolidWorks/Veeam 这类卸不净的，文件夹侧归极清清、注册侧指官方出路。规则 149 → 151 条：WPS 云文档本地副本只报告（副本与本地独有分不清，不给删除入口）；QQ 拼音词库旧备份可清了（每 6 小时备份一份、旧的从不删的那个老毛病，只收时间戳备份、永远留最新 2 份）。'],
   ['v0.3.7.9', '新增 6 条规则（共 149 条）：腾讯会议、DaVinci Resolve、万兴喵影的日志可以清了（只收日志子目录，达芬奇不碰缓存与工程，喵影的临时文件挨着文档、定了二档加 30 天门槛）；iPhone/iPad 备份、Ollama 本地模型、剪映草稿这三项大的只报告大小、不给删除入口——都是你的数据，想清报告里写了正道。权限记录日志（CAM）专项清理补了收尾校验：清完确认系统服务真的重新跑起来了，没起来会明确提醒你重启电脑。'],
   ['v0.3.7.8', '探活全异步：所有查看磁盘状态的动作改走后台探活＋缓存，界面任何时候都不再等盘回应——修掉个别机器上（如挂着未就绪的网络盘/映射盘时）启动要多开几次、系统空间页读取超时的问题；探不通的盘会被记下来，几分钟内不重复去问，它恢复了又会自动认出来。'],
   ['v0.3.7.7', '设备硬化：任何一个怪设备（坏 U 盘、空读卡器、掉线的外置盘）不许拖死整表——全应用所有探盘的点改成逐盘隔离，坏盘只跳过它自己并记入日志；系统空间页与首次启动选隔离区盘不再被单个坏盘拖灭；空间分析扫慢盘/坏盘时取消能及时停，读不到分区格式自动降级目录遍历并说明原因。'],
@@ -1638,7 +1739,7 @@ const RELEASE_NOTES = [
   ['v0.3.7.3', '修切页假死：空间分析页激活路径全面异步化（整树取色改一遍聚合、桥接重活离开 UI 线程、异步装载加代际校验）；新增「关于」页；空间分析页排版收口（窄宽堆叠、表格列可收缩、占用图随面板尺寸重排）。'],
   ['v0.3.7.1', '修残留识别页假死（整树收集改后台＋可取消＋进度）；全站图标线宽统一；盘点导出丢数修复。'],
   ['v0.3.7.0', '修系统空间 VolumeCache 崩溃（系统处理器改子进程隔离）；新增「一键询问 AI」全盘只读盘点；新增 Dell 恢复快照报告项、游戏转储规则、权限记录日志膨胀专项体检。'],
-  ['v0.3.6.0', '新增「残留全景」：已删文件残留只读盘点；新增 11 条系统委托清理项（走 Windows 官方接口）；规则扩容至 140 条。'],
+
 ];
 function renderAbout() {
   const view = $('#view');

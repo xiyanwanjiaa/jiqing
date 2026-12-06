@@ -267,6 +267,86 @@ public static class SystemSpace
     /// 读不到（WMI 服务异常、权限不足）就 Available=false 带回错误原文，
     /// 前端显示「读取失败」，不编数字。排序与时间格式在引擎 SystemSpaceLogic。
     /// </summary>
+    /// <summary>一个卷的卷影存储行（WMI 原始读数＋卷引用串，映射盘符在 ReadShadowVolumes）。</summary>
+    private sealed record ShadowStorageRow(long Used, long Max, bool Unbounded, string VolumeRef);
+
+    private static List<ShadowStorageRow> ReadShadowStorageRows()
+    {
+        var rows = new List<ShadowStorageRow>();
+        using var s = new ManagementObjectSearcher(@"root\CIMV2", "SELECT UsedSpace, MaxSpace, Volume FROM Win32_ShadowStorage");
+        foreach (ManagementObject mo in s.Get())
+        {
+            using (mo)
+            {
+                var used = unchecked((long)Convert.ToUInt64(mo["UsedSpace"] ?? 0UL));
+                var m = Convert.ToUInt64(mo["MaxSpace"] ?? 0UL);
+                rows.Add(new ShadowStorageRow(used, m == ulong.MaxValue ? 0 : unchecked((long)m),
+                    m == ulong.MaxValue, mo["Volume"] as string ?? ""));
+            }
+        }
+        return rows;
+    }
+
+    /// <summary>卷引用（Win32_Volume.DeviceID）→ 盘符（"C:"）映射；读不到就空表，调用方回落汇总口径。</summary>
+    private static Dictionary<string, string> VolumeDriveMap()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var s = new ManagementObjectSearcher(@"root\CIMV2", "SELECT DeviceID, DriveLetter FROM Win32_Volume");
+            foreach (ManagementObject mo in s.Get())
+            {
+                using (mo)
+                {
+                    var id = mo["DeviceID"] as string ?? "";
+                    var letter = mo["DriveLetter"] as string ?? "";
+                    if (id.Length > 0 && letter.Length > 0) map[id] = letter;
+                }
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    /// <summary>从 WMI 卷引用串里抠出 DeviceID：引用形如 Win32_Volume.DeviceID="\\?\Volume{guid}\"。</summary>
+    private static string DeviceIdOfRef(string volumeRef)
+    {
+        var i = volumeRef.IndexOf('"');
+        var j = volumeRef.LastIndexOf('"');
+        return i >= 0 && j > i ? volumeRef[(i + 1)..j].Replace("\\\\", "\\") : "";
+    }
+
+    /// <summary>
+    /// 按卷拆开的卷影存储（v0.3.8，B3 SVI 总账）：每卷一行（盘符/已用/上限），
+    /// 映射不出盘符的卷标「其他卷」。对账单按盘取数也走这里。
+    /// </summary>
+    public static List<(string Drive, long Used, long Max, bool Unbounded)> ReadShadowVolumes()
+    {
+        var rows = ReadShadowStorageRows();
+        var map = VolumeDriveMap();
+        var result = new List<(string Drive, long Used, long Max, bool Unbounded)>();
+        foreach (var r in rows)
+        {
+            var id = DeviceIdOfRef(r.VolumeRef);
+            var drive = id.Length > 0 && map.TryGetValue(id, out var d) ? d : "其他卷";
+            result.Add((drive, r.Used, r.Max, r.Unbounded));
+        }
+        return result.OrderBy(v => v.Drive, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>某盘（"C:" 或 "C:\"）的卷影存储已用；没有该卷的卷影存储或读不到返回 null（对账单据此回落）。</summary>
+    public static long? ShadowUsedBytesForDrive(string drive)
+    {
+        try
+        {
+            var want = (drive ?? "").Trim().TrimEnd('\\').ToUpperInvariant();
+            foreach (var v in ReadShadowVolumes())
+                if (string.Equals(v.Drive, want, StringComparison.OrdinalIgnoreCase)) return v.Used;
+            return null;
+        }
+        catch { return null; }
+    }
+
     public static ShadowStateDto GetShadowState()
     {
         var dto = new ShadowStateDto { IsAdmin = WebCleanerService.IsElevated() };
@@ -287,6 +367,21 @@ public static class SystemSpace
                     }
                 }
             }
+            // SVI 总账（v0.3.8，B3）：同一个数按卷再拆一份给前端逐卷展示——
+            // 用户在还原点页问的「删完怎么还剩这么多」，答案先要能按卷看见。
+            try
+            {
+                dto.Volumes = ReadShadowVolumes().Select(v => new ShadowVolumeDto
+                {
+                    Drive = v.Drive,
+                    UsedBytes = v.Used,
+                    UsedText = Format.Bytes(v.Used),
+                    MaxBytes = v.Unbounded ? 0 : v.Max,
+                    MaxText = v.Unbounded ? "未设上限" : Format.Bytes(v.Max),
+                    Unbounded = v.Unbounded
+                }).ToList();
+            }
+            catch { dto.Volumes = new List<ShadowVolumeDto>(); }
             var copies = ReadShadowCopies();
             dto.Available = true;
             dto.ProtectionOn = anyStorage || copies.Count > 0;
@@ -375,6 +470,44 @@ public static class SystemSpace
                 : $"已删除 {deleted} 个旧还原点，最新的一个保留着。";
             if (errors.Count > 0) msg += $"另有 {errors.Count} 个删除失败（可能正被系统占用），可以稍后再试。";
             return new OpResultDto { Ok = true, Message = msg };
+        });
+    }
+
+    /// <summary>
+    /// 调整某卷的卷影存储上限（v0.3.8，B3）：走系统自带 vssadmin resize
+    /// shadowstorage（与还原点删除同属系统空间管理），只看退出码、绝不解析
+    /// 它的本地化输出。上限调到比当前已用还小时，系统会自己从最旧的卷影
+    /// 副本开始删——这个后果在前端强确认与这里的结果文案里都要说清。
+    /// 校验（下限/单位）在引擎 ValidateShadowMaxSize，参数组装在引擎
+    /// BuildResizeShadowArgs，口径单点。
+    /// </summary>
+    public static async Task<OpResultDto> ResizeShadowStorageAsync(string drive, long maxGB)
+    {
+        if (!WebCleanerService.IsElevated())
+            throw new Exception("调整卷影上限需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。");
+        drive = (drive ?? "").Trim().TrimEnd('\\').ToUpperInvariant();
+        if (drive.Length != 2 || drive[1] != ':') throw new Exception("盘符不对。");
+        long maxMB = maxGB * 1024;
+        return await Task.Run(() =>
+        {
+            long volumeBytes = 0;
+            try { volumeBytes = new DriveInfo(drive + "\\").TotalSize; } catch { }
+            if (!SystemSpaceLogic.ValidateShadowMaxSize(maxMB, volumeBytes, out var verr)) throw new Exception(verr);
+            var before = GetShadowState();
+            var (code, output) = RunTool("vssadmin.exe", SystemSpaceLogic.BuildResizeShadowArgs(drive, maxMB), TimeSpan.FromMinutes(2));
+            if (code != 0)
+                throw new Exception($"调整没有成功（vssadmin 退出码 {code}）。{TailOf(output, 200)}");
+            WebState.History.Append(new HistoryStore.Record
+            {
+                TimeUtc = DateTime.UtcNow,
+                Kind = "shadowresize",
+                Summary = $"已把 {drive} 盘卷影存储上限调整为 {maxGB} GB（调整前已用 {(before.Available ? Format.Bytes(before.UsedBytes) : "未知")}）"
+            });
+            return new OpResultDto
+            {
+                Ok = true,
+                Message = $"已把 {drive} 盘的卷影存储上限设为 {maxGB} GB。如果新上限比当前已用还小，系统会自动删掉最旧的卷影副本（含旧还原点）腾到上限以内——这是系统自己的行为，删了就找不回来了。"
+            };
         });
     }
 

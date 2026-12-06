@@ -198,6 +198,19 @@ public sealed class ShadowCopyDto
     public string TimeText { get; set; } = "";
 }
 
+/// <summary>一个卷的卷影存储（v0.3.8，B3 SVI 总账）：逐卷拆账，前端按卷展示。</summary>
+public sealed class ShadowVolumeDto
+{
+    /// <summary>盘符（"C:"）；映射不出盘符时为「其他卷」。</summary>
+    public string Drive { get; set; } = "";
+    public long UsedBytes { get; set; }
+    public string UsedText { get; set; } = "";
+    /// <summary>上限字节；Unbounded 时为 0。</summary>
+    public long MaxBytes { get; set; }
+    public string MaxText { get; set; } = "";
+    public bool Unbounded { get; set; }
+}
+
 public sealed class ShadowStateDto
 {
     /// <summary>WMI 读到了数据；false = 读取失败（服务不可用/权限不足），前端显示失败态、不猜数。</summary>
@@ -214,6 +227,8 @@ public sealed class ShadowStateDto
     public string ErrorText { get; set; } = "";
     /// <summary>还原点清单，新→旧。</summary>
     public List<ShadowCopyDto> Copies { get; set; } = new();
+    /// <summary>按卷拆开的卷影存储（v0.3.8，B3）；读不到映射时为空，前端回落汇总行。</summary>
+    public List<ShadowVolumeDto> Volumes { get; set; } = new();
 }
 
 /// <summary>
@@ -298,6 +313,84 @@ public sealed class ResidueDto
     public string KnownSizeText { get; set; } = "";
     public int UnknownSizeCount { get; set; }
     public List<ResidueDirDto> Dirs { get; set; } = new();
+}
+
+// ---------- 空间对账单（v0.3.8，B1） ----------
+
+public sealed class LedgerLineDto
+{
+    /// <summary>dir/otherDirs/svi/hiberfil/pagefile/swapfile/rootOther/deletedRef。</summary>
+    public string Kind { get; set; } = "";
+    public string Label { get; set; } = "";
+    public long Bytes { get; set; }
+    public string SizeText { get; set; } = "";
+    public string What { get; set; } = "";
+    public string Verdict { get; set; } = "";
+    public bool IsReference { get; set; }
+}
+
+/// <summary>
+/// 空间对账单：组装在引擎 LedgerLogic，这里只承载数字与文案。HasData=false
+/// 表示没有分析结果可对账，前端整节不出现。差额结论只在读到盘容量时给。
+/// </summary>
+public sealed class LedgerDto
+{
+    public bool HasData { get; set; }
+    public bool HasCapacity { get; set; }
+    public string DriveText { get; set; } = "";
+    public string CapacityText { get; set; } = "";
+    public string UsedText { get; set; } = "";
+    public string FreeText { get; set; } = "";
+    public string ExplainedText { get; set; } = "";
+    public string DiffText { get; set; } = "";
+    /// <summary>balanced 对得上 / minor 差额不大 / large 差额偏大 / unknown 没读到容量。</summary>
+    public string DiffVerdict { get; set; } = "unknown";
+    public string DiffNote { get; set; } = "";
+    public List<LedgerLineDto> Lines { get; set; } = new();
+}
+
+// ---------- 回涨榜（v0.3.8，B2） ----------
+
+public sealed class RegrowthItemDto
+{
+    public string Path { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string DeltaText { get; set; } = "";
+    public long Delta { get; set; }
+    /// <summary>原因键（hibernate/update/shadow/chat/cache/recording/transit/other）。</summary>
+    public string Cause { get; set; } = "";
+    public string CauseLabel { get; set; } = "";
+    public string Advice { get; set; } = "";
+}
+
+public sealed class RegrowthDto
+{
+    /// <summary>有基线快照可比才为 true；false 时前端整节不出现（首次分析）。</summary>
+    public bool HasData { get; set; }
+    /// <summary>基线口径：与上次分析对比 / 上次清理之后。</summary>
+    public string BaselineText { get; set; } = "";
+    public string OldTimeText { get; set; } = "";
+    public string NewTimeText { get; set; } = "";
+    public string TotalGrewText { get; set; } = "";
+    /// <summary>基线区间内有过清理时，当时释放量的文本；没有为空。</summary>
+    public string FreedText { get; set; } = "";
+    public bool HibernateRestored { get; set; }
+    public List<RegrowthItemDto> Items { get; set; } = new();
+}
+
+// ---------- 删不掉会诊（v0.3.8，B4） ----------
+
+public sealed class ClinicDto
+{
+    public string Path { get; set; } = "";
+    /// <summary>notFound/notLocked/app/explorer/service/owner/unknown。</summary>
+    public string Category { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Explanation { get; set; } = "";
+    public List<string> Steps { get; set; } = new();
+    public bool CanTryQuarantine { get; set; }
+    /// <summary>查到的占用进程名（去重，最多 5 个），前端列出来给用户看。</summary>
+    public List<string> Lockers { get; set; } = new();
 }
 
 public sealed class TreemapItemDto

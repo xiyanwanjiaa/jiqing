@@ -160,6 +160,141 @@ public sealed class AnalysisSession
         return dto;
     }
 
+    // ---------------- 空间对账单（v0.3.8，B1） ----------------
+
+    /// <summary>
+    /// 对账单数据：只对整盘分析成立（自定义文件夹根没有「盘已用」可对）。
+    /// 组装在引擎 LedgerLogic；这里负责把各路实测喂齐：容量/可用走探活缓存、
+    /// 卷影已用走 WMI 按卷读、系统文件与顶层目录从分析树取、已删残留用
+    /// 本次分析的旁路汇总。任一路读不到都如实降级（引擎据此不下结论），
+    /// 不许拿旧数或 0 冒充。
+    /// </summary>
+    public LedgerDto BuildLedger()
+    {
+        var dto = new LedgerDto();
+        if (Result == null || !IsDriveRoot) return dto;
+        var root = Result.Root;
+        var inp = new LedgerInputs
+        {
+            ScanAllocatedBytes = root.TotalAllocated,
+            IsMftRoute = Result.Route == AnalysisRoute.Mft
+        };
+        var facts = DriveProbeHub.Facts(Path.GetPathRoot(Drive) ?? Drive);
+        if (facts is { HasFacts: true } && facts.Facts.IsReady && facts.Facts.TotalBytes > 0)
+        {
+            inp.HasCapacity = true;
+            inp.CapacityBytes = facts.Facts.TotalBytes;
+            inp.FreeBytes = facts.Facts.FreeBytes;
+        }
+        DriveProbeHub.RequestRefresh();
+        foreach (var c in root.Children)
+        {
+            inp.TopDirs.Add((c.Name, c.FullPath, c.TotalAllocated));
+            if (string.Equals(c.Name, LedgerLogic.SviDirName, StringComparison.OrdinalIgnoreCase))
+                inp.SviScanBytes = c.TotalAllocated;
+        }
+        foreach (var f in root.Files) inp.RootFiles.Add((f.Name, f.Allocated));
+        // 卷影实测只对系统盘有把握按卷映射；分析的盘就按盘符取，取不到留 null 回落扫描口径。
+        inp.SviRealBytes = SystemSpace.ShadowUsedBytesForDrive(Path.GetPathRoot(Drive) ?? Drive);
+        if (Result.DeletedResidue is { } dr)
+        {
+            inp.HasDeletedData = true;
+            inp.DeletedKnownBytes = dr.KnownSizeBytes;
+            inp.DeletedUnknownCount = dr.UnknownSizeCount;
+        }
+        var r = LedgerLogic.Build(inp);
+        dto.HasData = true;
+        dto.HasCapacity = r.HasCapacity;
+        dto.DriveText = Drive;
+        dto.CapacityText = r.HasCapacity ? Format.Bytes(inp.CapacityBytes) : "";
+        dto.UsedText = r.HasCapacity ? Format.Bytes(r.UsedBytes) : "";
+        dto.FreeText = r.HasCapacity ? Format.Bytes(inp.FreeBytes) : "";
+        dto.ExplainedText = Format.Bytes(r.ExplainedBytes);
+        dto.DiffText = r.HasCapacity ? (r.DiffBytes >= 0 ? "" : "−") + Format.Bytes(Math.Abs(r.DiffBytes)) : "";
+        dto.DiffVerdict = r.DiffVerdict switch
+        {
+            LedgerDiffVerdict.Balanced => "balanced",
+            LedgerDiffVerdict.Minor => "minor",
+            LedgerDiffVerdict.Large => "large",
+            _ => "unknown"
+        };
+        dto.DiffNote = LedgerLogic.DiffExplanation(r);
+        dto.Lines = r.Lines.Select(l => new LedgerLineDto
+        {
+            Kind = l.Kind switch
+            {
+                LedgerLineKind.Dir => "dir",
+                LedgerLineKind.OtherDirs => "otherDirs",
+                LedgerLineKind.Svi => "svi",
+                LedgerLineKind.Hiberfil => "hiberfil",
+                LedgerLineKind.Pagefile => "pagefile",
+                LedgerLineKind.Swapfile => "swapfile",
+                LedgerLineKind.RootOtherFiles => "rootOther",
+                _ => "deletedRef"
+            },
+            Label = l.Label,
+            Bytes = l.Bytes,
+            SizeText = Format.Bytes(l.Bytes),
+            What = l.What,
+            Verdict = l.Verdict,
+            IsReference = l.IsReference
+        }).ToList();
+        return dto;
+    }
+
+    // ---------------- 回涨榜（v0.3.8，B2） ----------------
+
+    /// <summary>
+    /// 回涨榜数据：基线 = 上一份快照，对比与原因判定在引擎 RegrowthAnalyzer。
+    /// 两份快照之间有过真实清理时，基线口径升级为「上次清理之后」并带上
+    /// 当时释放量——用户问的从来不是「谁变大了」，是「我清完怎么又满了」。
+    /// </summary>
+    public RegrowthDto BuildRegrowth()
+    {
+        var dto = new RegrowthDto();
+        if (CurrentSnapshot == null || PreviousSnapshot == null) return dto;
+        var cmp = SnapshotDiff.Compare(PreviousSnapshot, CurrentSnapshot);
+        var report = RegrowthAnalyzer.Build(cmp);
+        dto.HasData = true;
+        dto.OldTimeText = LocalTimeText(PreviousSnapshot.TimeUtc);
+        dto.NewTimeText = LocalTimeText(CurrentSnapshot.TimeUtc);
+        dto.TotalGrewText = Format.Bytes(report.TotalGrewBytes);
+        dto.HibernateRestored = report.HibernateRestored;
+        var marker = CleanMarkers.LatestBetween(PreviousSnapshot.TimeUtc, CurrentSnapshot.TimeUtc);
+        if (marker != null)
+        {
+            dto.BaselineText = "上次清理之后";
+            dto.FreedText = Format.Bytes(marker.FreedBytes);
+        }
+        else dto.BaselineText = "与上次分析对比";
+        dto.Items = report.Items.Select(i =>
+        {
+            var (label, advice) = RegrowthCauseClassifier.Describe(i.Cause);
+            var name = Path.GetFileName(i.Path.TrimEnd('\\'));
+            return new RegrowthItemDto
+            {
+                Path = i.Path,
+                Name = name.Length > 0 ? name : i.Path,
+                Delta = i.Delta,
+                DeltaText = "+" + Format.Bytes(i.Delta),
+                Cause = i.Cause switch
+                {
+                    RegrowthCause.HibernateRestored => "hibernate",
+                    RegrowthCause.WindowsUpdate => "update",
+                    RegrowthCause.ShadowCopyGrowth => "shadow",
+                    RegrowthCause.ChatRewrite => "chat",
+                    RegrowthCause.CacheRebuild => "cache",
+                    RegrowthCause.GameRecording => "recording",
+                    RegrowthCause.DownloadTransit => "transit",
+                    _ => "other"
+                },
+                CauseLabel = label,
+                Advice = advice
+            };
+        }).ToList();
+        return dto;
+    }
+
     /// <summary>
     /// 缓存文件内容预览（v0.3.6）：只认当前分析结果里真实存在、且文件名是
     /// 缩略图/图标缓存数据库的文件——路径与类型双重核验后才读盘抠图，

@@ -60,6 +60,7 @@ public static class WebCleanerService
                         "mobilesync-backup" => ScanMobileSyncBackup(rule, ct),
                         "ollama-models" => ScanOllamaModels(rule, ct),
                         "jianying-drafts" => ScanJianyingDrafts(rule, ct),
+                        "wps-cloud-files" => ScanWpsCloudFiles(rule, ct),
                         _ => scanner.ScanRule(rule, ct)
                     };
                 }
@@ -454,6 +455,36 @@ public static class WebCleanerService
         {
             item.ReportBytes = total;
             item.Note = "这些是剪映的草稿工程（每个草稿都存了一份素材副本），极清只报大小、不提供删除入口——手工删文件夹会留下打不开的「幽灵草稿」。想清：打开剪映，在草稿列表里删不用的草稿，或在设置里把草稿位置改到别的盘。";
+        }
+        return item;
+    }
+
+    /// <summary>
+    /// WPS 云文档本地副本只报告（v0.3.8，B5，三档）：量用户目录下的
+    /// WPS Cloud Files 同步目录整体。副本与本地独有文件分不清——只进
+    /// ReportBytes 展示，永远不给删除入口，处置指路 WPS 内确认同步后
+    /// 清本地缓存/改位置。路径经双源核实（B 站评论区狩猎实测＋公开教程）。
+    /// </summary>
+    private static ItemScanResult ScanWpsCloudFiles(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (userProfile.Length == 0) return item;
+        var dir = Path.Combine(userProfile, "WPS Cloud Files");
+        var picked = SpecialJudges.SelectReportDirs(
+            new List<(string Label, string Dir)> { ("WPS 云文档本地目录", dir) }, p => Directory.Exists(p));
+        long total = 0;
+        foreach (var (label, d) in picked)
+        {
+            long bytes = MeasureDirBytes(d, ct);
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{label}：{d}｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = "这是 WPS 云文档在本地的同步副本，极清只报大小、不提供删除入口——里面可能混着只在本地、还没同步上云的文件，手工删了就是真丢。想腾空间：先在 WPS 里确认云文档都同步完了，再到 WPS 的云文档设置里清本地缓存，或者把云文档位置改到别的盘。";
         }
         return item;
     }
@@ -986,6 +1017,10 @@ public static class WebCleanerService
                 // 历史详情同样只放人话（归类计数行＋其他类人话行），英文原文只在诊断日志里
                 Details = report.SkipSummaryLines().Concat(report.Failures).Take(200).ToList()
             });
+            // 回涨榜基线（v0.3.8，B2）：真实清理落一个时间标记，下次空间
+            // 分析的回涨榜据此把基线说成「上次清理之后」并对比释放量。
+            // 标记失败不许拖累清理报告，CleanMarkers 内部已吞错。
+            if (!dryRun) CleanMarkers.Append(DateTime.UtcNow, report.EstimatedBytes);
             return report;
         }, ct);
     }

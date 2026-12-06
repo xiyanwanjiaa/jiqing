@@ -221,6 +221,8 @@ public sealed class Bridge
         "analysis.files" => await AnalysisHeavyAsync("analysis.files", () => AnalysisFiles(p)),
         "analysis.extStats" => await AnalysisHeavyAsync("analysis.extStats", () => new { rows = _analysis.ExtStats() }),
         "analysis.compare" => await AnalysisHeavyAsync("analysis.compare", () => AnalysisCompare()),
+        "analysis.ledger" => await AnalysisHeavyAsync("analysis.ledger", () => _analysis.BuildLedger()),
+        "analysis.regrowth" => await AnalysisHeavyAsync("analysis.regrowth", () => _analysis.BuildRegrowth()),
         "analysis.residue" => await AnalysisHeavyAsync("analysis.residue", () => _analysis.BuildResidue()),
         "analysis.cachePreview" => await AnalysisHeavyAsync("analysis.cachePreview", () => AnalysisCachePreview(p)),
         "analysis.treemap" => await AnalysisHeavyAsync("analysis.treemap", () => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) }),
@@ -242,6 +244,11 @@ public sealed class Bridge
         "sys.dismCleanup" => await SystemSpace.DismCleanupAsync(PB(p, "resetBase")),
         "sys.getShadowState" => await Task.Run(() => SystemSpace.GetShadowState()),
         "sys.deleteShadows" => await SystemSpace.DeleteShadowsAsync(PS(p, "mode")),
+        "sys.resizeShadow" => await SystemSpace.ResizeShadowStorageAsync(PS(p, "drive"), (long)PD(p, "maxGB")),
+        "clinic.diagnose" => await Task.Run(() => LockClinicService.Diagnose(PS(p, "path"))),
+        "clinic.quarantine" => await ClinicQuarantineAsync(p),
+        "clinic.pickFile" => ClinicPickFile(),
+        "clinic.pickFolder" => ClinicPickFolder(),
         "sys.getCamState" => await Task.Run(() => SystemSpace.GetCamState()),
         "sys.camCleanup" => await SystemSpace.CamCleanupAsync(),
         "ai.status" => AiStatus(),
@@ -839,6 +846,34 @@ public sealed class Bridge
         return new { path = picked };
     }
 
+    // ---------------- 删不掉会诊（v0.3.8，B4） ----------------
+
+    private async Task<object> ClinicQuarantineAsync(JsonElement p)
+    {
+        var (ok, message) = await Task.Run(() => LockClinicService.TryQuarantine(PS(p, "path")));
+        return new { ok, message };
+    }
+
+    private object ClinicPickFile()
+    {
+        string? picked = Ui(() =>
+        {
+            using var dlg = new OpenFileDialog { CheckFileExists = false, Title = "选一个删不掉的文件" };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+        });
+        return new { path = picked };
+    }
+
+    private object ClinicPickFolder()
+    {
+        string? picked = Ui(() =>
+        {
+            using var dlg = new FolderBrowserDialog { Description = "选一个删不掉的文件夹" };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.SelectedPath : null;
+        });
+        return new { path = picked };
+    }
+
     // ---------------- 盘符清单（v0.3.7.6 重构；v0.3.7.8 改异步探活） ----------------
     // 三层口径：①同步层 LogicalDriveChoices——GetLogicalDrives 纯清单、
     // 不探就绪、毫秒级，app.init 随启动给前端做进页直填；②快照层
@@ -1262,7 +1297,17 @@ public sealed class Bridge
             }).ToList(),
             ownedCount = owned.Count,
             ownedTotalText = Format.Bytes(owned.Sum(r => r.Size)),
-            systemCount = all.Count(r => r.Kind == ResidueKind.SystemComponent)
+            systemCount = all.Count(r => r.Kind == ResidueKind.SystemComponent),
+            // 重装失败会诊（v0.3.8，B7）：专业软件家族的疑似残留单独成组，
+            // 附官方出路与红线边界口径；没有命中时为空数组，前端整卡不出现。
+            clinics = ProResidueClinic.Build(all).Select(m => new
+            {
+                family = m.Family.DisplayName,
+                officialRoute = m.Family.OfficialRoute,
+                totalText = Format.Bytes(m.TotalSize),
+                folders = m.Folders.Select(f => new { path = f.Path, name = f.Name, sizeText = Format.Bytes(f.Size) }).ToList()
+            }).ToList(),
+            clinicBoundary = ProResidueClinic.BoundaryNote
         };
     }
 
