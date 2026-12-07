@@ -1,17 +1,62 @@
 <!-- 待用户亲审：措辞定版前先经戏言玩家过目 -->
 # 极清
 
-[English →](README.en.md)
+![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg) ![Platform: Windows](https://img.shields.io/badge/Platform-Windows-lightgrey.svg) ![.NET: 8.0](https://img.shields.io/badge/.NET-8.0-512BD4.svg) ![Version](https://img.shields.io/github/v/release/xiyanwanjiaa/jiqing) ![Language: 中文 / English](https://img.shields.io/badge/Language-中文%20%2F%20English-green.svg)
 
-简单型磁盘文件清理分析器。
+**中文** | [English →](README.en.md)
+
+> 简单型磁盘文件清理分析器。
 
 极清是 Windows 下的一个 C 盘清理工具。清理之前，它先把每样东西是什么、占多少、清掉有什么代价写清楚，再由你决定动不动手。
 
-## 下载
+---
+
+## ✨ 核心能力
+
+- **三档清理** — 内置 199 条规则，按安全程度分三档：一档默认勾选，二档默认不勾、勾了还要再确认，三档只报告、工具自己不动手；照片、文档、下载永不做一键清理规则。
+- **空间分析** — 目录占用与树图看清空间去向，空间对账单把占用核对到对得上账，回涨榜盯住清完又长回来的地方；每次分析留一份快照，能跟上次对比。
+- **删不掉会诊** — 文件删不掉时，查明被哪个进程占用、卡在哪一步，给出分级处置办法，上限是移进隔离区，不强杀进程。
+- **残留识别（认亲）** — 把 AppData 和 ProgramData 里的文件夹跟本机已安装软件逐个对照：认得出主人的不是残留，认不出的才列为疑似卸载残留，先报告、默认锁定。
+- **AI 顾问** — 接你自己的 AI 接口讲解扫描结果，或对着某一项提问；AI 只给建议、永不代删，工具内置的黑名单比 AI 的意见优先。
+- **隔离区兜底** — 清理不是直接删除：文件先移进隔离区（默认保留 7 天，可改），确认没出问题才真正清掉，删错了能原样恢复。
+
+---
+
+## 📸 截图
+
+| 首页 | 残留识别 |
+| --- | --- |
+| ![首页](docs/img/home.png) | ![残留识别](docs/img/residue.png) |
+
+> 截图为示意模拟图，不含真实用户数据。软件界面支持中文 / English 切换（设置里改）。
+
+---
+
+## 🚀 快速开始
+
+### 下载
+
+到 [Releases](https://github.com/xiyanwanjiaa/jiqing/releases) 下载最新版压缩包，解压后直接运行，不用安装。
+
+### 运行环境
+
+- Windows 10 / 11，64 位。
 
 > 运行前置：需要 .NET 8 桌面运行时（x64）。没装的话双击会弹窗提示，去微软官网搜「.NET Desktop Runtime 8」装一次即可，之后不用再装。
 
-到 [Releases](https://github.com/xiyanwanjiaa/jiqing/releases) 下载最新版压缩包，解压后直接运行，不用安装。
+### 从源码构建
+
+需要 Windows 上的 .NET 8 SDK：
+
+```
+git clone https://github.com/xiyanwanjiaa/jiqing.git
+cd jiqing
+dotnet build Cleaner.sln -c Release
+```
+
+主程序是 CleanerWeb（极清.exe），引擎自测在 CleanerSelfTest。
+
+---
 
 ## 使用前注意
 
@@ -21,9 +66,11 @@
 - 修改系统设置（页面文件、休眠、组件存储 ResetBase 等）之前，先看清每项的说明与代价，有些操作无法撤销。
 - 极清按现状提供，不对使用后果作担保。
 
+---
+
 ## 清理
 
-内置 143 条清理规则，覆盖系统临时文件、浏览器缓存、聊天软件缓存、游戏平台缓存（Steam、Epic、WeGame 等）、开发工具缓存（JetBrains、VS Code、Docker 等）这些常见占地户。每条规则都标了出处，来自官方文档、公开实测还是工具对照，写在规则里。
+内置 199 条清理规则，覆盖系统临时文件、浏览器缓存、聊天软件缓存、游戏平台缓存（Steam、Epic、WeGame 等）、开发工具缓存（JetBrains、VS Code、Docker 等）这些常见占地户。每条规则都标了出处，来自官方文档、公开实测还是工具对照，写在规则里。
 
 规则分三档：一档是公认安全的缓存和日志，默认勾选；二档删了有明确代价（比如要重新下载、重新编译），默认不勾、勾了还要再确认；三档只报告数量，工具自己不动手。照片、文档、下载这三个文件夹永不做一键清理规则。
 
@@ -47,6 +94,36 @@
 - 不做软件卸载、不做驱动管理、不常驻后台。
 - 规则不自动同步更新，只随版本发布；规则就是删除指令，不能让陌生人远程下发。
 
+---
+
+## 📁 项目结构
+
+```
+jiqing/
+├── CleanerEngine/    # 清理引擎：规则、扫描、空间分析（纯逻辑）
+├── CleanerWeb/       # 现行产品：WebView2 界面 + 宿主服务（极清.exe）
+├── CleanerSelfTest/  # 引擎自测
+├── CleanerApp/       # 历史存档：WPF 旧壳，止于 v0.1.5.1，不再维护
+├── docs/             # 展示页与截图
+├── Cleaner.sln
+└── LICENSE           # GPLv3
+```
+
+---
+
+## 🔐 数据与隐私
+
+| 内容 | 位置 |
+| --- | --- |
+| 设置与历史 | 程序同目录的 `CDiskCleanerData\`（同目录不可写时退到 `%LocalAppData%\CDiskCleaner\`） |
+| 隔离区 | 默认在第一块非系统盘根目录的 `CDiskCleanerQuarantine\`（如 `D:\CDiskCleanerQuarantine`），位置、保留天数、上限都可在设置里改 |
+| AI 接口 Key | 只保存在本机，用 DPAPI 加密 |
+| 联网行为 | 只有两件：启动时静默查一次本仓库的 Release 有没有新版本；你主动用 AI 功能时，向你自己填的接口发请求。无遥测、无账号、不上传你的数据 |
+
+删掉上面的数据目录和隔离区目录，即可完全移除本软件留下的本地数据；程序本身解压即用，没有安装残留。
+
+---
+
 ## 反馈问题
 
 用着有问题，去 [Issues](https://github.com/xiyanwanjiaa/jiqing/issues) 按模板提一个。如果程序目录里有 startup-crash.log，一并附上，能省很多来回。
@@ -59,6 +136,6 @@
 
 戏言玩家 与 Muse 好大儿 共同制作
 
-## 许可证
+## 📝 许可证
 
 GPLv3，见 [LICENSE](LICENSE)。
