@@ -41,7 +41,7 @@ window.AnalysisView = (function () {
     try { await renderInner(); }
     catch (e) {
       if (window.B && B.logError) B.logError('analysis', e);
-      if (typeof viewErrorState === 'function') { viewErrorState('空间分析没能打开', e, render); return; }
+      if (typeof viewErrorState === 'function') { viewErrorState(L('空间分析没能打开','Space analysis failed to open'), e, render); return; }
       throw e;
     }
   }
@@ -59,39 +59,39 @@ window.AnalysisView = (function () {
     // 任一调用卡住，页面永远停在旧页、完成行永不出现（v0.3.7.3 笔记本
     // 真机实证：日志止于「[切页] 开始 analysis」、窗口未响应）。
     view.innerHTML = `
-    <div class="view-head"><h1>空间分析</h1><span class="sub">看清每个盘里到底是什么在占地方</span></div>
+    <div class="view-head"><h1>${L('空间分析','Space Analysis')}</h1><span class="sub">${L('看清每个盘里到底是什么在占地方','See what is actually taking up space on each drive')}</span></div>
     <div class="an-toolbar">
       <select id="anDrive"></select>
-      <button class="btn primary" id="anStart">${icon('chart')}开始分析</button>
-      <button class="btn" id="anCancel" style="display:none">取消</button>
-      <button class="btn" id="anExport">${icon('export')}导出报告 · 给 AI 分析</button>
-      <label class="check-line" title="导出给 AI 看的报告时，把路径里的 Windows 用户名换成占位符"><input type="checkbox" id="anRedact" checked> 导出时隐藏用户名</label>
-      <span class="an-route" id="anRoute">正在读取分析状态…</span>
+      <button class="btn primary" id="anStart">${icon('chart')}${L('开始分析','Start analysis')}</button>
+      <button class="btn" id="anCancel" style="display:none">${L('取消','Cancel')}</button>
+      <button class="btn" id="anExport">${icon('export')}${L('导出报告 · 给 AI 分析','Export report · For AI analysis')}</button>
+      <label class="check-line" title="${L('导出给 AI 看的报告时，把路径里的 Windows 用户名换成占位符','In the report exported for an AI, replace the Windows username in paths with a placeholder')}"><input type="checkbox" id="anRedact" checked> ${L('导出时隐藏用户名','Hide username in export')}</label>
+      <span class="an-route" id="anRoute">${L('正在读取分析状态…','Loading analysis status…')}</span>
     </div>
     <div class="an-customrow" id="anCustomRow">
-      <span class="an-custom-label">自定义文件夹</span>
-      <span class="an-custom-path none" id="anCustomPath">未选择（点右侧按钮选一个文件夹作分析根目录）</span>
-      <button class="btn small" id="anPickFolder">选择文件夹…</button>
+      <span class="an-custom-label">${L('自定义文件夹','Custom folder')}</span>
+      <span class="an-custom-path none" id="anCustomPath">${L('未选择（点右侧按钮选一个文件夹作分析根目录）','Not selected (use the button on the right to pick a folder as the analysis root)')}</span>
+      <button class="btn small" id="anPickFolder">${L('选择文件夹…','Choose folder…')}</button>
     </div>
     <!-- 板块顺序（v0.3.8.5 用户拍板）：目录占用＋占用图置顶（打开第一眼就是
          主菜），对账单紧随其后，其余（回涨榜/空间对比/已删除残留/大文件榜/
          按扩展名）保持原相对顺序排在后面。只调顺序、不动各板块内部。 -->
     <div class="an-grid">
       <div class="an-panel dirs-panel">
-        <div class="p-head">目录占用
-          <span class="right"><button class="btn small" id="anZoomDirs">放大</button><button class="btn small" id="anUp">${icon('up')}返回上级</button></span>
+        <div class="p-head">${L('目录占用','Folder usage')}
+          <span class="right"><button class="btn small" id="anZoomDirs">${L('放大','Enlarge')}</button><button class="btn small" id="anUp">${icon('up')}${L('返回上级','Up')}</button></span>
         </div>
         <div class="crumbs" id="anCrumbs"></div>
         <div class="grid-scroll"><table class="grid" id="anTree">
           <thead><tr>
-            <th data-k="name" class="nm-cell">文件夹</th><th data-k="percent" class="num">父级%</th><th data-k="size" class="num">大小</th>
-            <th data-k="alloc" class="num col-opt">分配</th><th data-k="count" class="num">项目（文件/夹）</th><th data-k="time">修改时间</th><th class="col-opt">属性</th>
+            <th data-k="name" class="nm-cell">${L('文件夹','Folder')}</th><th data-k="percent" class="num">${L('父级%','% of parent')}</th><th data-k="size" class="num">${L('大小','Size')}</th>
+            <th data-k="alloc" class="num col-opt">${L('分配','Allocated')}</th><th data-k="count" class="num">${L('项目（文件/夹）','Items (files/folders)')}</th><th data-k="time">${L('修改时间','Modified')}</th><th class="col-opt">${L('属性','Attributes')}</th>
           </tr></thead>
           <tbody></tbody>
         </table></div>
       </div>
       <div class="an-panel tm-panel">
-        <div class="p-head">占用图（当前目录）<span class="right" style="color:var(--faint);font-weight:400;font-size:12px">点目录块下钻 · 空白处右键返回上级</span><span class="right"><button class="btn small" id="anZoomMap">放大</button></span></div>
+        <div class="p-head">${L('占用图（当前目录）','Treemap (current folder)')}<span class="right" style="color:var(--faint);font-weight:400;font-size:12px">${L('点目录块下钻 · 空白处右键返回上级','Click a folder block to drill in · Right-click empty space to go up')}</span><span class="right"><button class="btn small" id="anZoomMap">${L('放大','Enlarge')}</button></span></div>
         <canvas id="treemapCanvas"></canvas>
       </div>
     </div>
@@ -101,19 +101,19 @@ window.AnalysisView = (function () {
     <div class="an-compare" id="anResidue" style="display:none"></div>
     <div class="an-bottom">
       <div class="an-panel">
-        <div class="p-head">大文件榜
-          <span class="right"><label class="check-line"><input type="checkbox" id="anBigOnly"> 只看大文件</label></span>
+        <div class="p-head">${L('大文件榜','Largest files')}
+          <span class="right"><label class="check-line"><input type="checkbox" id="anBigOnly"> ${L('只看大文件','Large files only')}</label></span>
         </div>
         <div style="padding:6px 13px;color:var(--faint);font-size:12px" id="anFilesNote"></div>
         <div class="grid-scroll"><table class="grid" id="anFiles">
-          <thead><tr><th class="nm-cell">文件名</th><th class="num">大小</th><th class="num col-opt">分配</th><th>修改时间</th><th>所在目录</th></tr></thead>
+          <thead><tr><th class="nm-cell">${L('文件名','File name')}</th><th class="num">${L('大小','Size')}</th><th class="num col-opt">${L('分配','Allocated')}</th><th>${L('修改时间','Modified')}</th><th>${L('所在目录','Folder')}</th></tr></thead>
           <tbody></tbody>
         </table></div>
       </div>
       <div class="an-panel ext-panel">
-        <div class="p-head">按扩展名</div>
+        <div class="p-head">${L('按扩展名','By extension')}</div>
         <div class="grid-scroll"><table class="grid" id="anExts">
-          <thead><tr><th>扩展名</th><th class="num">大小</th><th class="num">%</th><th class="num col-cnt">文件数</th></tr></thead>
+          <thead><tr><th>${L('扩展名','Extension')}</th><th class="num">${L('大小','Size')}</th><th class="num">%</th><th class="num col-cnt">${L('文件数','Files')}</th></tr></thead>
           <tbody></tbody>
         </table></div>
       </div>
@@ -190,23 +190,23 @@ window.AnalysisView = (function () {
     // 必有默认项；这里只把精查清单（IsReady 过滤）与会话状态分段补上——
     // 迟到、失败、被代际校验丢弃，统统无妨，不再是下拉有没有内容的命门。
     let drives = null;
-    try { drives = await withTimeout(B.call('drives.list'), 8000, '读取盘符'); } catch (_) {}
+    try { drives = await withTimeout(B.call('drives.list'), 8000, L('读取盘符','Reading drives')); } catch (_) {}
     if (drives && (!drives.drives || !drives.drives.length)) {
       // 精查回空（慢机首回枚举抖动）：留痕并重试一次；再空就沿用同步清单。
       if (window.B && B.logError) B.logError('drives-empty', new Error('drives.list 返回空清单，已自动重试一次'));
-      try { drives = await withTimeout(B.call('drives.list'), 8000, '读取盘符'); } catch (_) { drives = null; }
+      try { drives = await withTimeout(B.call('drives.list'), 8000, L('读取盘符','Reading drives')); } catch (_) { drives = null; }
       if (drives && !drives.drives) drives = null;
       if (drives && !drives.drives.length) drives = null;
     }
     if (drives && epochAlive(ep)) fillDriveOptions(drives, null);
     let cur = { hasResult: false };
-    try { cur = await withTimeout(B.call('analysis.getCurrent'), 10000, '读取分析状态'); } catch (_) {}
+    try { cur = await withTimeout(B.call('analysis.getCurrent'), 10000, L('读取分析状态','Reading analysis status')); } catch (_) {}
     if (window.B && B.stage) B.stage('[切页] 数据就绪 analysis');
     if (!epochAlive(ep)) return;
     if (drives) fillDriveOptions(drives, cur);
     if (!cur.hasResult) {
       const rt = $('#anRoute');
-      if (rt) rt.textContent = '选一个盘，点「开始分析」。管理员身份下 NTFS 盘走 MFT 直读，快得多。';
+      if (rt) rt.textContent = L('选一个盘，点「开始分析」。管理员身份下 NTFS 盘走 MFT 直读，快得多。','Pick a drive and click "Start analysis". As administrator, NTFS drives are read directly via the MFT — much faster.');
       return;
     }
     applyState(cur);
@@ -230,7 +230,7 @@ window.AnalysisView = (function () {
       const selEl = $('#anDrive');
       let opt = [...selEl.options].find((o) => o.value === r.path);
       if (!opt) {
-        opt = new Option(r.path + '（自定义文件夹）', r.path);
+        opt = new Option(r.path + L('（自定义文件夹）',' (custom folder)'), r.path);
         selEl.add(opt);   // 追加为正式选项（下拉里从此能直接再选它）
       }
       selEl.value = r.path;
@@ -255,8 +255,8 @@ window.AnalysisView = (function () {
     const custom = curDrive && !list.some((d) => d.name === curDrive) ? curDrive : null;
     const prevSel = selEl.value || A._lastDriveSel || '';
     selEl.innerHTML =
-      list.map((d) => `<option value="${esc(d.name)}">${esc(d.name)}${d.isSystem ? '（系统盘）' : ''}</option>`).join('') +
-      (custom ? `<option value="${esc(custom)}">${esc(custom)}（自定义文件夹）</option>` : '');
+      list.map((d) => `<option value="${esc(d.name)}">${esc(d.name)}${d.isSystem ? L('（系统盘）',' (system drive)') : ''}</option>`).join('') +
+      (custom ? `<option value="${esc(custom)}">${esc(custom)}${L('（自定义文件夹）',' (custom folder)')}</option>` : '');
     const names = list.map((d) => d.name); if (custom) names.push(custom);
     const sysName = (list.find((d) => d.isSystem) || {}).name;
     let chosen = '';
@@ -284,8 +284,8 @@ window.AnalysisView = (function () {
     if (!view) return;
     view.classList.toggle('zoom-dirs', kind === 'dirs');
     view.classList.toggle('zoom-map', kind === 'map');
-    const zd = $('#anZoomDirs'); if (zd) zd.textContent = kind === 'dirs' ? '还原' : '放大';
-    const zm = $('#anZoomMap'); if (zm) zm.textContent = kind === 'map' ? '还原' : '放大';
+    const zd = $('#anZoomDirs'); if (zd) zd.textContent = kind === 'dirs' ? L('还原','Restore') : L('放大','Enlarge');
+    const zm = $('#anZoomMap'); if (zm) zm.textContent = kind === 'map' ? L('还原','Restore') : L('放大','Enlarge');
     if (window.B && B.stage) {
       if (kind) B.stage(`[放大] ${kind === 'dirs' ? '目录占用' : '占用图'} 进入`);
       else if (prev) B.stage(`[放大] ${prev === 'dirs' ? '目录占用' : '占用图'} 还原`);
@@ -318,14 +318,14 @@ window.AnalysisView = (function () {
       // 未选守卫（v0.3.7.6）：没有有效目标时只给人话提示、直接返回，绝不
       // 调用引擎——旧版把空串一路喂到 DriveInfo，英文 ArgumentException
       // 原文（Parameter 'driveName'）直接弹到用户脸上。
-      toast('先选一个文件夹再开始分析。');
-      const rt0 = $('#anRoute'); if (rt0) rt0.textContent = '还没有选要分析的位置。';
+      toast(L('先选一个文件夹再开始分析。','Pick a folder first, then start the analysis.'));
+      const rt0 = $('#anRoute'); if (rt0) rt0.textContent = L('还没有选要分析的位置。','No location selected yet.');
       return;
     }
     A.analyzing = true;
     $('#anStart').disabled = true;
     $('#anCancel').style.display = '';
-    $('#anRoute').textContent = '正在分析 ' + drive + ' …（大盘可能要一会儿）';
+    $('#anRoute').textContent = L('正在分析 ','Analyzing ') + drive + L(' …（大盘可能要一会儿）',' … (a large drive may take a while)');
     try {
       const st = await B.call('analysis.start', { drive });
       // 分析期间用户可以切走（导航没锁）：结果已在宿主会话里，下次进页
@@ -338,11 +338,11 @@ window.AnalysisView = (function () {
       loadRegrowth();
       loadCompare();
       loadResidue();
-      toast('分析完成。');
+      toast(L('分析完成。','Analysis complete.'));
     } catch (e) {
       if (epochAlive(A._epoch)) {
-        if (e.message !== '已取消。') toast('分析出错：' + e.message);
-        const rt = $('#anRoute'); if (rt) rt.textContent = '分析未完成。';
+        if (e.message !== '已取消。') toast(L('分析出错：','Analysis failed: ') + e.message);
+        const rt = $('#anRoute'); if (rt) rt.textContent = L('分析未完成。','Analysis did not finish.');
       }
     } finally {
       A.analyzing = false;
@@ -352,13 +352,13 @@ window.AnalysisView = (function () {
   }
 
   async function exportReport() {
-    if (!A.state || !A.state.hasResult) { toast('先完成一次分析。'); return; }
+    if (!A.state || !A.state.hasResult) { toast(L('先完成一次分析。','Run an analysis first.')); return; }
     // AI 可读报告（v0.2.3）：落盘前先把丑话说清——保存到自选位置、内容含路径
     // 与大小、外发前自行检查；脱敏状态按工具栏开关如实告知。
     const redact = $('#anRedact') ? $('#anRedact').checked : true;
     const ok = await showModal({
-      title: '导出 AI 分析报告', iconName: 'export', okText: '选保存位置',
-      body: `报告将保存到你接下来选的位置（文件名带日期）。\n\n这份报告是给 AI 看的：里面有各文件夹和大文件的路径、大小。发给 AI 之前，请自己先检查一遍内容。\n\n用户名脱敏：${redact ? '开着——路径里的用户名会换成 <用户>' : '已关——路径里会带你的真实用户名'}。`
+      title: L('导出 AI 分析报告','Export AI analysis report'), iconName: 'export', okText: L('选保存位置','Choose save location'),
+      body: L('报告将保存到你接下来选的位置（文件名带日期）。','The report will be saved to the location you pick next (the file name includes the date).') + `\n\n` + L('这份报告是给 AI 看的：里面有各文件夹和大文件的路径、大小。发给 AI 之前，请自己先检查一遍内容。','This report is meant for an AI: it contains the paths and sizes of folders and large files. Check its contents yourself before sending it to an AI.') + `\n\n` + L('用户名脱敏：','Username redaction: ') + (redact ? L('开着——路径里的用户名会换成 <用户>','On — the username in paths will be replaced with <用户>') : L('已关——路径里会带你的真实用户名','Off — paths will contain your real username')) + L('。','.')
     });
     if (!ok) return;
     try {
@@ -366,8 +366,8 @@ window.AnalysisView = (function () {
       // 导出完成要把「拿去怎么用」说清（v0.2.6 用户点名）：光告诉存哪儿不够，
       // 三步用法＋「文件开头写好了问法」一并交代，用户照着做就能拿到分析。
       if (r.saved) await showModal({
-        title: '报告已导出，拿去问 AI', iconName: 'export', okText: '知道了', cancelText: '关闭',
-        body: `报告已存到：\n${r.path}\n\n怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会告诉你：什么在占地方、哪些能安全清理、哪些绝对不要手删。`
+        title: L('报告已导出，拿去问 AI','Report exported — go ask an AI'), iconName: 'export', okText: L('知道了','Got it'), cancelText: L('关闭','Close'),
+        body: L('报告已存到：','The report was saved to:') + `\n${r.path}\n\n` + L('怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会告诉你：什么在占地方、哪些能安全清理、哪些绝对不要手删。','How to use it (the question is already written at the top of the file — just send it):\n1. Open your usual AI, e.g. ChatGPT, DeepSeek or Doubao;\n2. Send it this file (if you cannot send files, open the file, select all, copy and paste it);\n3. It will tell you what is taking up space, what can be cleaned safely, and what you must never delete by hand.')
       });
     }
     catch (e) { toast(e.message); }
@@ -379,15 +379,15 @@ window.AnalysisView = (function () {
   async function exportItemReport(path, isDir) {
     const redact = $('#anRedact') ? $('#anRedact').checked : true;
     const ok = await showModal({
-      title: '导出单项 AI 分析报告', iconName: 'export', okText: '选保存位置',
-      body: `将为这一项生成一份小报告：\n${path}\n\n报告是给 AI 看的：${isDir ? '含这一项的总大小、内部构成和最大的文件' : '含这一项的大小、类型和它所在目录的情况'}。发给 AI 之前，请自己先检查一遍内容。\n\n用户名脱敏：${redact ? '开着——路径里的用户名会换成 <用户>' : '已关——路径里会带你的真实用户名'}。`
+      title: L('导出单项 AI 分析报告','Export single-item AI report'), iconName: 'export', okText: L('选保存位置','Choose save location'),
+      body: L('将为这一项生成一份小报告：','A small report will be generated for this item:') + `\n${path}\n\n` + L('报告是给 AI 看的：','The report is meant for an AI: ') + (isDir ? L('含这一项的总大小、内部构成和最大的文件','it contains this item\'s total size, what is inside it and its largest files') : L('含这一项的大小、类型和它所在目录的情况','it contains this item\'s size, type and the state of the folder containing it')) + L('。发给 AI 之前，请自己先检查一遍内容。','. Check its contents yourself before sending it to an AI.') + `\n\n` + L('用户名脱敏：','Username redaction: ') + (redact ? L('开着——路径里的用户名会换成 <用户>','On — the username in paths will be replaced with <用户>') : L('已关——路径里会带你的真实用户名','Off — paths will contain your real username')) + L('。','.')
     });
     if (!ok) return;
     try {
       const r = await B.call('analysis.exportItem', { path, isDir, redact });
       if (r.saved) await showModal({
-        title: '报告已导出，拿去问 AI', iconName: 'export', okText: '知道了', cancelText: '关闭',
-        body: `报告已存到：\n${r.path}\n\n怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会告诉你：这一项是什么、占这么多是否正常、能不能安全清理、该怎么清。`
+        title: L('报告已导出，拿去问 AI','Report exported — go ask an AI'), iconName: 'export', okText: L('知道了','Got it'), cancelText: L('关闭','Close'),
+        body: L('报告已存到：','The report was saved to:') + `\n${r.path}\n\n` + L('怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会告诉你：这一项是什么、占这么多是否正常、能不能安全清理、该怎么清。','How to use it (the question is already written at the top of the file — just send it):\n1. Open your usual AI, e.g. ChatGPT, DeepSeek or Doubao;\n2. Send it this file (if you cannot send files, open the file, select all, copy and paste it);\n3. It will tell you what this item is, whether its size is normal, whether it can be cleaned safely, and how.')
       });
     }
     catch (e) { toast(e.message); }
@@ -407,7 +407,7 @@ window.AnalysisView = (function () {
     catch (e) {
       if (!epochAlive(ep) || !box.isConnected) return;
       box.style.display = '';
-      box.innerHTML = `<div class="cmp-hint">空间对账单这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      box.innerHTML = `<div class="cmp-hint">${L('空间对账单这次没读出来：','Space reconciliation failed to load: ')}${esc(e.message)}${L('（不影响其它功能，下次分析后会再试）',' (other features are unaffected; it will be retried after the next analysis)')}</div>`;
       if (window.B && B.logError) B.logError('analysis.ledger', e);
       return;
     }
@@ -417,15 +417,15 @@ window.AnalysisView = (function () {
     const rows = (led.lines || []).map((l) => `<tr>
         <td class="nm-cell"><span class="nm"><span>${esc(l.label)}</span></span>
           <div class="led-sub">${esc(l.what)} ${esc(l.verdict)}</div></td>
-        <td class="num">${l.isReference ? '参考' : esc(l.sizeText)}</td></tr>`).join('');
+        <td class="num">${l.isReference ? L('参考','Ref') : esc(l.sizeText)}</td></tr>`).join('');
     box.innerHTML = `
     <div class="an-panel cmp-panel">
-      <div class="p-head">空间对账单<span class="cmp-dates">${esc(led.driveText)} · 把「对不上的那一半」逐项摆出来</span>
-        <span class="right"><button class="btn small" id="ledToggle">${A.ledgerOpen ? '收起' : '展开'}</button></span></div>
+      <div class="p-head">${L('空间对账单','Space reconciliation')}<span class="cmp-dates">${esc(led.driveText)} · ${L('把「对不上的那一半」逐项摆出来','Breaking down the unexplained half, item by item')}</span>
+        <span class="right"><button class="btn small" id="ledToggle">${A.ledgerOpen ? L('收起','Collapse') : L('展开','Expand')}</button></span></div>
       <div class="cmp-body" ${A.ledgerOpen ? '' : 'style="display:none"'}>
         ${led.hasCapacity
-          ? `<div class="cmp-note">总容量 ${esc(led.capacityText)}，已用 ${esc(led.usedText)}，可用 ${esc(led.freeText)}。下面逐项拆完能对上 ${esc(led.explainedText)}，差额 ${esc(led.diffText)}。</div>`
-          : `<div class="cmp-note">这次没读到这个盘的容量与可用空间（设备可能未就绪），只把扫描到的部分逐项拆开，不下差额结论。</div>`}
+          ? `<div class="cmp-note">${L('总容量 ','Total ')}${esc(led.capacityText)}${L('，已用 ',', used ')}${esc(led.usedText)}${L('，可用 ',', free ')}${esc(led.freeText)}${L('。下面逐项拆完能对上 ','. The breakdown below accounts for ')}${esc(led.explainedText)}${L('，差额 ','; the difference is ')}${esc(led.diffText)}${L('。','.')}</div>`
+          : `<div class="cmp-note">${L('这次没读到这个盘的容量与可用空间（设备可能未就绪），只把扫描到的部分逐项拆开，不下差额结论。','The capacity and free space of this drive could not be read this time (the device may not be ready), so only the scanned part is broken down, with no verdict on the difference.')}</div>`}
         ${rows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${rows}</tbody></table></div>` : ''}
         <div class="cmp-note" style="color:var(--muted)">${esc(led.diffNote)}</div>
       </div>
@@ -448,7 +448,7 @@ window.AnalysisView = (function () {
     catch (e) {
       if (!epochAlive(ep) || !box.isConnected) return;
       box.style.display = '';
-      box.innerHTML = `<div class="cmp-hint">回涨榜这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      box.innerHTML = `<div class="cmp-hint">${L('回涨榜这次没读出来：','Regrowth failed to load: ')}${esc(e.message)}${L('（不影响其它功能，下次分析后会再试）',' (other features are unaffected; it will be retried after the next analysis)')}</div>`;
       if (window.B && B.logError) B.logError('analysis.regrowth', e);
       return;
     }
@@ -461,13 +461,13 @@ window.AnalysisView = (function () {
         <span class="cmp-delta-cell"><span class="cmp-delta up">${esc(e.deltaText)}</span></span></div>`).join('');
     box.innerHTML = `
     <div class="an-panel cmp-panel">
-      <div class="p-head">回涨榜<span class="cmp-dates">${esc(rg.baselineText)} · ${esc(rg.oldTimeText)} → ${esc(rg.newTimeText)}</span>
-        <span class="right"><button class="btn small" id="rgToggle">${A.regrowthOpen ? '收起' : '展开'}</button></span></div>
+      <div class="p-head">${L('回涨榜','Regrowth')}<span class="cmp-dates">${esc(rg.baselineText)} · ${esc(rg.oldTimeText)} → ${esc(rg.newTimeText)}</span>
+        <span class="right"><button class="btn small" id="rgToggle">${A.regrowthOpen ? L('收起','Collapse') : L('展开','Expand')}</button></span></div>
       <div class="cmp-body" ${A.regrowthOpen ? '' : 'style="display:none"'}>
-        <div class="cmp-note">这段时间净涨 ${esc(rg.totalGrewText)}${rg.freedText ? `（上次清理放掉约 ${esc(rg.freedText)}，涨回来的主要是下面这些）` : ''}。回涨不等于没清干净——多数是缓存重建、聊天回写这类「活着就会再长」的东西，逐项标了原因和处置。</div>
-        ${rg.hibernateRestored ? '<div class="cmp-note" style="color:var(--warn,#d97706)">注意：休眠文件又出现了——多半是快速启动或厂商电源管理把休眠重新打开了，处置见榜里「休眠被重新打开」那项。</div>' : ''}
+        <div class="cmp-note">${L('这段时间净涨 ','Net growth in this period: ')}${esc(rg.totalGrewText)}${rg.freedText ? L('（上次清理放掉约 ',' (the last cleanup freed about ') + esc(rg.freedText) + L('，涨回来的主要是下面这些）',', and what grew back is mostly the items below)') : ''}${L('。回涨不等于没清干净——多数是缓存重建、聊天回写这类「活着就会再长」的东西，逐项标了原因和处置。','. Regrowth does not mean the cleanup failed — most of it is caches rebuilding, chat data being written back, things that grow again just by being used. Each item is tagged with a cause and what to do about it.')}</div>
+        ${rg.hibernateRestored ? '<div class="cmp-note" style="color:var(--warn,#d97706)">' + L('注意：休眠文件又出现了——多半是快速启动或厂商电源管理把休眠重新打开了，处置见榜里「休眠被重新打开」那项。','Note: the hibernation file is back — fast startup or the vendor power management probably turned hibernation back on. See the "Hibernation turned back on" item in the list.') + '</div>' : ''}
         ${rg.note ? `<div class="cmp-note">${esc(rg.note)}</div>` : ''}
-        ${rows ? `<div class="cmp-rows">${rows}</div>` : '<div class="cmp-empty">这段时间没有净涨的项，难得。</div>'}
+        ${rows ? `<div class="cmp-rows">${rows}</div>` : '<div class="cmp-empty">' + L('这段时间没有净涨的项，难得。','Nothing grew in this period. Nice.') + '</div>'}
       </div>
     </div>`;
     const rgTgl = box.querySelector('#rgToggle');
@@ -490,7 +490,7 @@ window.AnalysisView = (function () {
       // 日志无痕，出了问题无从查起）。
       if (!epochAlive(ep) || !box.isConnected) return;
       box.style.display = '';
-      box.innerHTML = `<div class="cmp-hint">空间对比这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      box.innerHTML = `<div class="cmp-hint">${L('空间对比这次没读出来：','Space comparison failed to load: ')}${esc(e.message)}${L('（不影响其它功能，下次分析后会再试）',' (other features are unaffected; it will be retried after the next analysis)')}</div>`;
       if (window.B && B.logError) B.logError('analysis.compare', e);
       return;
     }
@@ -500,7 +500,7 @@ window.AnalysisView = (function () {
     if (!cmp || !cmp.hasCurrent) { box.style.display = 'none'; box.innerHTML = ''; return; }
     box.style.display = '';
     if (!cmp.hasPrev) {
-      box.innerHTML = `<div class="cmp-hint">空间对比：这次分析的快照已经存下了。从<strong>下次分析</strong>起，这里会列出这段时间「谁长大了」。</div>`;
+      box.innerHTML = `<div class="cmp-hint">${L('空间对比：这次分析的快照已经存下了。从','Space comparison: a snapshot of this analysis has been saved. From the ')}<strong>${L('下次分析','next analysis')}</strong>${L('起，这里会列出这段时间「谁长大了」。',' on, this section will list what grew in between.')}</div>`;
       return;
     }
     // 有数据布局（v0.3.7.4 重排）：两榜改上下堆叠、各占全宽独立成块。
@@ -510,7 +510,7 @@ window.AnalysisView = (function () {
     // 任何宽度下数值完整；两榜之间留足间距。无数据/首次状态不变。
     const rowHtml = (e, addLabel) => {
       const tag = e.kind === 'added' ? `<span class="cmp-tag add">${addLabel}</span>`
-        : e.kind === 'removed' ? '<span class="cmp-tag del">已消失</span>' : '';
+        : e.kind === 'removed' ? '<span class="cmp-tag del">' + L('已消失','Gone') + '</span>' : '';
       const cls = e.kind === 'removed' ? 'gone' : (e.delta > 0 ? 'up' : 'down');
       return `<div class="cmp-row">
         <span class="cmp-nm" title="${esc(e.path)}">${esc(e.name)}</span>
@@ -519,22 +519,22 @@ window.AnalysisView = (function () {
     };
     const listHtml = (title, list, total, addLabel) => `
       <section class="cmp-list">
-        <div class="cmp-list-h">${title}${total ? `<span class="cmp-count">共 ${total} 项有变化</span>` : ''}</div>
+        <div class="cmp-list-h">${title}${total ? `<span class="cmp-count">${total} ${L('项有变化','item(s) changed')}</span>` : ''}</div>
         ${list.length
           ? `<div class="cmp-rows">${list.map((e) => rowHtml(e, addLabel)).join('')}</div>`
-          : '<div class="cmp-empty">没有变化。</div>'}
-        ${total > list.length ? `<div class="cmp-more">按涨幅只列前 ${list.length} 项。</div>` : ''}
+          : '<div class="cmp-empty">' + L('没有变化。','No changes.') + '</div>'}
+        ${total > list.length ? `<div class="cmp-more">${L('按涨幅只列前 ','Only the top ')}${list.length} ${L('项。','by growth are listed.')}</div>` : ''}
       </section>`;
     const noChange = cmp.dirTotal === 0 && cmp.fileTotal === 0;
     box.innerHTML = `
     <div class="an-panel cmp-panel">
-      <div class="p-head">与上次对比<span class="cmp-dates">${esc(cmp.oldTimeText)} → ${esc(cmp.newTimeText)}</span>
-        <span class="right"><button class="btn small" id="cmpToggle">${A.compareOpen ? '收起' : '展开'}</button></span></div>
+      <div class="p-head">${L('与上次对比','Compared with last time')}<span class="cmp-dates">${esc(cmp.oldTimeText)} → ${esc(cmp.newTimeText)}</span>
+        <span class="right"><button class="btn small" id="cmpToggle">${A.compareOpen ? L('收起','Collapse') : L('展开','Expand')}</button></span></div>
       <div class="cmp-body" ${A.compareOpen ? '' : 'style="display:none"'}>
         ${cmp.routeNote ? `<div class="cmp-note">${esc(cmp.routeNote)}</div>` : ''}
         ${noChange
-          ? '<div class="cmp-empty" style="padding:4px 0">这段时间，文件夹和大文件都没有大小变化。</div>'
-          : `<div class="cmp-lists">${listHtml('文件夹 · 谁长大了', cmp.dirs, cmp.dirTotal, '新增')}${listHtml('大文件 · 谁长大了', cmp.files, cmp.fileTotal, '新上榜')}</div>`}
+          ? '<div class="cmp-empty" style="padding:4px 0">' + L('这段时间，文件夹和大文件都没有大小变化。','No folders or large files changed size in this period.') + '</div>'
+          : `<div class="cmp-lists">${listHtml(L('文件夹 · 谁长大了','Folders · What grew'), cmp.dirs, cmp.dirTotal, L('新增','New'))}${listHtml(L('大文件 · 谁长大了','Large files · What grew'), cmp.files, cmp.fileTotal, L('新上榜','New entry'))}</div>`}
       </div>
     </div>`;
     // 展开钮在 box 子树里 scoped 查（不再现查全文档）：元素与写入目标同属
@@ -558,7 +558,7 @@ window.AnalysisView = (function () {
       // 失败隔离（v0.3.7.3）：同 loadCompare——节内错误态＋留痕，不静默、不拖整页。
       if (!epochAlive(ep) || !box.isConnected) return;
       box.style.display = '';
-      box.innerHTML = `<div class="cmp-hint">已删文件残留这次没读出来：${esc(e.message)}（不影响其它功能，下次分析后会再试）</div>`;
+      box.innerHTML = `<div class="cmp-hint">${L('已删文件残留这次没读出来：','Deleted-file residue failed to load: ')}${esc(e.message)}${L('（不影响其它功能，下次分析后会再试）',' (other features are unaffected; it will be retried after the next analysis)')}</div>`;
       if (window.B && B.logError) B.logError('analysis.residue', e);
       return;
     }
@@ -570,15 +570,15 @@ window.AnalysisView = (function () {
     box.style.display = '';
     const rows = (r.dirs || []).map((d) => `<tr>
         <td class="nm-cell"><span class="nm"><span title="${esc(d.path)}">${esc(d.path)}</span></span></td>
-        <td class="cmp-trans">${d.fileCount} 个文件</td>
+        <td class="cmp-trans">${d.fileCount} ${L('个文件','file(s)')}</td>
         <td class="num">${esc(d.sizeText)}</td></tr>`).join('');
     box.innerHTML = `
     <div class="an-panel cmp-panel">
-      <div class="p-head">已删文件残留<span class="cmp-dates">只读盘点 · 来自主文件表（MFT）记录</span>
-        <span class="right"><button class="btn small" id="resToggle">${A.residueOpen ? '收起' : '展开'}</button></span></div>
+      <div class="p-head">${L('已删文件残留','Deleted-file residue')}<span class="cmp-dates">${L('只读盘点 · 来自主文件表（MFT）记录','Read-only inventory · From Master File Table (MFT) records')}</span>
+        <span class="right"><button class="btn small" id="resToggle">${A.residueOpen ? L('收起','Collapse') : L('展开','Expand')}</button></span></div>
       <div class="cmp-body" ${A.residueOpen ? '' : 'style="display:none"'}>
-        <div class="cmp-note" style="color:var(--muted)">文件被删掉后，它在主文件表里的记录不会立刻消失——名字、所在文件夹、大小都还留着，直到这条记录被新文件复用。下面是这次分析顺带盘点到的残留：共 ${r.totalEntries} 条（文件 ${r.fileCount} 个、文件夹 ${r.dirCount} 个），其中留有大小的合计 ${esc(r.knownSizeText)}${r.unknownSizeCount ? `；另有 ${r.unknownSizeCount} 个文件大小未知，没算进这个合计` : ''}。这些记录占的空间会由系统自己逐渐复用，不用处理，这里只是让你心里有数。</div>
-        ${rows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${rows}</tbody></table></div>` : '<div class="cmp-empty">没有可按文件夹分布的残留。</div>'}
+        <div class="cmp-note" style="color:var(--muted)">${L('文件被删掉后，它在主文件表里的记录不会立刻消失——名字、所在文件夹、大小都还留着，直到这条记录被新文件复用。下面是这次分析顺带盘点到的残留：共 ','When a file is deleted, its record in the Master File Table does not vanish right away — its name, folder and size stay until the record is reused by a new file. Here is the residue this analysis inventoried along the way: ')}${r.totalEntries} ${L('条（文件 ','record(s) in total (')}${r.fileCount} ${L('个、文件夹 ','file(s), ')}${r.dirCount} ${L('个），其中留有大小的合计 ','folder(s)); those still carrying a size add up to ')}${esc(r.knownSizeText)}${r.unknownSizeCount ? L('；另有 ','; another ') + r.unknownSizeCount + L(' 个文件大小未知，没算进这个合计',' file(s) have an unknown size and are not counted in that total') : ''}${L('。这些记录占的空间会由系统自己逐渐复用，不用处理，这里只是让你心里有数。','. The space these records occupy is reused by the system on its own — nothing to do here; this is just so you know.')}</div>
+        ${rows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${rows}</tbody></table></div>` : '<div class="cmp-empty">' + L('没有可按文件夹分布的残留。','No residue to break down by folder.') + '</div>'}
       </div>
     </div>`;
     const resTgl = box.querySelector('#resToggle');
@@ -618,7 +618,7 @@ window.AnalysisView = (function () {
   function markSort() {
     if (!A.state) return;
     $$('#anTree th[data-k]').forEach((th) => {
-      const base = { name: '文件夹', percent: '父级%', size: '大小', alloc: '分配', count: '项目（文件/夹）', time: '修改时间' }[th.dataset.k];
+      const base = { name: L('文件夹','Folder'), percent: L('父级%','% of parent'), size: L('大小','Size'), alloc: L('分配','Allocated'), count: L('项目（文件/夹）','Items (files/folders)'), time: L('修改时间','Modified') }[th.dataset.k];
       th.textContent = base + (A.state.sortKey === th.dataset.k ? (A.state.sortDesc ? ' ↓' : ' ↑') : '');
       if (th.dataset.k !== 'name' && th.dataset.k !== 'time') th.classList.add('num');
     });
@@ -688,7 +688,7 @@ window.AnalysisView = (function () {
     const tb = $('#anTree tbody');
     if (!tb) return;
     if (!A.rows.length) {
-      tb.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:22px">${A.state && A.state.hasResult ? '这个目录下面没有子目录，也没有文件。' : '还没有分析结果。'}</td></tr>`;
+      tb.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:22px">${A.state && A.state.hasResult ? L('这个目录下面没有子目录，也没有文件。','This folder has no subfolders or files.') : L('还没有分析结果。','No analysis results yet.')}</td></tr>`;
       return;
     }
     tb.innerHTML = A.rows.map((r, i) => {
@@ -708,12 +708,12 @@ window.AnalysisView = (function () {
         // 文件截断尾行（v0.2.8 防护）：直属文件太多时收起的余量，点它全量展开
         const more = r.dto;
         return `<tr data-path="${esc(more.path)}" data-i="${i}" class="more-row">
-          <td colspan="7"><span class="nm" style="padding-left:${r.depth * 17 + 13}px">还有 ${more.hidden} 个文件，点这里全部显示</span></td></tr>`;
+          <td colspan="7"><span class="nm" style="padding-left:${r.depth * 17 + 13}px">${more.hidden} ${L('个文件，点这里全部显示','more file(s) — click to show all')}</span></td></tr>`;
       }
       return `<tr data-path="${esc(d.path)}" data-i="${i}" class="${sel() && sel().path === d.path ? 'sel' : ''}">
         <td class="nm-cell"><span class="nm" style="padding-left:${r.depth * 17}px">
           ${d.hasChildren ? `<svg class="tw${r.expanded ? ' open' : ''}" data-tw="${i}"><use href="#i-chev"/></svg>` : '<span style="width:13px"></span>'}
-          <span class="d-ic" data-dpath="${esc(d.path)}">${icon(d.icon)}${d.repExePath ? `<span class="badge-ic" data-fexe="${esc(d.repExePath)}"></span>` : ''}</span><span class="lname" title="${esc(d.name)}">${esc(d.name)}</span></span></td>
+          <span class="d-ic" data-dpath="${esc(d.path)}">${icon('foldery')}${d.repExePath ? `<span class="badge-ic" data-fexe="${esc(d.repExePath)}"></span>` : ''}</span><span class="lname" title="${esc(d.name)}">${esc(d.name)}</span></span></td>
         ${pctCell(d.pct)}<td class="num">${esc(d.sizeText)}</td><td class="num col-opt">${esc(d.allocText)}</td>
         <td class="num">${esc(d.countText)}</td><td>${esc(d.timeText)}</td><td class="col-opt">${esc(d.attrs)}</td></tr>`;
     }).join('');
@@ -820,7 +820,7 @@ window.AnalysisView = (function () {
     // ext 契约（v0.2.0.4）：null ＝ 不过滤；字符串（含空串）＝ 按此扩展名过滤，
     // 空串专指无扩展名——与宿主 AnalysisFiles 的读法严格对应，不再用 '' 冒充 null。
     try { r = await B.call('analysis.files', { bigOnly: A.bigOnly, ext: A.extFilter }); }
-    catch (e) { if (window.B && B.logError) B.logError('analysis.files', e); toast('读取文件榜失败：' + e.message); return; }
+    catch (e) { if (window.B && B.logError) B.logError('analysis.files', e); toast(L('读取文件榜失败：','Failed to read the file list: ') + e.message); return; }
     if (!epochAlive(A._epoch)) return;   // 已切走：下面是现查文档的写入，过期不许碰
     A.files = r.rows;
     $('#anFilesNote').textContent = r.note;
@@ -831,7 +831,7 @@ window.AnalysisView = (function () {
         <td class="nm-cell"><span class="nm"><span class="f-ic" data-fext="${esc(f.ext)}" data-fpath="${esc(f.path)}">${icon(f.icon)}</span><span title="${esc(f.name)}">${esc(f.name)}</span><span class="f-type">${esc(f.typeName)}</span></span></td>
         <td class="num">${esc(f.sizeText)}</td><td class="num col-opt">${esc(f.allocText)}</td><td>${esc(f.timeText)}</td>
         <td title="${esc(dir)}">${esc(dir)}</td></tr>`;
-    }).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px">没有符合条件的文件。</td></tr>';
+    }).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:18px">' + L('没有符合条件的文件。','No files match.') + '</td></tr>';
     $$('tr[data-path]', tb).forEach((tr) => {
       tr.addEventListener('click', () => setSel(tr.dataset.path, false));
       tr.addEventListener('dblclick', () => B.call('node.locateInExplorer', { path: tr.dataset.path }));
@@ -843,7 +843,7 @@ window.AnalysisView = (function () {
     if (!A.state || !A.state.hasResult) return;
     let r;
     try { r = await B.call('analysis.extStats'); }
-    catch (e) { if (window.B && B.logError) B.logError('analysis.extStats', e); toast('读取扩展名统计失败：' + e.message); return; }
+    catch (e) { if (window.B && B.logError) B.logError('analysis.extStats', e); toast(L('读取扩展名统计失败：','Failed to read extension stats: ') + e.message); return; }
     if (!epochAlive(A._epoch)) return;   // 同 loadFiles：过期续体收手
     A.exts = r.rows;
     const tb = $('#anExts tbody');
@@ -852,7 +852,7 @@ window.AnalysisView = (function () {
     tb.innerHTML = A.exts.map((x) => `<tr data-extkey="${esc(x.extKey)}" class="${A.extFilter === x.extKey ? 'sel' : ''}">
       <td><span class="ext-dot" style="background:${esc(x.color)}"></span>${esc(x.ext)}<span style="color:var(--faint)"> ${esc(x.typeName)}</span></td>
       <td class="num">${esc(x.sizeText)}</td><td class="num pct-cell"><span class="pct-bar"><i style="width:${Math.min(100, Math.max(0, x.percent)).toFixed(1)}%"></i></span>${esc(x.percentText)}%</td><td class="num col-cnt">${x.count}</td></tr>`).join('')
-      || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:18px">暂无数据。</td></tr>';
+      || '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:18px">' + L('暂无数据。','No data yet.') + '</td></tr>';
     $$('tr[data-extkey]', tb).forEach((tr) => {
       tr.addEventListener('click', () => {
         const ext = tr.dataset.extkey;
@@ -925,7 +925,7 @@ window.AnalysisView = (function () {
       ctx.fillStyle = cs.getPropertyValue('--muted').trim() || '#8CA3C3';
       ctx.font = `${13 * (window.devicePixelRatio || 1)}px "PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI",sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillText('分析完成后，这里会画出当前目录的占用图', cv.width / 2, cv.height / 2);
+      ctx.fillText(L('分析完成后，这里会画出当前目录的占用图','Once the analysis finishes, the treemap for the current folder will appear here'), cv.width / 2, cv.height / 2);
       return;
     }
     const dpr = window.devicePixelRatio || 1;
@@ -965,38 +965,38 @@ window.AnalysisView = (function () {
   // 联网搜索（v0.2.3，用户提议）：不认识的文件/文件夹，右键直接搜它是什么。
   // 只把名字发给宿主（宿主再剥一遍目录），完整路径与用户名绝不出去。
   async function webSearch(engine, path) {
-    try { await B.call('web.search', { engine, name: baseName(path) }); toast('已在浏览器打开搜索。'); }
+    try { await B.call('web.search', { engine, name: baseName(path) }); toast(L('已在浏览器打开搜索。','Search opened in your browser.')); }
     catch (e) { toast(e.message); }
   }
   function searchItems(path) {
     return [
-      { label: '百度搜索（联网）', icon: 'search', action: () => webSearch('baidu', path) },
-      { label: '必应搜索（联网）', icon: 'search', action: () => webSearch('bing', path) },
-      { label: '谷歌搜索（联网）', icon: 'search', action: () => webSearch('google', path) }
+      { label: L('百度搜索（联网）','Baidu search (online)'), icon: 'search', action: () => webSearch('baidu', path) },
+      { label: L('必应搜索（联网）','Bing search (online)'), icon: 'search', action: () => webSearch('bing', path) },
+      { label: L('谷歌搜索（联网）','Google search (online)'), icon: 'search', action: () => webSearch('google', path) }
     ];
   }
   function nodeMenu(x, y, path, isDir) {
     const items = [
-      { label: isDir ? '打开（下钻）' : '打开', icon: 'open', action: () => doOpen(path, isDir) },
-      { label: '在资源管理器中打开', icon: 'folder', action: () => B.call('node.openInExplorer', { path, isDir }) },
-      { label: '定位到资源管理器', icon: 'detail', action: () => B.call('node.locateInExplorer', { path }) },
+      { label: isDir ? L('打开（下钻）','Open (drill in)') : L('打开','Open'), icon: 'open', action: () => doOpen(path, isDir) },
+      { label: L('在资源管理器中打开','Open in Explorer'), icon: 'folder', action: () => B.call('node.openInExplorer', { path, isDir }) },
+      { label: L('定位到资源管理器','Reveal in Explorer'), icon: 'detail', action: () => B.call('node.locateInExplorer', { path }) },
       { sep: true },
-      { label: '复制完整路径', icon: 'copy', action: async () => { await B.call('clipboard.setText', { text: path }); toast('路径已复制。'); } },
-      { label: '复制文件名', icon: 'copy', action: async () => { await B.call('clipboard.setText', { text: baseName(path) }); toast('文件名已复制。'); } },
+      { label: L('复制完整路径','Copy full path'), icon: 'copy', action: async () => { await B.call('clipboard.setText', { text: path }); toast(L('路径已复制。','Path copied.')); } },
+      { label: L('复制文件名','Copy file name'), icon: 'copy', action: async () => { await B.call('clipboard.setText', { text: baseName(path) }); toast(L('文件名已复制。','File name copied.')); } },
       { sep: true },
       ...searchItems(path),
-      { label: '问 AI：这是什么、能不能删', icon: 'chat', action: () => askAiNode(path, isDir) },
-      { label: '导出给 AI 分析', icon: 'export', action: () => exportItemReport(path, isDir) },
+      { label: L('问 AI：这是什么、能不能删','Ask AI: what is this, can I delete it?'), icon: 'chat', action: () => askAiNode(path, isDir) },
+      { label: L('导出给 AI 分析','Export for AI analysis'), icon: 'export', action: () => exportItemReport(path, isDir) },
       // 缩略图/图标缓存文件专属（v0.3.6）：这类 .db 里塞着一堆小图，可预览内容
       ...(!isDir && /^(thumbcache|iconcache)(_.+)?\.db$/i.test(baseName(path))
-        ? [{ label: '预览里面的图片', icon: 'image', action: () => previewCacheImages(path) }]
+        ? [{ label: L('预览里面的图片','Preview images inside'), icon: 'image', action: () => previewCacheImages(path) }]
         : []),
       { sep: true },
-      { label: '改名', icon: 'edit', action: () => doRename(path, isDir) },
-      { label: '送去清理', icon: 'send', action: () => doSendToClean(path, isDir) },
-      { label: '删除（移入隔离区）', icon: 'trash', danger: true, action: () => doDelete(path, isDir) },
+      { label: L('改名','Rename'), icon: 'edit', action: () => doRename(path, isDir) },
+      { label: L('送去清理','Send to cleanup'), icon: 'send', action: () => doSendToClean(path, isDir) },
+      { label: L('删除（移入隔离区）','Delete (move to quarantine)'), icon: 'trash', danger: true, action: () => doDelete(path, isDir) },
       { sep: true },
-      { label: '属性', icon: 'info', action: () => doProperties(path, isDir) }
+      { label: L('属性','Properties'), icon: 'info', action: () => doProperties(path, isDir) }
     ];
     showMenu(x, y, items);
   }
@@ -1006,9 +1006,9 @@ window.AnalysisView = (function () {
   async function askAiNode(path, isDir) {
     const root = $('#modalRoot');
     root.innerHTML = `<div class="modal-mask"><div class="modal wide">
-      <div class="modal-h">${icon('chat')}问 AI：${esc(baseName(path))}</div>
-      <div class="modal-b plain"><div id="aiAskBody"><div class="ai-note">正在问 AI…</div></div></div>
-      <div class="modal-f"><button class="btn primary" data-act="close">关闭</button></div>
+      <div class="modal-h">${icon('chat')}${L('问 AI：','Ask AI: ')}${esc(baseName(path))}</div>
+      <div class="modal-b plain"><div id="aiAskBody"><div class="ai-note">${L('正在问 AI…','Asking the AI…')}</div></div></div>
+      <div class="modal-f"><button class="btn primary" data-act="close">${L('关闭','Close')}</button></div>
     </div></div>`;
     const close = () => { root.innerHTML = ''; };
     $('[data-act="close"]', root).onclick = close;
@@ -1025,9 +1025,9 @@ window.AnalysisView = (function () {
   async function previewCacheImages(path) {
     const root = $('#modalRoot');
     root.innerHTML = `<div class="modal-mask"><div class="modal wide">
-      <div class="modal-h">${icon('image')}缓存内容预览：${esc(baseName(path))}</div>
-      <div class="modal-b plain"><div id="cpvBody"><div class="ai-note">正在读取这个缓存文件…</div></div></div>
-      <div class="modal-f"><button class="btn primary" data-act="close">关闭</button></div>
+      <div class="modal-h">${icon('image')}${L('缓存内容预览：','Cache preview: ')}${esc(baseName(path))}</div>
+      <div class="modal-b plain"><div id="cpvBody"><div class="ai-note">${L('正在读取这个缓存文件…','Reading this cache file…')}</div></div></div>
+      <div class="modal-f"><button class="btn primary" data-act="close">${L('关闭','Close')}</button></div>
     </div></div>`;
     const close = () => { root.innerHTML = ''; };
     $('[data-act="close"]', root).onclick = close;
@@ -1050,26 +1050,26 @@ window.AnalysisView = (function () {
   }
   async function doRename(path, isDir) {
     const name = baseName(path);
-    const nv = await promptDlg('改名', `给「${name}」起个新名字：`, name);
+    const nv = await promptDlg(L('改名','Rename'), L('给「','Enter a new name for "') + name + L('」起个新名字：','":'), name);
     if (nv == null || nv === name) return;
     // 防误删/误改（v0.2.3 第 5 项）：改名前再确认一次，完整路径与后果写清。
     const okRename = await showModal({
-      title: '确认改名', iconName: 'warn', okText: '确认改名',
-      body: `原路径：${path}\n新名字：${nv}\n\n改名之后，指向旧路径的快捷方式、程序配置可能会失效。确认改名吗？`
+      title: L('确认改名','Confirm rename'), iconName: 'warn', okText: L('确认改名','Rename'),
+      body: L('原路径：','Original path: ') + path + `\n` + L('新名字：','New name: ') + nv + `\n\n` + L('改名之后，指向旧路径的快捷方式、程序配置可能会失效。确认改名吗？','After renaming, shortcuts and program settings that point to the old path may stop working. Rename anyway?')
     });
     if (!okRename) return;
     try {
       const r = await B.call('node.rename', { path, isDir, newName: nv });
-      toast('已改名。');
+      toast(L('已改名。','Renamed.'));
       A.childCache.clear();
       if (r.state) applyState(r.state);
       await loadFilesAndExts(); refreshTreemap();
-    } catch (e) { await alertDlg('改名', e.message); if (A.state) { applyState(await B.call('analysis.getCurrent')); await loadFilesAndExts(); } }
+    } catch (e) { await alertDlg(L('改名','Rename'), e.message); if (A.state) { applyState(await B.call('analysis.getCurrent')); await loadFilesAndExts(); } }
   }
   async function doDelete(path, isDir) {
     let prev;
     try { prev = await B.call('node.deletePreview', { path, isDir }); }
-    catch (e) { await alertDlg('删除', e.message); return; }
+    catch (e) { await alertDlg(L('删除','Delete'), e.message); return; }
     if (prev.removedFromModel) {
       toast(prev.message);
       A.childCache.clear();
@@ -1079,35 +1079,40 @@ window.AnalysisView = (function () {
     }
     // 防误删确认（v0.2.3 第 5 项）：完整路径＋文件数与大小＋后果（移入隔离区、
     // 保留期内可恢复）三件套写全，再附预览里的跳过说明（如有）。
-    const ni = (prev.message || '').indexOf('注：');
-    const extra = ni >= 0 ? '\n\n' + prev.message.slice(ni) : '';
-    const body = `路径：${prev.path || path}\n共 ${prev.count} 个文件 · ${prev.totalText}\n\n删除＝把这些文件移入隔离区，保留 ${prev.retentionDays} 天，期间可以在「隔离区」页随时还原。${extra}`;
-    const ok = await showModal({ title: '删除（移入隔离区）', iconName: 'warn', body, okText: '移入隔离区', cancelText: '取消' });
+    // 宿主预览报文的跳过说明后缀：中文以「注：」起头、英文以「Note: 」起头
+    // （宿主按界面语言发，两种标记都认；v0.3.9.0 双语同步）
+    const _msg = prev.message || '';
+    const niZh = _msg.indexOf('注：');
+    const niEn = _msg.indexOf('Note: ');
+    const ni = niZh >= 0 ? niZh : niEn;
+    const extra = ni >= 0 ? '\n\n' + _msg.slice(ni) : '';
+    const body = L('路径：','Path: ') + (prev.path || path) + `\n` + prev.count + L(' 个文件 · ',' file(s) in total · ') + prev.totalText + `\n\n` + L('删除＝把这些文件移入隔离区，保留 ','Deleting moves these files into quarantine, where they are kept for ') + prev.retentionDays + L(' 天，期间可以在「隔离区」页随时还原。',' days and can be restored from the Quarantine page at any time.') + extra;
+    const ok = await showModal({ title: L('删除（移入隔离区）','Delete (move to quarantine)'), iconName: 'warn', body, okText: L('移入隔离区','Move to quarantine'), cancelText: L('取消','Cancel') });
     if (!ok) return;
     try {
       const r = await B.call('node.deleteCommit', { token: prev.token });
-      toast(`已移入隔离区：${r.moved} 个文件${r.failed ? `，${r.failed} 个失败` : ''}。`);
+      toast(L('已移入隔离区：','Moved to quarantine: ') + r.moved + L(' 个文件',' file(s)') + (r.failed ? L('，',' , ') + r.failed + L(' 个失败',' failed') : '') + L('。','.'));
       A.childCache.clear();
       if (r.state) applyState(r.state);
       await loadFilesAndExts(); refreshTreemap();
-    } catch (e) { await alertDlg('删除', e.message); }
+    } catch (e) { await alertDlg(L('删除','Delete'), e.message); }
   }
   async function doSendToClean(path, isDir) {
     // 防误删（v0.2.3 第 5 项）：送去清理也要确认，路径与后续流程写清。
     const ok = await showModal({
-      title: '送去清理', iconName: 'warn', okText: '送去清理',
-      body: `将把这一项送到首页的清理列表：\n${path}\n\n送去之后，还需要在首页勾选并走一遍清理确认，届时文件会移入隔离区（保留期内可还原）。确认送去吗？`
+      title: L('送去清理','Send to cleanup'), iconName: 'warn', okText: L('送去清理','Send to cleanup'),
+      body: L('将把这一项送到首页的清理列表：','This item will be sent to the cleanup list on the Home page:') + `\n${path}\n\n` + L('送去之后，还需要在首页勾选并走一遍清理确认，届时文件会移入隔离区（保留期内可还原）。确认送去吗？','After that, you still need to check it on the Home page and go through the cleanup confirmation; the files will then be moved to quarantine (restorable while retained). Send it?')
     });
     if (!ok) return;
     try {
       await B.call('node.sendToClean', { path, isDir });
-      toast('已送到首页清理列表，回到首页勾选确认后即可清理。');
-    } catch (e) { await alertDlg('送去清理', e.message); }
+      toast(L('已送到首页清理列表，回到首页勾选确认后即可清理。','Sent to the Home cleanup list. Go back to Home, check it and confirm to clean it.'));
+    } catch (e) { await alertDlg(L('送去清理','Send to cleanup'), e.message); }
   }
   async function doProperties(path, isDir) {
     try {
       const r = await B.call('node.properties', { path, isDir });
-      if (!r.shown) await showModal({ title: '属性', body: r.infoText, okText: '关闭', cancelText: '关闭' });
+      if (!r.shown) await showModal({ title: L('属性','Properties'), body: r.infoText, okText: L('关闭','Close'), cancelText: L('关闭','Close') });
     } catch (e) { toast(e.message); }
   }
 

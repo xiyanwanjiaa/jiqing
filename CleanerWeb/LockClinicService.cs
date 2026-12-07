@@ -86,7 +86,7 @@ public static class LockClinicService
                 int pid = info.Process.DwProcessId;
                 if (name.Length == 0 && pid > 0)
                 {
-                    try { name = System.Diagnostics.Process.GetProcessById(pid).ProcessName + ".exe"; } catch { name = $"进程 {pid}"; }
+                    try { name = System.Diagnostics.Process.GetProcessById(pid).ProcessName + ".exe"; } catch { name = Loc.T($"进程 {pid}", $"Process {pid}"); }
                 }
                 lockers.Add(new LockingProcessInfo
                 {
@@ -140,7 +140,7 @@ public static class LockClinicService
     public static ClinicDto Diagnose(string path)
     {
         path = (path ?? "").Trim().Trim('"');
-        if (path.Length == 0) throw new Exception("先填一个删不掉的文件或文件夹路径，或用右边的按钮选。");
+        if (path.Length == 0) throw new Exception(Loc.T("先填一个删不掉的文件或文件夹路径，或用右边的按钮选。", "Enter the path of a file or folder you cannot delete, or pick one with the button on the right."));
         var facts = new LockProbeFacts();
         bool isDir = Directory.Exists(path);
         bool isFile = File.Exists(path);
@@ -159,6 +159,11 @@ public static class LockClinicService
         }
         else diagnosis = LockClinic.Diagnose(facts);
         StartupLog.Stage($"[会诊] {path} → {diagnosis.Category}（占用 {lockers.Count} 个，探查失败 {facts.ProbeFailed}）");
+        // 双语（v0.3.9.0）：判定逻辑仍走引擎 Diagnose（分类/可否隔离不许两处漂移）；
+        // 英文模式下文案按同一 facts 在宿主侧重组，中文模式用引擎原文。
+        var (title, explanation, steps) = Loc.En
+            ? ClinicTextEn(facts, diagnosis)
+            : (diagnosis.Title, diagnosis.Explanation, diagnosis.Steps);
         return new ClinicDto
         {
             Path = path,
@@ -172,12 +177,84 @@ public static class LockClinicService
                 LockCategory.OwnerAnomaly => "owner",
                 _ => "unknown"
             },
-            Title = diagnosis.Title,
-            Explanation = diagnosis.Explanation,
-            Steps = diagnosis.Steps,
+            Title = title,
+            Explanation = explanation,
+            Steps = steps,
             CanTryQuarantine = diagnosis.CanTryQuarantine,
             Lockers = lockers.Select(p => p.Name).Where(n => n.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Take(5).ToList()
+        };
+    }
+
+    /// <summary>英文会诊文案（v0.3.9.0）：与引擎 LockClinic.Diagnose 的分支
+    /// 一一对应（NotFound / Explorer / Service / App / Owner / Unknown /
+    /// NotLocked），事实输入同一份 facts；引擎分支若增改，这里必须同步。</summary>
+    private static (string Title, string Explanation, List<string> Steps) ClinicTextEn(
+        LockProbeFacts f, LockDiagnosis d)
+    {
+        bool ownerAnomaly = f.OwnerSid != null && !f.OwnerResolvable && !f.OwnerIsCurrentUser && !f.OwnerIsAdminsOrSystem;
+        string ownerNote = ownerAnomaly
+            ? " One more thing: the owner of this file is an old account that no longer resolves (most likely left over from before a Windows reinstall). Even with nothing locking it, permissions may still block you — see the permission steps below."
+            : "";
+        var names = string.Join(", ", f.Lockers.Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).Take(5));
+        string suffix = names.Length == 0 ? "" : $" ({names})";
+        return d.Category switch
+        {
+            LockCategory.NotFound => (
+                "This path no longer exists",
+                "The target is not on disk anymore — it may already have been deleted, moved or renamed. What you wanted to handle is most likely already handled; refresh File Explorer to confirm.",
+                new List<string> { "Refresh in File Explorer (F5) to confirm it is really gone — then this is settled." }),
+            LockCategory.LockedByExplorer => (
+                "Held by File Explorer",
+                $"The holder is File Explorer (explorer.exe){suffix}. Usually a context-menu extension, the preview pane or the thumbnail cache is holding it — this happens even with no program open." + ownerNote,
+                new List<string>
+                {
+                    "Close File Explorer's preview pane and details pane, then try deleting again.",
+                    "Still stuck: in Task Manager find 'Windows Explorer', right-click → Restart (the desktop and taskbar will flicker — that is normal), then delete.",
+                    "Still no: use 'Move to quarantine' below and let JiQing try; failing that, restart the computer and delete it before opening anything."
+                }),
+            LockCategory.LockedByService => (
+                "Held by a system service",
+                $"A system service process is among the holders{suffix}. Files held by services cannot be released by closing windows, and force-killing the process can destabilize the system — JiQing does not do that." + ownerNote,
+                new List<string>
+                {
+                    "Restart the computer and delete it first thing after boot, before the service grabs it again.",
+                    "If you know which app's service it is, exit that app (tray icon → Exit) or stop its service in Services, then delete.",
+                    "Last resort: delete it in Safe Mode (Settings → System → Recovery → Advanced startup, then Troubleshoot → Startup Settings → Safe Mode)."
+                }),
+            LockCategory.LockedByApp => (
+                "Held by a running program",
+                $"Holders: {names}. The file is open in these programs, and Windows does not allow deleting open files — this is not a permission problem; just wait for them to let go." + ownerNote,
+                new List<string>
+                {
+                    "Close the programs above normally (check the tray for background processes), then delete again.",
+                    "If it is still held after closing, confirm in Task Manager that the process has really exited, then delete.",
+                    "In a hurry: use 'Move to quarantine' below and let JiQing try (while the program is open it will most likely fail — close it and retry)."
+                }),
+            LockCategory.OwnerAnomaly => (
+                "Owned by an old account from before a reinstall",
+                "Nothing is locking it, but its owner is an account SID that no longer exists (a classic leftover of reinstalling Windows or switching accounts). You currently have no rights over it, so it will not delete — the file is not broken; the permission ledger just does not add up.",
+                new List<string>
+                {
+                    "Proper fix: right-click it → Properties → Security → Advanced, change the owner to your current account, then delete. JiQing only points out the problem and does not change permissions for you (ACL changes are irreversible and a mistake can break the system's own access too).",
+                    "Simpler: restart into Safe Mode — the administrator account can usually delete such files directly.",
+                    "Or try 'Move to quarantine' below first: if it moves, you are done; if not, use the two steps above."
+                }),
+            LockCategory.Unknown => (
+                "Could not pin it down this time",
+                "The lock query (the system's Restart Manager) could not complete this time, so JiQing draws no conclusion — finding nothing is not proof that nothing is holding it. Retry once, or just try the action below.",
+                new List<string>
+                {
+                    "Run the diagnosis again.",
+                    "Use 'Move to quarantine' and let JiQing actually try: if it moves, nothing was locking it; if not, the error will say what blocked it."
+                }),
+            _ => (
+                "Not locked right now — safe to handle",
+                "No program is holding it and the owner looks normal. The earlier failure was probably a momentary lock (a program had just closed, the system had just let go) that has since cleared.",
+                new List<string>
+                {
+                    "Delete it in File Explorer, or use 'Move to quarantine' below (quarantine first, restorable within the retention period — steadier than deleting outright)."
+                }),
         };
     }
 
@@ -190,12 +267,12 @@ public static class LockClinicService
     {
         path = (path ?? "").Trim().Trim('"');
         bool isDir = Directory.Exists(path);
-        if (!isDir && !File.Exists(path)) throw new Exception("这个路径已经不存在了，不用处理。");
+        if (!isDir && !File.Exists(path)) throw new Exception(Loc.T("这个路径已经不存在了，不用处理。", "This path no longer exists — nothing to handle."));
         var root = Path.GetPathRoot(PathSafety.Normalize(path));
         if (root != null && string.Equals(PathSafety.Normalize(path).TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-            throw new Exception("盘根目录不能整体处理。");
+            throw new Exception(Loc.T("盘根目录不能整体处理。", "A drive root cannot be handled as a whole."));
         if (PathSafety.IsBlacklisted(path, out var reason))
-            throw new Exception($"这个路径在硬保护名单里，不能动：{reason}");
+            throw new Exception(Loc.T($"这个路径在硬保护名单里，不能动：{reason}", $"This path is on the hard-protection list and must not be touched: {reason}"));
 
         var hits = new List<FileHit>();
         if (isDir)
@@ -209,22 +286,22 @@ public static class LockClinicService
             {
                 var final = PathSafety.GetFinalPath(path);
                 if (final == null || PathSafety.IsBlacklisted(final, out _))
-                    throw new Exception("这个文件是一个链接，它的实际指向无法确认或命中黑名单保护，已拒绝处理。");
+                    throw new Exception(Loc.T("这个文件是一个链接，它的实际指向无法确认或命中黑名单保护，已拒绝处理。", "This file is a link whose real target cannot be confirmed or is blacklist-protected — handling refused."));
             }
             var fi = new FileInfo(path);
             hits.Add(new FileHit { Path = path, Size = fi.Length, LastWriteUtc = fi.LastWriteTimeUtc });
         }
-        if (hits.Count == 0) throw new Exception("这个目标下没有可移动的文件（可能全是空目录）。");
+        if (hits.Count == 0) throw new Exception(Loc.T("这个目标下没有可移动的文件（可能全是空目录）。", "There are no movable files under this target (it may be all empty folders)."));
 
-        var batch = WebState.Quarantine.CreateBatch("删不掉会诊");
+        var batch = WebState.Quarantine.CreateBatch(Loc.T("删不掉会诊", "Undeletable diagnosis"));
         var outcome = WebState.Quarantine.MoveIn(batch,
-            hits.Select(h => (h.Path, "manual.clinic", "删不掉会诊")));
+            hits.Select(h => (h.Path, "manual.clinic", Loc.T("删不掉会诊", "Undeletable diagnosis"))));
         if (outcome.Moved == 0)
         {
             try { WebState.Quarantine.Purge(batch); } catch { }
             StartupLog.RawCleanErrors(outcome.Errors);
-            return (false, "一个都没移走：" + CleanErrorClassifier.Summarize(outcome.Errors) +
-                           "。多半还被占着——先按会诊步骤把占用放开，再回来试。");
+            return (false, Loc.T("一个都没移走：", "Not a single file could be moved: ") + CleanErrorClassifier.Summarize(outcome.Errors) +
+                           Loc.T("。多半还被占着——先按会诊步骤把占用放开，再回来试。", ". It is most likely still held — release the lock following the diagnosis steps, then try again."));
         }
         WebState.History.Append(new HistoryStore.Record
         {
@@ -234,14 +311,15 @@ public static class LockClinicService
             Bytes = hits.Where(h => !File.Exists(h.Path)).Sum(h => h.Size),
             BatchId = batch.BatchId
         });
-        string msg = $"已把 {outcome.Moved} 个文件移入隔离区（保留 {WebState.Settings.RetentionDays} 天，期间能在「隔离区」页还原）。";
+        string msg = Loc.T($"已把 {outcome.Moved} 个文件移入隔离区（保留 {WebState.Settings.RetentionDays} 天，期间能在「隔离区」页还原）。", $"Moved {outcome.Moved} file(s) into quarantine (kept {WebState.Settings.RetentionDays} days, restorable on the Quarantine page).");
         if (outcome.Failed > 0)
         {
             StartupLog.RawCleanErrors(outcome.Errors);
-            msg += $"另有 {outcome.Failed} 个没移走（{CleanErrorClassifier.Summarize(outcome.Errors)}），按会诊步骤处理后可再试。";
+            msg += Loc.T($"另有 {outcome.Failed} 个没移走（{CleanErrorClassifier.Summarize(outcome.Errors)}），按会诊步骤处理后可再试。", $"{outcome.Failed} more could not be moved ({CleanErrorClassifier.Summarize(outcome.Errors)}) — follow the diagnosis steps, then try again.");
         }
         if (isDir && Directory.Exists(path))
-            msg += "文件夹本身还留着（可能正被资源管理器开着，或里面还有没移走的文件），里面的文件处理完后它通常就能删了。";
+            msg += Loc.T("文件夹本身还留着（可能正被资源管理器开着，或里面还有没移走的文件），里面的文件处理完后它通常就能删了。",
+                "The folder itself is still there (File Explorer may have it open, or files that could not be moved remain inside) — once its contents are handled, it can usually be deleted.");
         return (true, msg);
     }
 }

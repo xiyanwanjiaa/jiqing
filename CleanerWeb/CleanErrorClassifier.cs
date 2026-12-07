@@ -48,10 +48,10 @@ public static class CleanErrorClassifier
                 default: other++; break;
             }
         var parts = new List<string>();
-        if (locked > 0) parts.Add($"{locked} 个被占用已跳过");
-        if (denied > 0) parts.Add($"{denied} 个没有权限");
-        if (missing > 0) parts.Add($"{missing} 个已不存在");
-        if (other > 0) parts.Add($"{other} 个其他原因（详情见诊断日志）");
-        return string.Join("；", parts);
+        if (locked > 0) parts.Add(Loc.T($"{locked} 个被占用已跳过", $"{locked} skipped (in use)"));
+        if (denied > 0) parts.Add(Loc.T($"{denied} 个没有权限", $"{denied} without permission"));
+        if (missing > 0) parts.Add(Loc.T($"{missing} 个已不存在", $"{missing} already gone"));
+        if (other > 0) parts.Add(Loc.T($"{other} 个其他原因（详情见诊断日志）", $"{other} for other reasons (see the diagnostic log)"));
+        return string.Join(Loc.T("；", "; "), parts);
     }
 }

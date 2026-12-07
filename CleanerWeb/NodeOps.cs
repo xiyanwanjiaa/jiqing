@@ -50,7 +50,7 @@ public static class NodeOps
         var root = Path.GetPathRoot(path);
         if (root != null && PathSafety.Normalize(path).Equals(PathSafety.Normalize(root), StringComparison.OrdinalIgnoreCase))
         {
-            reason = "盘符根目录不能改名或删除";
+            reason = Loc.T("盘符根目录不能改名或删除", "A drive root cannot be renamed or deleted");
             return true;
         }
         if (isDir)
@@ -59,7 +59,7 @@ public static class NodeOps
             {
                 if (PathSafety.IsWithin(pre, path))
                 {
-                    reason = $"该目录包含受保护的系统目录 {pre}";
+                    reason = Loc.T($"该目录包含受保护的系统目录 {pre}", $"This folder contains the protected system folder {pre}");
                     return true;
                 }
             }
@@ -72,15 +72,15 @@ public static class NodeOps
     public static bool ValidateNewName(string newName, out string error)
     {
         error = "";
-        if (string.IsNullOrWhiteSpace(newName)) { error = "名称不能为空。"; return false; }
-        if (newName != newName.Trim()) { error = "名称首尾不能有空格。"; return false; }
-        if (newName.EndsWith('.')) { error = "名称不能以点结尾。"; return false; }
-        if (newName is "." or "..") { error = "名称不合法。"; return false; }
+        if (string.IsNullOrWhiteSpace(newName)) { error = Loc.T("名称不能为空。", "The name cannot be empty."); return false; }
+        if (newName != newName.Trim()) { error = Loc.T("名称首尾不能有空格。", "The name cannot start or end with a space."); return false; }
+        if (newName.EndsWith('.')) { error = Loc.T("名称不能以点结尾。", "The name cannot end with a dot."); return false; }
+        if (newName is "." or "..") { error = Loc.T("名称不合法。", "That name is not valid."); return false; }
         var bad = newName.IndexOfAny(Path.GetInvalidFileNameChars());
-        if (bad >= 0) { error = $"名称包含非法字符「{newName[bad]}」。"; return false; }
+        if (bad >= 0) { error = Loc.T($"名称包含非法字符「{newName[bad]}」。", $"The name contains the invalid character '{newName[bad]}'."); return false; }
         var stem = newName.Split('.')[0];
         string[] reserved = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
-        if (reserved.Contains(stem, StringComparer.OrdinalIgnoreCase)) { error = $"「{stem}」是系统保留名，不能用。"; return false; }
+        if (reserved.Contains(stem, StringComparer.OrdinalIgnoreCase)) { error = Loc.T($"「{stem}」是系统保留名，不能用。", $"'{stem}' is a reserved system name and cannot be used."); return false; }
         return true;
     }
 
@@ -101,27 +101,27 @@ public static class NodeOps
     /// <summary>自绘信息面板文本（模型数据拼版），与 WPF 版 BuildInfoText 逐行一致。</summary>
     public static string BuildInfoText(NodeTarget t)
     {
-        var lines = new List<string> { $"路径：{t.FullPath}", $"类型：{(t.IsDir ? "文件夹" : "文件")}" };
+        var lines = new List<string> { Loc.T($"路径：{t.FullPath}", $"Path: {t.FullPath}"), Loc.T($"类型：{(t.IsDir ? "文件夹" : "文件")}", $"Type: {(t.IsDir ? "Folder" : "File")}") };
         if (t.Dir is { } d)
         {
-            lines.Add($"大小：{Format.Bytes(d.TotalSize)}");
-            lines.Add($"分配：{Format.Bytes(d.TotalAllocated)}");
-            lines.Add($"包含：{d.FileCount} 个文件、{d.DirCount} 个文件夹");
-            if (d.LastWriteUtc != DateTime.MinValue) lines.Add($"修改时间：{d.LastWriteUtc.ToLocalTime():yyyy-MM-dd HH:mm}");
-            if (!string.IsNullOrEmpty(d.Attributes)) lines.Add($"属性：{d.Attributes}");
+            lines.Add(Loc.T($"大小：{Format.Bytes(d.TotalSize)}", $"Size: {Format.Bytes(d.TotalSize)}"));
+            lines.Add(Loc.T($"分配：{Format.Bytes(d.TotalAllocated)}", $"Allocated: {Format.Bytes(d.TotalAllocated)}"));
+            lines.Add(Loc.T($"包含：{d.FileCount} 个文件、{d.DirCount} 个文件夹", $"Contains: {d.FileCount} files, {d.DirCount} folders"));
+            if (d.LastWriteUtc != DateTime.MinValue) lines.Add(Loc.T($"修改时间：{d.LastWriteUtc.ToLocalTime():yyyy-MM-dd HH:mm}", $"Modified: {d.LastWriteUtc.ToLocalTime():yyyy-MM-dd HH:mm}"));
+            if (!string.IsNullOrEmpty(d.Attributes)) lines.Add(Loc.T($"属性：{d.Attributes}", $"Attributes: {d.Attributes}"));
         }
         else if (t.File is { } f)
         {
-            lines.Add($"大小：{Format.Bytes(f.Size)}");
-            lines.Add($"分配：{Format.Bytes(f.Allocated)}");
-            if (f.LastWriteUtc != DateTime.MinValue) lines.Add($"修改时间：{f.LastWriteUtc.ToLocalTime():yyyy-MM-dd HH:mm}");
+            lines.Add(Loc.T($"大小：{Format.Bytes(f.Size)}", $"Size: {Format.Bytes(f.Size)}"));
+            lines.Add(Loc.T($"分配：{Format.Bytes(f.Allocated)}", $"Allocated: {Format.Bytes(f.Allocated)}"));
+            if (f.LastWriteUtc != DateTime.MinValue) lines.Add(Loc.T($"修改时间：{f.LastWriteUtc.ToLocalTime():yyyy-MM-dd HH:mm}", $"Modified: {f.LastWriteUtc.ToLocalTime():yyyy-MM-dd HH:mm}"));
         }
         else
         {
             try
             {
                 var fi = new FileInfo(t.FullPath);
-                if (fi.Exists) { lines.Add($"大小：{Format.Bytes(fi.Length)}"); lines.Add($"修改时间：{fi.LastWriteTime:yyyy-MM-dd HH:mm}"); }
+                if (fi.Exists) { lines.Add(Loc.T($"大小：{Format.Bytes(fi.Length)}", $"Size: {Format.Bytes(fi.Length)}")); lines.Add(Loc.T($"修改时间：{fi.LastWriteTime:yyyy-MM-dd HH:mm}", $"Modified: {fi.LastWriteTime:yyyy-MM-dd HH:mm}")); }
             }
             catch { }
         }

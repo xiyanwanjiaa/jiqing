@@ -72,7 +72,7 @@ public static class AiService
         {
             Marshal.Copy(bytes, 0, inBlob.PbData, bytes.Length);
             if (!CryptProtectData(ref inBlob, "JiqingAiKey", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, out var outBlob))
-                throw new InvalidOperationException("加密保存 Key 失败。");
+                throw new InvalidOperationException(Loc.T("加密保存 Key 失败。", "Failed to save the key encrypted."));
             try
             {
                 var enc = new byte[outBlob.CbData];
@@ -92,7 +92,7 @@ public static class AiService
         {
             Marshal.Copy(bytes, 0, inBlob.PbData, bytes.Length);
             if (!CryptUnprotectData(ref inBlob, null, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, out var outBlob))
-                throw new InvalidOperationException("Key 解密失败。");
+                throw new InvalidOperationException(Loc.T("Key 解密失败。", "Failed to decrypt the key."));
             try
             {
                 var plain = new byte[outBlob.CbData];
@@ -124,9 +124,9 @@ public static class AiService
     /// </summary>
     public static async Task<CallResult> ChatAsync(string system, string user)
     {
-        if (!Configured) return new CallResult(false, "", "还没配置 AI：先去「设置 → AI 分析」填上接口地址和你的 API Key。");
+        if (!Configured) return new CallResult(false, "", Loc.T("还没配置 AI：先去「设置 → AI 分析」填上接口地址和你的 API Key。", "AI is not configured yet: go to Settings → AI analysis and fill in the endpoint and your API key."));
         var key = GetKey();
-        if (key == null) return new CallResult(false, "", "保存的 API Key 读不出来了（可能换了 Windows 用户），请去设置里重新填一次。");
+        if (key == null) return new CallResult(false, "", Loc.T("保存的 API Key 读不出来了（可能换了 Windows 用户），请去设置里重新填一次。", "The saved API key can no longer be read (you may have switched Windows users) — please enter it again in Settings."));
         try
         {
             var payload = new
@@ -146,24 +146,24 @@ public static class AiService
             using var resp = await Http.SendAsync(req);
             var body = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
-                return new CallResult(false, "", $"AI 接口返回了错误（HTTP {(int)resp.StatusCode}）。常见原因：Key 不对、模型名不对、或账户没余额。");
+                return new CallResult(false, "", Loc.T($"AI 接口返回了错误（HTTP {(int)resp.StatusCode}）。常见原因：Key 不对、模型名不对、或账户没余额。", $"The AI endpoint returned an error (HTTP {(int)resp.StatusCode}). Common causes: wrong key, wrong model name, or no balance left."));
             var text = AiAdvisor.ExtractContent(body);
             return text == null
-                ? new CallResult(false, "", "AI 回复的格式看不懂（接口可能不兼容 OpenAI 格式），换个接口或模型试试。")
+                ? new CallResult(false, "", Loc.T("AI 回复的格式看不懂（接口可能不兼容 OpenAI 格式），换个接口或模型试试。", "The AI reply was in a format I cannot parse (the endpoint may not be OpenAI-compatible) — try another endpoint or model."))
                 : new CallResult(true, text, "");
         }
         catch (TaskCanceledException)
         {
-            return new CallResult(false, "", "AI 接口超时了（60 秒没回应），网络或服务商那边的问题，稍后再试。");
+            return new CallResult(false, "", Loc.T("AI 接口超时了（60 秒没回应），网络或服务商那边的问题，稍后再试。", "The AI endpoint timed out (no reply in 60 seconds) — a network or provider issue; try again later."));
         }
         catch (HttpRequestException)
         {
-            return new CallResult(false, "", "连不上 AI 接口，检查一下网络和接口地址。");
+            return new CallResult(false, "", Loc.T("连不上 AI 接口，检查一下网络和接口地址。", "Cannot reach the AI endpoint — check your network and the endpoint address."));
         }
         catch (Exception ex)
         {
             StartupLog.LogException("AI 调用失败", ex);
-            return new CallResult(false, "", "AI 调用出了问题，已记进诊断日志，本体功能不受影响。");
+            return new CallResult(false, "", Loc.T("AI 调用出了问题，已记进诊断日志，本体功能不受影响。", "The AI call ran into a problem; it was written to the diagnostic log and the rest of the app is unaffected."));
         }
     }
 
@@ -174,7 +174,7 @@ public static class AiService
     public static async Task<InterpretResult> InterpretScanAsync()
     {
         if (WebState.LastScan.Count == 0)
-            return new InterpretResult(false, "", "还没有扫描结果，先扫描一次再让 AI 解读。", new());
+            return new InterpretResult(false, "", Loc.T("还没有扫描结果，先扫描一次再让 AI 解读。", "There is no scan result yet — run a scan first, then ask the AI to interpret it."), new());
         var (system, user) = AiAdvisor.BuildScanSummaryPrompt(WebState.LastScan, WebState.Settings.AiRedactPaths);
         var call = await ChatAsync(system, user);
         if (!call.Ok) return new InterpretResult(false, "", call.Error, new());
@@ -247,9 +247,9 @@ public static class AiService
         {
             if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path)) roots.Add((label, path!));
         }
-        Add("照片", Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
-        Add("文档", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
-        Add("下载", DownloadsPath());
+        Add(Loc.T("照片", "Photos"), Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
+        Add(Loc.T("文档", "Documents"), Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        Add(Loc.T("下载", "Downloads"), DownloadsPath());
         return roots;
     }
 
@@ -327,12 +327,12 @@ public static class AiService
     public static (bool Ok, string Error, int Count) SendUserFilesToClean(IReadOnlyList<string> paths)
     {
         if (!UserFilesUnlocked)
-            return (false, "先让 AI 讲一遍这些是什么，看完讲解这次才能勾选。", 0);
+            return (false, Loc.T("先让 AI 讲一遍这些是什么，看完讲解这次才能勾选。", "Let the AI explain what these are first — after the explanation you can select them this time."), 0);
         var hits = new List<FileHit>();
         foreach (var path in paths)
         {
             if (PathSafety.IsBlacklisted(path, out var reason))
-                return (false, $"「{path}」在黑名单内，不能清理：{reason}", 0);
+                return (false, Loc.T($"「{path}」在黑名单内，不能清理：{reason}", $"'{path}' is on the blacklist and cannot be cleaned: {reason}"), 0);
             if (Directory.Exists(path))
             {
                 var (files, _) = Scanner.CollectTreeFiles(path);
@@ -344,12 +344,12 @@ public static class AiService
                 hits.Add(new FileHit { Path = path, Size = fi.Length, LastWriteUtc = fi.LastWriteTimeUtc });
             }
         }
-        if (hits.Count == 0) return (false, "勾选的项里没有可清理的文件（可能已被移动或删除）。", 0);
+        if (hits.Count == 0) return (false, Loc.T("勾选的项里没有可清理的文件（可能已被移动或删除）。", "The selected items contain no cleanable files (they may have been moved or deleted)."), 0);
         var rule = new CleanRule
         {
-            Id = "manual.userfiles", Name = "手动选择（来自用户文件）", Group = "手动清理", Tier = Tier.Two,
-            DefaultChecked = true, Description = "在「用户文件」区亲手挑出的文件/目录，照常走确认与隔离流程。",
-            Cost = "这些是你的个人文件，删前请再确认一遍确实不再需要。"
+            Id = "manual.userfiles", Name = Loc.T("手动选择（来自用户文件）", "Manually selected (from Your files)"), Group = Loc.T("手动清理", "Manual"), Tier = Tier.Two,
+            DefaultChecked = true, Description = Loc.T("在「用户文件」区亲手挑出的文件/目录，照常走确认与隔离流程。", "Files/folders you picked by hand in the Your files area; they go through the usual confirmation and quarantine flow."),
+            Cost = Loc.T("这些是你的个人文件，删前请再确认一遍确实不再需要。", "These are your personal files — before deleting, double-check that you really no longer need them.")
         };
         var item = new ItemScanResult { Rule = rule };
         item.Files.AddRange(hits);

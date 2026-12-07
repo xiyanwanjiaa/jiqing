@@ -61,7 +61,7 @@ public sealed class AnalysisSession
         Drive = drive;
         var outcome = await WebCleanerService.AnalyzeAsync(drive, ct);
         Result = outcome.Result;
-        RouteNote = $"{outcome.RouteNote} · 耗时 {Result.Elapsed.TotalSeconds:F2} 秒";
+        RouteNote = Loc.T($"{outcome.RouteNote} · 耗时 {Result.Elapsed.TotalSeconds:F2} 秒", $"{outcome.RouteNote} · took {Result.Elapsed.TotalSeconds:F2}s");
         DriveRoot = Result.Root;
         Current = DriveRoot;
         _extTotals = null;
@@ -114,7 +114,7 @@ public sealed class AnalysisSession
         }
     }
 
-    private static string RouteName(string route) => route == "Mft" ? "直读 MFT" : "目录遍历";
+    private static string RouteName(string route) => route == "Mft" ? Loc.T("直读 MFT", "direct MFT read") : Loc.T("目录遍历", "folder walk");
     private static string LocalTimeText(DateTime utc) => utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
     /// <summary>对比区数据：没有上一份时只回 HasCurrent/HasPrev 标志，前端据此给「下次起可对比」的明说。</summary>
@@ -129,10 +129,10 @@ public sealed class AnalysisSession
         dto.OldTimeText = LocalTimeText(PreviousSnapshot.TimeUtc);
         var cmp = SnapshotDiff.Compare(PreviousSnapshot, CurrentSnapshot);
         if (cmp.RouteChanged)
-            dto.RouteNote = $"注：两次扫描方式不同（上次{RouteName(PreviousSnapshot.Route)}、这次{RouteName(CurrentSnapshot.Route)}），个别系统目录的数字可能对不齐，看个大势就行。";
+            dto.RouteNote = Loc.T($"注：两次扫描方式不同（上次{RouteName(PreviousSnapshot.Route)}、这次{RouteName(CurrentSnapshot.Route)}），个别系统目录的数字可能对不齐，看个大势就行。", $"Note: the two scans used different methods (previous: {RouteName(PreviousSnapshot.Route)}, this time: {RouteName(CurrentSnapshot.Route)}), so a few system folders may not line up exactly — read the overall trend.");
         if (cmp.CaliberChanged)
             dto.RouteNote = (dto.RouteNote == null ? "" : dto.RouteNote + " ")
-                + "注：两次扫描的统计口径版本不同（上次那份是旧口径或口径不明），数字对不齐不代表真的涨了，这期对比仅供参考，下次起就同口径了。";
+                + Loc.T("注：两次扫描的统计口径版本不同（上次那份是旧口径或口径不明），数字对不齐不代表真的涨了，这期对比仅供参考，下次起就同口径了。", "Note: the two scans used different counting calibers (the older one used a legacy or unknown caliber). Numbers not lining up does not mean things really grew — treat this comparison as reference only; from next time both sides share one caliber.");
         dto.DirTotal = cmp.Dirs.Count;
         dto.FileTotal = cmp.Files.Count;
         dto.Dirs = cmp.Dirs.Take(40).Select(ToCompareEntry).ToList();
@@ -221,7 +221,17 @@ public sealed class AnalysisSession
             LedgerDiffVerdict.Large => "large",
             _ => "unknown"
         };
-        dto.DiffNote = LedgerLogic.DiffExplanation(r);
+        dto.DiffNote = r.DiffVerdict switch
+        {
+            LedgerDiffVerdict.Balanced => Loc.T("差额很小，账对得上。剩下的零头是 NTFS 元数据（主文件表、日志等，普通扫描看不见）、簇对齐和扫描期间文件增减，属于正常范围。",
+                "The difference is tiny — the books balance. The remainder is NTFS metadata (master file table, journals — invisible to a normal scan), cluster alignment and files changing during the scan. All normal."),
+            LedgerDiffVerdict.Minor => Loc.T("差额不大，一般是 NTFS 元数据（主文件表、日志）、系统保留区和扫描期间文件增减叠加的。先按上面的大头逐项看，真要较真可以管理员身份重跑一次分析（直读 MFT 的口径更贴）。",
+                "The difference is small — usually NTFS metadata (master file table, journals), system reserved areas and files changing during the scan combined. Work through the big items above first; if you want it exact, re-run the analysis as administrator (the direct-MFT caliber fits better)."),
+            LedgerDiffVerdict.Large => Loc.T("差额偏大，常见原因：这次是目录遍历路线（系统目录没权限、没算进去，管理员身份重跑分析走直读 MFT 会贴得多）；或者有程序正占着已删除的文件不放（重启后会释放）；也可能卷影存储刚涨过。逐项核对上面的大头，再管理员重跑一次分析对账。",
+                "The difference is large. Common causes: this scan used the folder-walk route (system folders without permission were left out — re-running as administrator with direct MFT reads fits much better); a program may be holding deleted files open (released after a restart); or shadow copy storage just grew. Check the big items above one by one, then re-run the analysis as administrator to reconcile."),
+            _ => Loc.T("这次没读到盘的容量与可用空间（设备可能未就绪），只给出扫描侧的拆解，不下差额结论。",
+                "Drive capacity and free space could not be read this time (the device may not be ready), so only the scan-side breakdown is shown, with no verdict on the difference.")
+        };
         dto.Lines = r.Lines.Select(l => new LedgerLineDto
         {
             Kind = l.Kind switch
@@ -260,7 +270,7 @@ public sealed class AnalysisSession
         var report = RegrowthAnalyzer.Build(cmp);
         dto.HasData = true;
         if (cmp.CaliberChanged)
-            dto.Note = "注：两次扫描的统计口径版本不同，这期回涨数字仅供参考，下次起就同口径了。";
+            dto.Note = Loc.T("注：两次扫描的统计口径版本不同，这期回涨数字仅供参考，下次起就同口径了。", "Note: the two scans used different counting calibers, so this regrowth comparison is reference only; from next time both sides share one caliber.");
         dto.OldTimeText = LocalTimeText(PreviousSnapshot.TimeUtc);
         dto.NewTimeText = LocalTimeText(CurrentSnapshot.TimeUtc);
         dto.TotalGrewText = Format.Bytes(report.TotalGrewBytes);
@@ -268,10 +278,10 @@ public sealed class AnalysisSession
         var marker = CleanMarkers.LatestBetween(PreviousSnapshot.TimeUtc, CurrentSnapshot.TimeUtc);
         if (marker != null)
         {
-            dto.BaselineText = "上次清理之后";
+            dto.BaselineText = Loc.T("上次清理之后", "Since the last cleanup");
             dto.FreedText = Format.Bytes(marker.FreedBytes);
         }
-        else dto.BaselineText = "与上次分析对比";
+        else dto.BaselineText = Loc.T("与上次分析对比", "Compared with the previous analysis");
         dto.Items = report.Items.Select(i =>
         {
             var (label, advice) = RegrowthCauseClassifier.Describe(i.Cause);
@@ -418,7 +428,7 @@ public sealed class AnalysisSession
         Ext = f.Extension,
         Icon = NodeOps.FileIconKind(f.Extension),
         Pct = pct,
-        TypeName = SpaceAnalyzer.TypeNameOf(f.Extension)
+        TypeName = Loc.FileTypeName(SpaceAnalyzer.TypeNameOf(f.Extension))
     };
 
     /// <summary>某目录的直属文件清单（v0.2.8 树内直展的数据来源）：按大小降序，
@@ -498,7 +508,7 @@ public sealed class AnalysisSession
         {
             Ext = string.IsNullOrEmpty(s.Extension) ? "(无)" : s.Extension,
             ExtKey = s.Extension,
-            TypeName = s.TypeName,
+            TypeName = Loc.FileTypeName(s.TypeName),
             Count = s.FileCount,
             SizeText = Format.Bytes(s.Size),
             Size = s.Size,
@@ -681,14 +691,14 @@ public sealed class AnalysisSession
             skips = new SkipStats();
         }
         if (hits.Count == 0)
-            return new DeletePreviewResult(false, "该目标下没有可删除的文件（可能全是空目录，或文件都被年龄/黑名单等规则跳过了）。");
+            return new DeletePreviewResult(false, Loc.T("该目标下没有可删除的文件（可能全是空目录，或文件都被年龄/黑名单等规则跳过了）。", "There are no deletable files under this target (it may be all empty folders, or every file was skipped by age/blacklist rules)."));
         long total = hits.Sum(h => h.Size);
-        var msg = $"将把 {hits.Count} 个文件（{Format.Bytes(total)}）移入隔离区：\n{t.FullPath}\n\n隔离区保留 {WebState.Settings.RetentionDays} 天，期间可在「隔离区」页还原。";
+        var msg = Loc.T($"将把 {hits.Count} 个文件（{Format.Bytes(total)}）移入隔离区：\n{t.FullPath}\n\n隔离区保留 {WebState.Settings.RetentionDays} 天，期间可在「隔离区」页还原。", $"{hits.Count} file(s) ({Format.Bytes(total)}) will be moved to quarantine:\n{t.FullPath}\n\nQuarantine keeps them for {WebState.Settings.RetentionDays} days; you can restore them on the Quarantine page.");
         var skipParts = new List<string>();
-        if (skips.ReparseSkipped > 0) skipParts.Add($"链接 {skips.ReparseSkipped}");
-        if (skips.Blacklisted > 0) skipParts.Add($"黑名单 {skips.Blacklisted}");
-        if (skips.InUseOrDenied > 0) skipParts.Add($"占用/无权限 {skips.InUseOrDenied}");
-        if (skipParts.Count > 0) msg += $"\n\n注：扫描时已跳过 {string.Join("、", skipParts)}，这些不会被删除。";
+        if (skips.ReparseSkipped > 0) skipParts.Add(Loc.T($"链接 {skips.ReparseSkipped}", $"links {skips.ReparseSkipped}"));
+        if (skips.Blacklisted > 0) skipParts.Add(Loc.T($"黑名单 {skips.Blacklisted}", $"blacklisted {skips.Blacklisted}"));
+        if (skips.InUseOrDenied > 0) skipParts.Add(Loc.T($"占用/无权限 {skips.InUseOrDenied}", $"in use / no permission {skips.InUseOrDenied}"));
+        if (skipParts.Count > 0) msg += Loc.T($"\n\n注：扫描时已跳过 {string.Join("、", skipParts)}，这些不会被删除。", $"\n\nNote: the scan skipped {string.Join(", ", skipParts)} — those will not be deleted.");
         _pending = new PendingDelete { Target = t, Hits = hits, Skips = skips, Total = total };
         _pendingToken = Guid.NewGuid().ToString("N");
         return new DeletePreviewResult(true, Token: _pendingToken, Count: hits.Count, Total: total, Message: msg);
@@ -699,19 +709,19 @@ public sealed class AnalysisSession
     public DeleteCommitResult DeleteCommit(string token)
     {
         if (_pending == null || token != _pendingToken)
-            return new DeleteCommitResult(false, "删除确认已失效，请重新操作。");
+            return new DeleteCommitResult(false, Loc.T("删除确认已失效，请重新操作。", "This delete confirmation has expired — please start over."));
         var pending = _pending;
         _pending = null; _pendingToken = null;
         var t = pending.Target;
         var hits = pending.Hits;
-        var batch = WebState.Quarantine.CreateBatch("空间分析手动删除");
-        var outcome = WebState.Quarantine.MoveIn(batch, hits.Select(h => (h.Path, "manual.analysis", "空间分析手动删除")));
+        var batch = WebState.Quarantine.CreateBatch(Loc.T("空间分析手动删除", "Manual delete from Space analysis"));
+        var outcome = WebState.Quarantine.MoveIn(batch, hits.Select(h => (h.Path, "manual.analysis", Loc.T("空间分析手动删除", "Manual delete from Space analysis"))));
         if (outcome.Moved == 0)
         {
             try { WebState.Quarantine.Purge(batch); } catch { }
             // 失败呈现与清理报告同口径（v0.2.0.4）：只给归类后的人话，原文只进日志
             StartupLog.RawCleanErrors(outcome.Errors);
-            return new DeleteCommitResult(false, "删除失败：" + CleanErrorClassifier.Summarize(outcome.Errors));
+            return new DeleteCommitResult(false, Loc.T("删除失败：", "Delete failed: ") + CleanErrorClassifier.Summarize(outcome.Errors));
         }
         // 以「原路径是否还存在」判定实际移走的文件（比解析错误字符串可靠）
         var moved = hits.Where(h => !File.Exists(h.Path)).Select(h => h.Path).ToList();
@@ -784,9 +794,9 @@ public sealed class AnalysisSession
         if (hits.Count == 0) return new OpResult(false, "该目标下没有可清理的文件。");
         var rule = new CleanRule
         {
-            Id = "manual.analysis", Name = "手动选择（来自空间分析）", Group = "手动清理", Tier = Tier.Two,
-            DefaultChecked = true, Description = "在空间分析里手动挑出的文件/目录，照常走确认与隔离流程。",
-            Cost = "请确认这些文件确实不再需要。"
+            Id = "manual.analysis", Name = Loc.T("手动选择（来自空间分析）", "Manually selected (from Space analysis)"), Group = Loc.T("手动清理", "Manual"), Tier = Tier.Two,
+            DefaultChecked = true, Description = Loc.T("在空间分析里手动挑出的文件/目录，照常走确认与隔离流程。", "Files/folders you picked by hand in Space analysis; they go through the usual confirmation and quarantine flow."),
+            Cost = Loc.T("请确认这些文件确实不再需要。", "Please make sure these files are really no longer needed.")
         };
         var item = new ItemScanResult { Rule = rule };
         item.Files.AddRange(hits);
@@ -842,36 +852,36 @@ public sealed class AnalysisSession
         }
         DriveProbeHub.RequestRefresh();
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine("# 我的电脑磁盘占用报告（请 AI 帮我分析）");
+        sb.AppendLine(Loc.T("# 我的电脑磁盘占用报告（请 AI 帮我分析）", "# My computer disk usage report (please analyze it for me, AI)"));
         sb.AppendLine();
         sb.AppendLine(IsDriveRoot
-            ? "这是我的 C 盘占用报告，请帮我分析空间被什么占了、哪些能安全清理。要求："
-            : "这是我电脑上一个文件夹的占用报告，请帮我分析空间被什么占了、哪些能安全清理。要求：");
-        sb.AppendLine("1. 先说清空间主要被哪几类东西占了，占比多少；");
-        sb.AppendLine("2. 再把东西分成三档给我：「能安全清理」「先问清楚再动」「绝对不要手删」，每一档说明原因和正确的清理方式；");
-        sb.AppendLine("3. 我的游戏可能装在 C 盘，单个游戏几十上百 GB 很常见：如果看到游戏文件夹，请把「游戏本体」和真垃圾分开说——游戏本体我会通过游戏平台（如 Steam）卸载或迁移到其他盘，不用手删，也别把游戏本体算进「可清理」里。");
+            ? Loc.T("这是我的 C 盘占用报告，请帮我分析空间被什么占了、哪些能安全清理。要求：", "This is my C: drive usage report. Please analyze what is taking up the space and what can be cleaned safely. Requirements:")
+            : Loc.T("这是我电脑上一个文件夹的占用报告，请帮我分析空间被什么占了、哪些能安全清理。要求：", "This is a folder usage report from my computer. Please analyze what is taking up the space and what can be cleaned safely. Requirements:"));
+        sb.AppendLine(Loc.T("1. 先说清空间主要被哪几类东西占了，占比多少；", "1. First explain which kinds of things take up most of the space and their shares;"));
+        sb.AppendLine(Loc.T("2. 再把东西分成三档给我：「能安全清理」「先问清楚再动」「绝对不要手删」，每一档说明原因和正确的清理方式；", "2. Then sort everything into three tiers for me: 'Safe to clean', 'Ask me first', 'Never delete by hand' — for each tier explain why and give the correct way to clean;"));
+        sb.AppendLine(Loc.T("3. 我的游戏可能装在 C 盘，单个游戏几十上百 GB 很常见：如果看到游戏文件夹，请把「游戏本体」和真垃圾分开说——游戏本体我会通过游戏平台（如 Steam）卸载或迁移到其他盘，不用手删，也别把游戏本体算进「可清理」里。", "3. My games may be installed on C: and a single game taking tens or hundreds of GB is normal: if you see game folders, separate 'the game itself' from real junk — I uninstall or move games through the platform (e.g. Steam), never by hand, and do not count game installs as cleanable."));
         sb.AppendLine();
-        sb.AppendLine("（以下为报告正文，由清理工具「极清」导出。大小口径为文件实际字节数，不是磁盘分配大小。）");
+        sb.AppendLine(Loc.T("（以下为报告正文，由清理工具「极清」导出。大小口径为文件实际字节数，不是磁盘分配大小。）", "(The report below was exported by the cleanup tool JiQing. Sizes are actual file bytes, not allocated disk space.)"));
         sb.AppendLine();
-        sb.AppendLine("## 磁盘概况");
-        if (IsDriveRoot) sb.AppendLine($"- 分析的盘：{Drive}");
+        sb.AppendLine(Loc.T("## 磁盘概况", "## Disk overview"));
+        if (IsDriveRoot) sb.AppendLine(Loc.T($"- 分析的盘：{Drive}", $"- Drive analyzed: {Drive}"));
         else
         {
-            sb.AppendLine($"- 分析的文件夹：{Drive}");
-            sb.AppendLine($"- 所在盘：{Path.GetPathRoot(PathSafety.Normalize(Drive))}（下面的容量数字是这块盘的）");
+            sb.AppendLine(Loc.T($"- 分析的文件夹：{Drive}", $"- Folder analyzed: {Drive}"));
+            sb.AppendLine(Loc.T($"- 所在盘：{Path.GetPathRoot(PathSafety.Normalize(Drive))}（下面的容量数字是这块盘的）", $"- On drive: {Path.GetPathRoot(PathSafety.Normalize(Drive))} (the capacity numbers below are for this drive)"));
         }
         if (driveOk)
         {
-            sb.AppendLine($"- 磁盘总容量：{Format.Bytes(total)}；已用：{Format.Bytes(total - free)}；可用：{Format.Bytes(free)}");
+            sb.AppendLine(Loc.T($"- 磁盘总容量：{Format.Bytes(total)}；已用：{Format.Bytes(total - free)}；可用：{Format.Bytes(free)}", $"- Total capacity: {Format.Bytes(total)}; used: {Format.Bytes(total - free)}; free: {Format.Bytes(free)}"));
         }
-        sb.AppendLine($"- 本次扫描统计：共 {root.FileCount} 个文件、{root.DirCount} 个文件夹，文件合计 {Format.Bytes(root.TotalSize)}");
-        sb.AppendLine($"- 扫描方式：{(r.Route == AnalysisRoute.Mft ? "直读 NTFS MFT（精确）" : "目录遍历（回落方式，个别系统目录可能无权限、未计入）")}；耗时 {r.Elapsed.TotalSeconds:F1} 秒");
-        sb.AppendLine($"- 导出时间：{DateTime.Now:yyyy-MM-dd HH:mm}");
-        if (redact) sb.AppendLine("- 隐私处理：路径中的 Windows 用户名已替换为 <用户>。");
+        sb.AppendLine(Loc.T($"- 本次扫描统计：共 {root.FileCount} 个文件、{root.DirCount} 个文件夹，文件合计 {Format.Bytes(root.TotalSize)}", $"- This scan counted {root.FileCount} files and {root.DirCount} folders, totaling {Format.Bytes(root.TotalSize)}"));
+        sb.AppendLine(Loc.T($"- 扫描方式：{(r.Route == AnalysisRoute.Mft ? "直读 NTFS MFT（精确）" : "目录遍历（回落方式，个别系统目录可能无权限、未计入）")}；耗时 {r.Elapsed.TotalSeconds:F1} 秒", $"- Scan method: {(r.Route == AnalysisRoute.Mft ? "direct NTFS MFT read (exact)" : "folder walk (fallback; some system folders may lack permission and be left out)")}; took {r.Elapsed.TotalSeconds:F1}s"));
+        sb.AppendLine(Loc.T($"- 导出时间：{DateTime.Now:yyyy-MM-dd HH:mm}", $"- Exported at: {DateTime.Now:yyyy-MM-dd HH:mm}"));
+        if (redact) sb.AppendLine(Loc.T("- 隐私处理：路径中的 Windows 用户名已替换为 <用户>。", "- Privacy: the Windows user name in paths was replaced with <user>."));
         sb.AppendLine();
-        sb.AppendLine("## 占用最大的文件夹（Top 30，按大小排序）");
+        sb.AppendLine(Loc.T("## 占用最大的文件夹（Top 30，按大小排序）", "## Largest folders (Top 30, by size)"));
         sb.AppendLine();
-        sb.AppendLine("| 文件夹 | 大小 | 占扫描总量 % |");
+        sb.AppendLine(Loc.T("| 文件夹 | 大小 | 占扫描总量 % |", "| Folder | Size | % of scanned total |"));
         sb.AppendLine("|---|---|---|");
         foreach (var d in root.AllDirs().Where(d => !ReferenceEquals(d, root)).OrderByDescending(d => d.TotalSize).Take(30))
         {
@@ -879,9 +889,9 @@ public sealed class AnalysisSession
             sb.AppendLine($"| {d.FullPath} | {Format.Bytes(d.TotalSize)} | {pct:F1} |");
         }
         sb.AppendLine();
-        sb.AppendLine("## 最大的文件（Top 50）");
+        sb.AppendLine(Loc.T("## 最大的文件（Top 50）", "## Largest files (Top 50)"));
         sb.AppendLine();
-        sb.AppendLine("| 文件 | 大小 | 修改时间 |");
+        sb.AppendLine(Loc.T("| 文件 | 大小 | 修改时间 |", "| File | Size | Modified |"));
         sb.AppendLine("|---|---|---|");
         foreach (var f in r.TopFiles.Take(50))
         {
@@ -889,12 +899,12 @@ public sealed class AnalysisSession
             sb.AppendLine($"| {f.FullPath} | {Format.Bytes(f.Size)} | {t} |");
         }
         sb.AppendLine();
-        sb.AppendLine("## 按扩展名统计（Top 20）");
+        sb.AppendLine(Loc.T("## 按扩展名统计（Top 20）", "## By extension (Top 20)"));
         sb.AppendLine();
-        sb.AppendLine("| 扩展名 | 类型 | 总大小 | 占比 % | 文件数 |");
+        sb.AppendLine(Loc.T("| 扩展名 | 类型 | 总大小 | 占比 % | 文件数 |", "| Extension | Type | Total size | Share % | Files |"));
         sb.AppendLine("|---|---|---|---|---|");
         foreach (var s in r.Extensions.Take(20))
-            sb.AppendLine($"| {(string.IsNullOrEmpty(s.Extension) ? "(无)" : s.Extension)} | {s.TypeName} | {Format.Bytes(s.Size)} | {s.Percent:F1} | {s.FileCount} |");
+            sb.AppendLine($"| {(string.IsNullOrEmpty(s.Extension) ? Loc.T("(无)", "(none)") : s.Extension)} | {Loc.FileTypeName(s.TypeName)} | {Format.Bytes(s.Size)} | {s.Percent:F1} | {s.FileCount} |");
         AppendResidueSection(sb);
         AppendCompareSection(sb);
         var text = sb.ToString();
@@ -912,15 +922,15 @@ public sealed class AnalysisSession
         var s = Result?.DeletedResidue;
         if (s == null) return;
         sb.AppendLine();
-        sb.AppendLine("## 已删文件残留（NTFS 记录盘点，只读统计）");
+        sb.AppendLine(Loc.T("## 已删文件残留（NTFS 记录盘点，只读统计）", "## Deleted-file residue (NTFS record census, read-only)"));
         sb.AppendLine();
-        sb.AppendLine($"- 残留条目：共 {s.TotalEntries} 条（文件 {s.FileCount}、文件夹 {s.DirCount}）");
-        sb.AppendLine($"- 其中记录里留有大小的合计：{Format.Bytes(s.KnownSizeBytes)}；另有 {s.UnknownSizeCount} 个文件大小未知，不在合计内");
-        sb.AppendLine("- 说明：文件删除后，NTFS 主文件表里的记录不会立刻消失，名字与大小还留着，直到被新文件复用——上面就是这批残留的盘点。它们占的记录空间由系统自行复用，不需要、也没有提供任何处理入口。");
+        sb.AppendLine(Loc.T($"- 残留条目：共 {s.TotalEntries} 条（文件 {s.FileCount}、文件夹 {s.DirCount}）", $"- Residue entries: {s.TotalEntries} in total ({s.FileCount} files, {s.DirCount} folders)"));
+        sb.AppendLine(Loc.T($"- 其中记录里留有大小的合计：{Format.Bytes(s.KnownSizeBytes)}；另有 {s.UnknownSizeCount} 个文件大小未知，不在合计内", $"- Entries whose records still carry a size total {Format.Bytes(s.KnownSizeBytes)}; another {s.UnknownSizeCount} files have unknown sizes and are not in that total"));
+        sb.AppendLine(Loc.T("- 说明：文件删除后，NTFS 主文件表里的记录不会立刻消失，名字与大小还留着，直到被新文件复用——上面就是这批残留的盘点。它们占的记录空间由系统自行复用，不需要、也没有提供任何处理入口。", "- Note: after a file is deleted, its record in the NTFS master file table does not vanish at once — the name and size stay until a new file reuses the record. The census above counts that residue. The record space is reused by the system on its own; no action is needed and none is offered."));
         if (s.TopDirs.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("| 所在文件夹 | 已删文件数 | 已知大小合计 |");
+            sb.AppendLine(Loc.T("| 所在文件夹 | 已删文件数 | 已知大小合计 |", "| Folder | Deleted files | Known size total |"));
             sb.AppendLine("|---|---|---|");
             foreach (var d in s.TopDirs)
                 sb.AppendLine($"| {d.DirPath} | {d.FileCount} | {Format.Bytes(d.KnownSizeBytes)} |");
@@ -937,48 +947,48 @@ public sealed class AnalysisSession
         if (PreviousSnapshot == null || CurrentSnapshot == null) return;
         var cmp = SnapshotDiff.Compare(PreviousSnapshot, CurrentSnapshot);
         sb.AppendLine();
-        sb.AppendLine($"## 与上次分析对比（{LocalTimeText(PreviousSnapshot.TimeUtc)} → {LocalTimeText(CurrentSnapshot.TimeUtc)}）");
+        sb.AppendLine(Loc.T($"## 与上次分析对比（{LocalTimeText(PreviousSnapshot.TimeUtc)} → {LocalTimeText(CurrentSnapshot.TimeUtc)}）", $"## Compared with the previous analysis ({LocalTimeText(PreviousSnapshot.TimeUtc)} → {LocalTimeText(CurrentSnapshot.TimeUtc)})"));
         sb.AppendLine();
         if (cmp.RouteChanged)
-            sb.AppendLine($"（注：两次扫描方式不同，上次是{RouteName(PreviousSnapshot.Route)}、这次是{RouteName(CurrentSnapshot.Route)}，个别系统目录的数字可能有出入。）");
+            sb.AppendLine(Loc.T($"（注：两次扫描方式不同，上次是{RouteName(PreviousSnapshot.Route)}、这次是{RouteName(CurrentSnapshot.Route)}，个别系统目录的数字可能有出入。）", $"(Note: the two scans used different methods — previous: {RouteName(PreviousSnapshot.Route)}, this time: {RouteName(CurrentSnapshot.Route)} — so a few system folders may differ slightly.)"));
         if (cmp.CaliberChanged)
-            sb.AppendLine("（注：两次扫描的统计口径版本不同，这期对比仅供参考，数字对不齐不代表真的涨了。）");
-        sb.AppendLine("请结合这段对比帮我看看：这段时间什么在变大、涨势是否正常。");
+            sb.AppendLine(Loc.T("（注：两次扫描的统计口径版本不同，这期对比仅供参考，数字对不齐不代表真的涨了。）", "(Note: the two scans used different counting calibers; treat this comparison as reference only — mismatched numbers do not mean things really grew.)"));
+        sb.AppendLine(Loc.T("请结合这段对比帮我看看：这段时间什么在变大、涨势是否正常。", "Please use this comparison to tell me: what has been growing lately, and is the growth normal?"));
         var grewDirs = cmp.Dirs.Where(c => c.Delta > 0).Take(10).ToList();
         if (grewDirs.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("### 涨得最多的文件夹（Top 10）");
+            sb.AppendLine(Loc.T("### 涨得最多的文件夹（Top 10）", "### Fastest-growing folders (Top 10)"));
             sb.AppendLine();
-            sb.AppendLine("| 文件夹 | 上次 | 这次 | 变化 |");
+            sb.AppendLine(Loc.T("| 文件夹 | 上次 | 这次 | 变化 |", "| Folder | Before | Now | Change |"));
             sb.AppendLine("|---|---|---|---|");
             foreach (var c in grewDirs)
-                sb.AppendLine($"| {c.Path} | {(c.OldSize.HasValue ? Format.Bytes(c.OldSize.Value) : "（无）")} | {Format.Bytes(c.NewSize ?? 0)} | +{Format.Bytes(c.Delta)} |");
+                sb.AppendLine($"| {c.Path} | {(c.OldSize.HasValue ? Format.Bytes(c.OldSize.Value) : Loc.T("（无）", "(none)"))} | {Format.Bytes(c.NewSize ?? 0)} | +{Format.Bytes(c.Delta)} |");
         }
         var grewFiles = cmp.Files.Where(c => c.Delta > 0).Take(10).ToList();
         if (grewFiles.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("### 涨得最多的文件（Top 10）");
+            sb.AppendLine(Loc.T("### 涨得最多的文件（Top 10）", "### Fastest-growing files (Top 10)"));
             sb.AppendLine();
-            sb.AppendLine("| 文件 | 上次 | 这次 | 变化 |");
+            sb.AppendLine(Loc.T("| 文件 | 上次 | 这次 | 变化 |", "| File | Before | Now | Change |"));
             sb.AppendLine("|---|---|---|---|");
             foreach (var c in grewFiles)
-                sb.AppendLine($"| {c.Path} | {(c.OldSize.HasValue ? Format.Bytes(c.OldSize.Value) : "（上次没上榜）")} | {Format.Bytes(c.NewSize ?? 0)} | +{Format.Bytes(c.Delta)} |");
+                sb.AppendLine($"| {c.Path} | {(c.OldSize.HasValue ? Format.Bytes(c.OldSize.Value) : Loc.T("（上次没上榜）", "(not ranked last time)"))} | {Format.Bytes(c.NewSize ?? 0)} | +{Format.Bytes(c.Delta)} |");
         }
         var shrankDirs = cmp.Dirs.Where(c => c.Delta < 0).OrderBy(c => c.Delta).Take(5).ToList();
         if (shrankDirs.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("### 缩得最多的文件夹（Top 5）");
+            sb.AppendLine(Loc.T("### 缩得最多的文件夹（Top 5）", "### Fastest-shrinking folders (Top 5)"));
             sb.AppendLine();
-            sb.AppendLine("| 文件夹 | 上次 | 这次 | 变化 |");
+            sb.AppendLine(Loc.T("| 文件夹 | 上次 | 这次 | 变化 |", "| Folder | Before | Now | Change |"));
             sb.AppendLine("|---|---|---|---|");
             foreach (var c in shrankDirs)
-                sb.AppendLine($"| {c.Path} | {Format.Bytes(c.OldSize ?? 0)} | {(c.NewSize.HasValue ? Format.Bytes(c.NewSize.Value) : "（已消失）")} | −{Format.Bytes(Math.Abs(c.Delta))} |");
+                sb.AppendLine($"| {c.Path} | {Format.Bytes(c.OldSize ?? 0)} | {(c.NewSize.HasValue ? Format.Bytes(c.NewSize.Value) : Loc.T("（已消失）", "(gone)"))} | −{Format.Bytes(Math.Abs(c.Delta))} |");
         }
         if (grewDirs.Count == 0 && grewFiles.Count == 0 && shrankDirs.Count == 0)
-            sb.AppendLine("（两次之间，文件夹和大文件都没有大小变化。）");
+            sb.AppendLine(Loc.T("（两次之间，文件夹和大文件都没有大小变化。）", "(Between the two scans, no folder or large file changed size.)"));
     }
 
     // ---------------- 单项导出给 AI（v0.3.2） ----------------
@@ -1001,46 +1011,46 @@ public sealed class AnalysisSession
         var r = Result!;
         var np = PathSafety.Normalize(path);
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine("# 我的电脑磁盘占用报告（请 AI 帮我分析）");
+        sb.AppendLine(Loc.T("# 我的电脑磁盘占用报告（请 AI 帮我分析）", "# My computer disk usage report (please analyze it for me, AI)"));
         sb.AppendLine();
-        sb.AppendLine("这是我电脑上单个文件/文件夹的占用报告，请帮我分析它是什么、占这么多空间是否正常、能不能安全清理。要求：");
-        sb.AppendLine("1. 先说清空间主要被哪几类东西占了，占比多少；");
-        sb.AppendLine("2. 再把东西分成三档给我：「能安全清理」「先问清楚再动」「绝对不要手删」，每一档说明原因和正确的清理方式；");
-        sb.AppendLine("3. 我的游戏可能装在 C 盘，单个游戏几十上百 GB 很常见：如果看到游戏文件夹，请把「游戏本体」和真垃圾分开说——游戏本体我会通过游戏平台（如 Steam）卸载或迁移到其他盘，不用手删，也别把游戏本体算进「可清理」里。");
+        sb.AppendLine(Loc.T("这是我电脑上单个文件/文件夹的占用报告，请帮我分析它是什么、占这么多空间是否正常、能不能安全清理。要求：", "This is a usage report for a single file/folder on my computer. Please analyze what it is, whether its size is normal, and whether it can be cleaned safely. Requirements:"));
+        sb.AppendLine(Loc.T("1. 先说清空间主要被哪几类东西占了，占比多少；", "1. First explain which kinds of things take up most of the space and their shares;"));
+        sb.AppendLine(Loc.T("2. 再把东西分成三档给我：「能安全清理」「先问清楚再动」「绝对不要手删」，每一档说明原因和正确的清理方式；", "2. Then sort everything into three tiers for me: 'Safe to clean', 'Ask me first', 'Never delete by hand' — for each tier explain why and give the correct way to clean;"));
+        sb.AppendLine(Loc.T("3. 我的游戏可能装在 C 盘，单个游戏几十上百 GB 很常见：如果看到游戏文件夹，请把「游戏本体」和真垃圾分开说——游戏本体我会通过游戏平台（如 Steam）卸载或迁移到其他盘，不用手删，也别把游戏本体算进「可清理」里。", "3. My games may be installed on C: and a single game taking tens or hundreds of GB is normal: if you see game folders, separate 'the game itself' from real junk — I uninstall or move games through the platform (e.g. Steam), never by hand, and do not count game installs as cleanable."));
         sb.AppendLine();
-        sb.AppendLine("（以下为报告正文，由清理工具「极清」导出。大小口径为文件实际字节数，不是磁盘分配大小。）");
+        sb.AppendLine(Loc.T("（以下为报告正文，由清理工具「极清」导出。大小口径为文件实际字节数，不是磁盘分配大小。）", "(The report below was exported by the cleanup tool JiQing. Sizes are actual file bytes, not allocated disk space.)"));
         sb.AppendLine();
-        sb.AppendLine($"- 导出时间：{DateTime.Now:yyyy-MM-dd HH:mm}；扫描方式：{(r.Route == AnalysisRoute.Mft ? "直读 NTFS MFT（精确）" : "目录遍历")}");
-        if (redact) sb.AppendLine("- 隐私处理：路径中的 Windows 用户名已替换为 <用户>。");
+        sb.AppendLine(Loc.T($"- 导出时间：{DateTime.Now:yyyy-MM-dd HH:mm}；扫描方式：{(r.Route == AnalysisRoute.Mft ? "直读 NTFS MFT（精确）" : "目录遍历")}", $"- Exported at: {DateTime.Now:yyyy-MM-dd HH:mm}; scan method: {(r.Route == AnalysisRoute.Mft ? "direct NTFS MFT read (exact)" : "folder walk")}"));
+        if (redact) sb.AppendLine(Loc.T("- 隐私处理：路径中的 Windows 用户名已替换为 <用户>。", "- Privacy: the Windows user name in paths was replaced with <user>."));
         sb.AppendLine();
 
         if (!isDir)
         {
-            var f = FindFile(np) ?? throw new Exception("该文件已不在当前分析结果里，重新分析后再导出。");
+            var f = FindFile(np) ?? throw new Exception(Loc.T("该文件已不在当前分析结果里，重新分析后再导出。", "This file is no longer in the current analysis result — re-analyze, then export."));
             var parent = FindDir(ParentPathOf(np) ?? Drive);
-            sb.AppendLine("## 这一项（文件）");
+            sb.AppendLine(Loc.T("## 这一项（文件）", "## This item (file)"));
             sb.AppendLine();
-            sb.AppendLine($"- 名称：{f.Name}");
-            sb.AppendLine($"- 路径：{f.FullPath}");
-            sb.AppendLine($"- 大小：{Format.Bytes(f.Size)}（分配 {Format.Bytes(f.Allocated)}）");
-            sb.AppendLine($"- 类型：{(string.IsNullOrEmpty(f.Extension) ? "(无扩展名)" : f.Extension)}（{SpaceAnalyzer.TypeNameOf(f.Extension)}）");
-            sb.AppendLine($"- 修改时间：{(f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}");
+            sb.AppendLine(Loc.T($"- 名称：{f.Name}", $"- Name: {f.Name}"));
+            sb.AppendLine(Loc.T($"- 路径：{f.FullPath}", $"- Path: {f.FullPath}"));
+            sb.AppendLine(Loc.T($"- 大小：{Format.Bytes(f.Size)}（分配 {Format.Bytes(f.Allocated)}）", $"- Size: {Format.Bytes(f.Size)} (allocated {Format.Bytes(f.Allocated)})"));
+            sb.AppendLine(Loc.T($"- 类型：{(string.IsNullOrEmpty(f.Extension) ? "(无扩展名)" : f.Extension)}（{SpaceAnalyzer.TypeNameOf(f.Extension)}）", $"- Type: {(string.IsNullOrEmpty(f.Extension) ? "(no extension)" : f.Extension)} ({Loc.FileTypeName(SpaceAnalyzer.TypeNameOf(f.Extension))})"));
+            sb.AppendLine(Loc.T($"- 修改时间：{(f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}", $"- Modified: {(f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}"));
             if (parent != null)
             {
                 sb.AppendLine();
-                sb.AppendLine("## 它所在的目录");
+                sb.AppendLine(Loc.T("## 它所在的目录", "## Its containing folder"));
                 sb.AppendLine();
-                sb.AppendLine($"- 目录：{parent.FullPath}");
-                sb.AppendLine($"- 目录总大小：{Format.Bytes(parent.TotalSize)}，共 {parent.FileCount} 个文件、{parent.DirCount} 个子文件夹");
+                sb.AppendLine(Loc.T($"- 目录：{parent.FullPath}", $"- Folder: {parent.FullPath}"));
+                sb.AppendLine(Loc.T($"- 目录总大小：{Format.Bytes(parent.TotalSize)}，共 {parent.FileCount} 个文件、{parent.DirCount} 个子文件夹", $"- Folder total: {Format.Bytes(parent.TotalSize)}, with {parent.FileCount} files and {parent.DirCount} subfolders"));
                 double pct = parent.TotalSize > 0 ? f.Size * 100.0 / parent.TotalSize : 0;
-                sb.AppendLine($"- 这个文件占该目录的 {pct:F1}%");
+                sb.AppendLine(Loc.T($"- 这个文件占该目录的 {pct:F1}%", $"- This file is {pct:F1}% of that folder"));
                 var siblings = parent.Files.OrderByDescending(x => x.Size).Take(10).ToList();
                 if (siblings.Count > 1)
                 {
                     sb.AppendLine();
-                    sb.AppendLine("### 同目录最大的文件（Top 10）");
+                    sb.AppendLine(Loc.T("### 同目录最大的文件（Top 10）", "### Largest files in the same folder (Top 10)"));
                     sb.AppendLine();
-                    sb.AppendLine("| 文件 | 大小 |");
+                    sb.AppendLine(Loc.T("| 文件 | 大小 |", "| File | Size |"));
                     sb.AppendLine("|---|---|");
                     foreach (var s in siblings)
                         sb.AppendLine($"| {s.Name} | {Format.Bytes(s.Size)} |");
@@ -1049,25 +1059,25 @@ public sealed class AnalysisSession
         }
         else
         {
-            var node = FindDir(np) ?? throw new Exception("该文件夹已不在当前分析结果里，重新分析后再导出。");
-            sb.AppendLine("## 这一项（文件夹）");
+            var node = FindDir(np) ?? throw new Exception(Loc.T("该文件夹已不在当前分析结果里，重新分析后再导出。", "This folder is no longer in the current analysis result — re-analyze, then export."));
+            sb.AppendLine(Loc.T("## 这一项（文件夹）", "## This item (folder)"));
             sb.AppendLine();
-            sb.AppendLine($"- 路径：{node.FullPath}");
-            sb.AppendLine($"- 总大小：{Format.Bytes(node.TotalSize)}（分配 {Format.Bytes(node.TotalAllocated)}）");
-            sb.AppendLine($"- 内容：{node.FileCount} 个文件、{node.DirCount} 个子文件夹");
-            sb.AppendLine($"- 修改时间：{(node.LastWriteUtc == DateTime.MinValue ? "" : node.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}");
+            sb.AppendLine(Loc.T($"- 路径：{node.FullPath}", $"- Path: {node.FullPath}"));
+            sb.AppendLine(Loc.T($"- 总大小：{Format.Bytes(node.TotalSize)}（分配 {Format.Bytes(node.TotalAllocated)}）", $"- Total size: {Format.Bytes(node.TotalSize)} (allocated {Format.Bytes(node.TotalAllocated)})"));
+            sb.AppendLine(Loc.T($"- 内容：{node.FileCount} 个文件、{node.DirCount} 个子文件夹", $"- Contents: {node.FileCount} files, {node.DirCount} subfolders"));
+            sb.AppendLine(Loc.T($"- 修改时间：{(node.LastWriteUtc == DateTime.MinValue ? "" : node.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}", $"- Modified: {(node.LastWriteUtc == DateTime.MinValue ? "" : node.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}"));
             sb.AppendLine(ReferenceEquals(node, DriveRoot)
-                ? "- 它就是本次分析的根目录。"
-                : $"- 占父目录的 {node.PercentOfParent:F1}%");
+                ? Loc.T("- 它就是本次分析的根目录。", "- It is the root of this analysis.")
+                : Loc.T($"- 占父目录的 {node.PercentOfParent:F1}%", $"- It is {node.PercentOfParent:F1}% of its parent folder"));
             sb.AppendLine();
-            sb.AppendLine("## 子树概况");
+            sb.AppendLine(Loc.T("## 子树概况", "## Subtree overview"));
             var kids = node.Children.OrderByDescending(c => c.TotalSize).Take(15).ToList();
             if (kids.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("### 一级子文件夹（Top 15，按大小）");
+                sb.AppendLine(Loc.T("### 一级子文件夹（Top 15，按大小）", "### Direct subfolders (Top 15, by size)"));
                 sb.AppendLine();
-                sb.AppendLine("| 文件夹 | 大小 | 占这一项 % |");
+                sb.AppendLine(Loc.T("| 文件夹 | 大小 | 占这一项 % |", "| Folder | Size | % of this item |"));
                 sb.AppendLine("|---|---|---|");
                 foreach (var c in kids)
                 {
@@ -1080,15 +1090,15 @@ public sealed class AnalysisSession
             {
                 double dpct = node.TotalSize > 0 ? direct.Size * 100.0 / node.TotalSize : 0;
                 sb.AppendLine();
-                sb.AppendLine($"- 直属文件（不在子文件夹里的）：{direct.Count} 个，共 {Format.Bytes(direct.Size)}，占这一项的 {dpct:F1}%");
+                sb.AppendLine(Loc.T($"- 直属文件（不在子文件夹里的）：{direct.Count} 个，共 {Format.Bytes(direct.Size)}，占这一项的 {dpct:F1}%", $"- Direct files (not in subfolders): {direct.Count}, totaling {Format.Bytes(direct.Size)}, {dpct:F1}% of this item"));
             }
             var topFiles = node.AllFiles().OrderByDescending(x => x.Size).Take(20).ToList();
             if (topFiles.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("### 最大的文件（Top 20，含子文件夹内）");
+                sb.AppendLine(Loc.T("### 最大的文件（Top 20，含子文件夹内）", "### Largest files (Top 20, including in subfolders)"));
                 sb.AppendLine();
-                sb.AppendLine("| 文件 | 大小 | 修改时间 |");
+                sb.AppendLine(Loc.T("| 文件 | 大小 | 修改时间 |", "| File | Size | Modified |"));
                 sb.AppendLine("|---|---|---|");
                 foreach (var f in topFiles)
                 {
@@ -1102,12 +1112,12 @@ public sealed class AnalysisSession
             if (extAgg.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("### 扩展名构成（Top 10）");
+                sb.AppendLine(Loc.T("### 扩展名构成（Top 10）", "### Extension breakdown (Top 10)"));
                 sb.AppendLine();
-                sb.AppendLine("| 扩展名 | 类型 | 总大小 | 文件数 |");
+                sb.AppendLine(Loc.T("| 扩展名 | 类型 | 总大小 | 文件数 |", "| Extension | Type | Total size | Files |"));
                 sb.AppendLine("|---|---|---|---|");
                 foreach (var e in extAgg)
-                    sb.AppendLine($"| {(string.IsNullOrEmpty(e.Ext) ? "(无)" : e.Ext)} | {SpaceAnalyzer.TypeNameOf(e.Ext)} | {Format.Bytes(e.Size)} | {e.Count} |");
+                    sb.AppendLine($"| {(string.IsNullOrEmpty(e.Ext) ? Loc.T("(无)", "(none)") : e.Ext)} | {Loc.FileTypeName(SpaceAnalyzer.TypeNameOf(e.Ext))} | {Format.Bytes(e.Size)} | {e.Count} |");
             }
         }
         var text = sb.ToString();

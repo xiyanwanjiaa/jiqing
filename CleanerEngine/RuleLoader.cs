@@ -60,6 +60,9 @@ public static class RuleLoader
             if (r.MinAgeHours < 0 || r.MinAgeHours > 24 * 366) throw Bad(r, $"MinAgeHours 越界：{r.MinAgeHours}");
             if (r.Group.Length > 200 || r.Description.Length > 4000 || r.Cost.Length > 4000 || r.Special.Length > 100)
                 throw Bad(r, "文本字段过长");
+            // 英文字段（v0.3.9.0）：允许为空（老文件回落中文），但给了就同样过长度域
+            if (r.NameEn.Length > 200 || r.GroupEn.Length > 200 || r.DescriptionEn.Length > 4000 || r.CostEn.Length > 4000)
+                throw Bad(r, "英文文本字段过长");
             if (r.Targets == null || r.SkipIfProcessRunning == null) throw Bad(r, "Targets/SkipIfProcessRunning 为 null");
             foreach (var proc in r.SkipIfProcessRunning)
                 if (string.IsNullOrWhiteSpace(proc) || proc.Length > 260) throw Bad(r, "SkipIfProcessRunning 条目非法");

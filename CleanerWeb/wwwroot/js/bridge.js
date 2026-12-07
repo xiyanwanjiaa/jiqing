@@ -4,6 +4,7 @@
 // （v0.2.0 宿主误用 WebMessageAsJson 拿到双层编码、每条请求都解不出、前端整体哑火，
 // v0.2.0.3 已在宿主侧修复＋解包兜底，见 MainForm.ReadWebMessage / Bridge.HandleAsync）。
 (function () {
+  const _bl = (zh, en) => (window.LANG === 'en' ? en : zh);
   let seq = 1;
   const pending = new Map();
   const listeners = new Map();
@@ -31,13 +32,13 @@
   const RAW_FEATURES = [/Parameter '/, /must be/i, /\bException\b/, /System\./, /Microsoft\./, /HRESULT/, /0x[0-9A-Fa-f]{4,}/, /Object reference/, /driveName/, /stack trace/i, /could not/i, /failed to/i, /cannot be/i];
   function humanizeError(err) {
     const s = String(err == null ? '' : err);
-    if (!s) return '操作失败';
+    if (!s) return _bl('操作失败', 'Operation failed');
     const hasCjk = /[\u4e00-\u9fff]/.test(s);
     const latin = (s.match(/[A-Za-z]/g) || []).length;
     const raw = RAW_FEATURES.some((re) => re.test(s)) || (!hasCjk && latin >= 12);
     if (!raw) return s;
     reportError('bridge-raw-error', s, '');
-    return '操作失败，请重试（详情已记入日志）。';
+    return _bl('操作失败，请重试（详情已记入日志）。', 'Operation failed — please retry (details are in the log).');
   }
 
   // 全局错误上报（v0.2.0.3 防线）：未捕获异常与未处理的 Promise 异常统一经桥接
@@ -80,7 +81,7 @@
   window.B = {
     call(method, params) {
       return new Promise((resolve, reject) => {
-        if (!wv) { reject(new Error('桥接不可用')); return; }
+        if (!wv) { reject(new Error(_bl('桥接不可用', 'Bridge unavailable'))); return; }
         const id = seq++;
         let timer = null;
         if (!NO_TIMEOUT.has(method)) {
@@ -88,7 +89,7 @@
             if (!pending.has(id)) return;
             pending.delete(id);
             reportError('bridge-timeout', method, '');
-            reject(new Error('操作超时，宿主没有回应——可以重试；反复超时请看日志。'));
+            reject(new Error(_bl('操作超时，宿主没有回应——可以重试；反复超时请看日志。', 'Timed out — the host did not respond. You can retry; if it keeps timing out, check the log.')));
           }, CALL_TIMEOUT_MS);
         }
         pending.set(id, {

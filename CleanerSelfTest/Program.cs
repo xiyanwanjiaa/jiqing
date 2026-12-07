@@ -199,7 +199,9 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["app.postman.cache"] = (1, true), ["app.signal.cache"] = (1, true), ["app.vesktop.cache"] = (1, true),
     ["app.sogouinput.cefcache"] = (2, false), ["app.webcastmate.updater"] = (2, false),
     ["ai.models.storage"] = (3, false), ["media.offlinevideos"] = (3, false),
-    ["downloads.stale"] = (3, false), ["dev.project-artifacts"] = (3, false)
+    ["downloads.stale"] = (3, false), ["dev.project-artifacts"] = (3, false),
+    // v0.3.9.0 新增：被遗忘的压缩包（三档仅报告，Special 按类型兜底）
+    ["archives.forgotten"] = (3, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -2256,11 +2258,12 @@ Console.WriteLine("[v0.3.8.1]");
 
 // ---- 规则：总数与档位分布（v0.3.8.1 立 159 = 80/71/8；v0.3.8.4 录屏报告批
 // 全进三档后同步为 166 = 一档 80 / 二档 71 / 三档 15；v0.3.8.5 路径情报批
-// （16 一档＋12 二档＋4 三档）后同步为 198 = 一档 96 / 二档 83 / 三档 19） ----
-Check("rules-tier-dist-198", rules.Count == 198
+// （16 一档＋12 二档＋4 三档）后同步为 198 = 一档 96 / 二档 83 / 三档 19；
+// v0.3.9.0 被遗忘的压缩包进三档后同步为 199 = 一档 96 / 二档 83 / 三档 20） ----
+Check("rules-tier-dist-199", rules.Count == 199
     && rules.Count(r => r.Tier == Tier.One) == 96
     && rules.Count(r => r.Tier == Tier.Two) == 83
-    && rules.Count(r => r.Tier == Tier.Three) == 19,
+    && rules.Count(r => r.Tier == Tier.Three) == 20,
     $"total={rules.Count} t1={rules.Count(r => r.Tier == Tier.One)} t2={rules.Count(r => r.Tier == Tier.Two)} t3={rules.Count(r => r.Tier == Tier.Three)}");
 
 // ---- 新规则形状与边界 ----
@@ -2739,6 +2742,96 @@ Directory.CreateDirectory(Path.Combine(fx, "migJ", "batches", lbI[0].BatchId)); 
 var ocCol = storeI.MigrateTo(Path.Combine(fx, "migJ"));
 Check("migrate-collision-blocked", !ocCol.Success && storeI.ListBatches().Count == 1
     && Directory.Exists(lbI[0].Dir), $"ok={ocCol.Success} err={ocCol.Error}");
+
+// ============ 19. v0.3.9.0：双语字段 + 着色器三模式 + 被遗忘的压缩包 ============
+Console.WriteLine("[v0.3.9.0 Bilingual/ShaderModes/Archives]");
+// ---- 双语：全部规则英文字段齐全、无 CJK 混入、校验放行空英文（旧数据兼容） ----
+Check("i18n-all-rules-have-en", rules.All(r => r.NameEn.Length > 0 && r.GroupEn.Length > 0
+    && r.DescriptionEn.Length > 0 && r.CostEn.Length > 0));
+Check("i18n-en-no-cjk", rules.All(r => (r.NameEn + r.GroupEn + r.DescriptionEn + r.CostEn)
+    .All(c => c < 0x4E00 || c > 0x9FFF)));
+var arc = rules.First(r => r.Id == "archives.forgotten");
+Check("archives-rule-shape", arc.Tier == Tier.Three && arc.Special == "forgotten-archives"
+    && arc.Targets.Count == 0 && !arc.DefaultChecked && arc.Source.Contains("极清自研"));
+// 着色器五条：二档默认不勾、MinAgeHours 必须 0（三模式在宿主/前端裁剪，
+// 绝不能被 WebState 的 720/48 小时改龄劫持）
+Check("shader-rules-shape", ShaderCache.RuleIds.All(id =>
+{
+    var r = rules.First(x => x.Id == id);
+    return r.Tier == Tier.Two && !r.DefaultChecked;
+}));
+Check("shader-rules-no-minage", ShaderCache.RuleIds.All(id => rules.First(x => x.Id == id).Targets.All(t => (t.MinAgeHours ?? 0) == 0)
+    && rules.First(x => x.Id == id).MinAgeHours == 0));
+
+// ---- 着色器三模式（引擎 ShaderCache） ----
+var scNow = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+FileHit FH(string p, long size, DateTime utc) => new() { Path = p, Size = size, LastWriteUtc = utc };
+// 本地年月分桶：用本地时间构造再转 UTC，避免测试机时区影响断言
+DateTime LocalUtc(int y, int m, int d) => new DateTime(y, m, d, 12, 0, 0).ToUniversalTime();
+var scFiles = new List<FileHit>
+{
+    FH("a", 100, LocalUtc(2026, 11, 3)),
+    FH("b", 200, LocalUtc(2026, 11, 20)),
+    FH("c", 400, LocalUtc(2026, 9, 15)),
+    FH("d", 800, scNow.AddDays(-5)),
+};
+var buckets = ShaderCache.Bucketize(scFiles);
+Check("shader-buckets-count", buckets.Count == 3, $"n={buckets.Count}");
+Check("shader-buckets-order-desc", buckets[0].Key.CompareTo(buckets[1].Key) > 0 && buckets[1].Key.CompareTo(buckets[2].Key) > 0);
+var novBucket = buckets.First(b => b.Key == "2026-11");
+Check("shader-bucket-nov", novBucket.Count == 2 && novBucket.Bytes == 300, $"c={novBucket.Count} b={novBucket.Bytes}");
+Check("shader-monthkey-local", ShaderCache.MonthKey(LocalUtc(2026, 1, 31)) == "2026-01");
+// 30 天边界：恰好 30 天前算旧、30 天差 1 秒不算
+Check("shader-age30-exact", ShaderCache.IsOlderThan30Days(scNow.AddDays(-30), scNow));
+Check("shader-age30-inside", !ShaderCache.IsOlderThan30Days(scNow.AddDays(-30).AddSeconds(1), scNow));
+Check("shader-age30-recent", !ShaderCache.IsOlderThan30Days(scNow.AddDays(-1), scNow));
+// Filter：全部＝原样（与现行整树行为一致）、Age30 只留旧、Months 只留所选月
+var fAll = ShaderCache.Filter(scFiles, ShaderCache.Mode.All, null, scNow);
+Check("shader-filter-all-parity", fAll.Count == scFiles.Count && fAll.Sum(f => f.Size) == scFiles.Sum(f => f.Size));
+var fAge = ShaderCache.Filter(scFiles, ShaderCache.Mode.Age30, null, scNow);
+Check("shader-filter-age30", fAge.Count == 2 && fAge.All(f => f.Path is "a" or "c"), $"n={fAge.Count}");
+var fMon = ShaderCache.Filter(scFiles, ShaderCache.Mode.Months, new[] { "2026-09" }, scNow);
+Check("shader-filter-months", fMon.Count == 1 && fMon[0].Path == "c");
+Check("shader-filter-months-empty", ShaderCache.Filter(scFiles, ShaderCache.Mode.Months, Array.Empty<string>(), scNow).Count == 0
+    && ShaderCache.Filter(scFiles, ShaderCache.Mode.Months, null, scNow).Count == 0);
+Check("shader-parsemode", ShaderCache.ParseMode("all") == ShaderCache.Mode.All
+    && ShaderCache.ParseMode("months") == ShaderCache.Mode.Months
+    && ShaderCache.ParseMode("age30") == ShaderCache.Mode.Age30
+    && ShaderCache.ParseMode("junk") == ShaderCache.Mode.Age30
+    && ShaderCache.ParseMode(null) == ShaderCache.Mode.Age30);
+Check("shader-isrule", ShaderCache.IsShaderRule("gpu.nvidia.cache") && ShaderCache.IsShaderRule("game.steam.shadercache")
+    && !ShaderCache.IsShaderRule("gpu.nvidia.downloader") && !ShaderCache.IsShaderRule("temp.user"));
+
+// ---- 被遗忘的压缩包（引擎 SelectForgottenArchives） ----
+Check("archives-name", SpecialJudges.IsForgottenArchiveName("a.zip") && SpecialJudges.IsForgottenArchiveName("B.ISO")
+    && SpecialJudges.IsForgottenArchiveName("x.tar.gz") && SpecialJudges.IsForgottenArchiveName("y.7z")
+    && !SpecialJudges.IsForgottenArchiveName("a.txt") && !SpecialJudges.IsForgottenArchiveName("a.zipx")
+    && !SpecialJudges.IsForgottenArchiveName(""));
+long arcMB = 1024L * 1024;
+var arcNow = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+RawEntry RE(string p, long size, double ageDays, bool isDir = false) => new()
+{ FullPath = p, Size = size, LastWriteUtc = arcNow.AddDays(-ageDays), IsDir = isDir };
+var arcEntries = new List<RawEntry>
+{
+    RE(@"D:\Downloads\big.zip", 300 * arcMB, 200),                    // 命中
+    RE(@"D:\Downloads\huge.iso", 500 * arcMB, 400),                   // 命中（更大，排第一）
+    RE(@"D:\Downloads\small.zip", 100 * arcMB, 200),                  // 太小
+    RE(@"D:\Downloads\new.zip", 300 * arcMB, 30),                     // 太新
+    RE(@"D:\Downloads\edge.zip", 200 * arcMB, 180),                   // 恰好边界：200MB＋180 天 → 命中
+    RE(@"D:\Downloads\dir.zip", 300 * arcMB, 200, isDir: true),       // 目录跳过
+    RE(@"C:\Program Files\App\setup.zip", 300 * arcMB, 200),          // 程序区
+    RE(@"C:\Users\a\AppData\Local\App\cache.zip", 300 * arcMB, 200),  // AppData 段 → 程序区口径
+    RE(@"D:\x\DriverStore\FileRepository\big.zip", 300 * arcMB, 200), // 黑名单段
+    RE(@"D:\Downloads\big.zip", 300 * arcMB, 200),                    // 重复路径去重
+};
+var arcProg = new List<string> { @"C:\Program Files", @"C:\Windows", @"C:\ProgramData" };
+var (arcHits, arcBlack, arcProgCount) = SpecialJudges.SelectForgottenArchives(arcEntries, arcNow, arcProg);
+Check("archives-hits", arcHits.Count == 3, $"n={arcHits.Count}");
+Check("archives-sort-desc", arcHits.Count == 3 && arcHits[0].FullPath.EndsWith("huge.iso") && arcHits[2].FullPath.EndsWith("edge.zip"));
+Check("archives-program-area", arcProgCount == 2, $"n={arcProgCount}");
+Check("archives-blacklisted", arcBlack == 1, $"n={arcBlack}");
+Check("archives-thresholds", SpecialJudges.ForgottenArchiveMinBytes == 200 * arcMB
+    && SpecialJudges.ForgottenArchiveMinAgeDays == 180);
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

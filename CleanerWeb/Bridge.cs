@@ -79,7 +79,7 @@ public sealed class Bridge
     private async Task<object?> AnalysisLightAsync(string arm, Func<object?> f)
     {
         if (!await AcquireAnalysisGateAsync(arm, LightGateTimeout))
-            throw new Exception("分析正忙（另一项分析操作还没结束），请稍等一下再试。");
+            throw new Exception(Loc.T("分析正忙（另一项分析操作还没结束），请稍等一下再试。", "Analysis is busy (another analysis operation has not finished) — wait a moment and try again."));
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try { return f(); }
         finally
@@ -94,7 +94,7 @@ public sealed class Bridge
     private async Task<object?> AnalysisHeavyAsync(string arm, Func<object?> f)
     {
         if (!await AcquireAnalysisGateAsync(arm, HeavyGateTimeout))
-            throw new Exception("分析正忙（另一项分析操作还没结束），请稍等一下再试。");
+            throw new Exception(Loc.T("分析正忙（另一项分析操作还没结束），请稍等一下再试。", "Analysis is busy (another analysis operation has not finished) — wait a moment and try again."));
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try { return await Task.Run(f); }
         finally
@@ -280,7 +280,7 @@ public sealed class Bridge
         "residue.sendCancel" => ResidueSendCancel(),
         "web.search" => WebSearchOpen(p),
         "clipboard.setText" => ClipboardSet(p),
-        _ => throw new Exception($"未知方法：{method}")
+        _ => throw new Exception(Loc.T($"未知方法：{method}", $"Unknown method: {method}"))
     };
 
     private object WindowOp(Action a) { a(); return new { ok = true }; }
@@ -303,7 +303,7 @@ public sealed class Bridge
             var source = Truncate(PS(p, "source"), 500);
             var stack = Truncate(PS(p, "stack"), 2000);
             var text = $"[{kind}] {message}";
-            if (source.Length > 0) text += $"\r\n来源：{source}";
+            if (source.Length > 0) text += Loc.T($"\r\n来源：{source}", $"\r\nSource: {source}");
             if (stack.Length > 0) text += $"\r\n{stack}";
             StartupLog.FrontendError(text);
         }
@@ -335,7 +335,7 @@ public sealed class Bridge
     {
         var url = PS(p, "url");
         if (!url.StartsWith("https://github.com/xiyanwanjiaa/jiqing", StringComparison.Ordinal))
-            return new { ok = false, message = "只允许打开极清的 GitHub 项目页。" };
+            return new { ok = false, message = Loc.T("只允许打开极清的 GitHub 项目页。", "Only the JiQing GitHub project page may be opened.") };
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
@@ -344,7 +344,7 @@ public sealed class Bridge
         catch (Exception ex)
         {
             StartupLog.LogException("打开浏览器失败", ex);
-            return new { ok = false, message = $"没能打开浏览器。地址是 {url}，可以手动复制到浏览器打开。" };
+            return new { ok = false, message = Loc.T($"没能打开浏览器。地址是 {url}，可以手动复制到浏览器打开。", $"The browser could not be opened. The address is {url} — you can copy it into a browser manually.") };
         }
     }
 
@@ -371,6 +371,7 @@ public sealed class Bridge
             launchedElevated = WebState.LaunchedElevated,
             isMaximized = Ui(() => _form.WindowState == FormWindowState.Maximized),
             darkTheme = WebState.ResolvedDark(),
+            language = Loc.Code,
             themeFamily = WebState.ThemeFamilyNormalized,
             themeMode = WebState.ThemeModeNormalized,
             systemDark = WebState.SystemDark(),
@@ -394,7 +395,7 @@ public sealed class Bridge
         catch (Exception ex)
         {
             StartupLog.LogException("提权启动失败", ex);
-            throw new Exception("提权失败（可能在 UAC 弹窗中点了取消）。");
+            throw new Exception(Loc.T("提权失败（可能在 UAC 弹窗中点了取消）。", "Elevation failed (you may have cancelled the UAC prompt)."));
         }
     }
 
@@ -429,7 +430,7 @@ public sealed class Bridge
     private object WebSearchOpen(JsonElement p)
     {
         var url = SystemSpaceLogic.BuildSearchUrl(PS(p, "engine"), PS(p, "name"))
-                  ?? throw new Exception("没有可搜的名字。");
+                  ?? throw new Exception(Loc.T("没有可搜的名字。", "There is no name to search for."));
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
         return new { ok = true };
     }
@@ -452,14 +453,14 @@ public sealed class Bridge
         DriveProbeHub.RequestRefresh();
         var warnings = new List<string>();
         if (WebState.QuarantineOnSystemDrive)
-            warnings.Add("隔离区在系统盘：文件移入隔离区不会立即释放空间，要等保留期满删除后才真正腾出。");
+            warnings.Add(Loc.T("隔离区在系统盘：文件移入隔离区不会立即释放空间，要等保留期满删除后才真正腾出。", "Quarantine is on the system drive: moving files in does not free space immediately — space is only released when they are deleted after the retention period."));
         if (WebState.Settings.DryRun)
-            warnings.Add("当前是演习模式：扫描和清理都不会真的动文件。");
+            warnings.Add(Loc.T("当前是演习模式：扫描和清理都不会真的动文件。", "Dry-run mode is on: scanning and cleaning will not actually touch any files."));
         int skipped = WebState.LastScan.Count(i => CardCatalog.IsProcessSkipped(i, out _));
         if (skipped > 0)
-            warnings.Add($"有 {skipped} 项因为对应程序正在运行被跳过了（关掉程序后重新扫描就能清）。");
+            warnings.Add(Loc.T($"有 {skipped} 项因为对应程序正在运行被跳过了（关掉程序后重新扫描就能清）。", $"{skipped} item(s) were skipped because their programs are running (close the programs and scan again to clean them)."));
         int expired = WebState.Quarantine.ExpiredBatches(WebState.Settings.RetentionDays).Count;
-        if (expired > 0) warnings.Add($"有 {expired} 个隔离批次已过期，下次启动时自动清理。");
+        if (expired > 0) warnings.Add(Loc.T($"有 {expired} 个隔离批次已过期，下次启动时自动清理。", $"{expired} quarantine batch(es) have expired and will be cleaned automatically on the next start."));
 
         var lastClean = WebState.History.ReadAll().FirstOrDefault(h => h.Kind is "clean" or "clean-dryrun");
         long t12 = 0;
@@ -467,22 +468,22 @@ public sealed class Bridge
             t12 = WebState.LastScan.Where(i => i.Rule.Tier != Tier.Three).Sum(i => i.TotalSize);
         return new
         {
-            driveText = $"{root} 盘空间",
+            driveText = Loc.T($"{root} 盘空间", $"Drive {root} space"),
             driveDetail = driveTotal > 0
-                ? $"共 {Format.Bytes(driveTotal)} · 已用 {Format.Bytes(driveTotal - driveFree)} · 可用 {Format.Bytes(driveFree)}"
-                : "这次没读到该盘的容量信息",
+                ? Loc.T($"共 {Format.Bytes(driveTotal)} · 已用 {Format.Bytes(driveTotal - driveFree)} · 可用 {Format.Bytes(driveFree)}", $"Total {Format.Bytes(driveTotal)} · Used {Format.Bytes(driveTotal - driveFree)} · Free {Format.Bytes(driveFree)}")
+                : Loc.T("这次没读到该盘的容量信息", "Drive capacity could not be read this time"),
             usedBytes = driveTotal - driveFree,
             totalBytes = driveTotal,
             usedPctText = driveTotal > 0 ? $"{(driveTotal - driveFree) * 100.0 / driveTotal:F0}%" : "",
             totalText = Format.Bytes(driveTotal),
             warnings,
             lastCleanText = lastClean == null
-                ? "暂无清理记录。"
+                ? Loc.T("暂无清理记录。", "No cleanup records yet.")
                 : $"{lastClean.TimeUtc.ToLocalTime():yyyy-MM-dd HH:mm} — {lastClean.Summary}",
-            quarantineText = $"隔离区：{WebState.Settings.QuarantineRoot}（保留 {WebState.Settings.RetentionDays} 天）",
+            quarantineText = Loc.T($"隔离区：{WebState.Settings.QuarantineRoot}（保留 {WebState.Settings.RetentionDays} 天）", $"Quarantine: {WebState.Settings.QuarantineRoot} (kept {WebState.Settings.RetentionDays} days)"),
             hasScan = WebState.LastScan.Count > 0,
             totalText2 = WebState.LastScan.Count == 0 ? "" :
-                $"可清理：放心清 {Format.Bytes(WebState.LastScan.Where(i => i.Rule.Tier == Tier.One).Sum(i => i.TotalSize))}；含需确认共 {Format.Bytes(t12)}（口径为实际文件字节数）",
+                Loc.T($"可清理：放心清 {Format.Bytes(WebState.LastScan.Where(i => i.Rule.Tier == Tier.One).Sum(i => i.TotalSize))}；含需确认共 {Format.Bytes(t12)}（口径为实际文件字节数）", $"Cleanable: {Format.Bytes(WebState.LastScan.Where(i => i.Rule.Tier == Tier.One).Sum(i => i.TotalSize))} safe to clean; {Format.Bytes(t12)} including items to check (actual file bytes)"),
             dryRun = WebState.Settings.DryRun,
             retentionDays = WebState.Settings.RetentionDays,
             quarantineRoot = WebState.Settings.QuarantineRoot,
@@ -495,7 +496,7 @@ public sealed class Bridge
     private async Task<object> ScanStartAsync()
     {
         ThrowIfMigrating();
-        if (_scanCts != null) throw new Exception("扫描正在进行中。");
+        if (_scanCts != null) throw new Exception(Loc.T("扫描正在进行中。", "A scan is already running."));
         _scanCts = new CancellationTokenSource();
         try
         {
@@ -519,7 +520,7 @@ public sealed class Bridge
     {
         var ruleId = PS(p, "ruleId");
         var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
-                   ?? throw new Exception("该项不在最近一次扫描结果里。");
+                   ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
         var cards = CardCatalog.Build(new List<ItemScanResult> { item }, includeFiles: true);
         return cards[0].Rows[0];
     }
@@ -534,7 +535,7 @@ public sealed class Bridge
     {
         var ruleId = PS(p, "ruleId");
         var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
-                   ?? throw new Exception("该项不在最近一次扫描结果里。");
+                   ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
         bool redact = PB(p, "redact", true);
         string safeName = string.Concat(item.Rule.Name.Select(c =>
             Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
@@ -542,8 +543,8 @@ public sealed class Bridge
         {
             using var dlg = new SaveFileDialog
             {
-                Filter = "Markdown 文件|*.md",
-                FileName = $"单项占用报告-{safeName}-{DateTime.Now:yyyyMMdd-HHmm}.md"
+                Filter = Loc.T("Markdown 文件|*.md", "Markdown files|*.md"),
+                FileName = Loc.T($"单项占用报告-{safeName}-{DateTime.Now:yyyyMMdd-HHmm}.md", $"item-usage-report-{safeName}-{DateTime.Now:yyyyMMdd-HHmm}.md")
             };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
         });
@@ -563,10 +564,10 @@ public sealed class Bridge
     {
         var ruleId = PS(p, "ruleId");
         var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
-                   ?? throw new Exception("该项不在最近一次扫描结果里。");
+                   ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
         var rule = item.Rule;
         if (rule.Targets.Count == 0)
-            throw new Exception("这一项没有对应的文件夹（它走的是系统接口或只出报告）。");
+            throw new Exception(Loc.T("这一项没有对应的文件夹（它走的是系统接口或只出报告）。", "This item has no folder of its own (it goes through a system API or is report-only)."));
         var safety = new PathSafety();
         var candidates = new List<string>();
         foreach (var t in rule.Targets)
@@ -578,7 +579,7 @@ public sealed class Bridge
         }
         var existing = candidates.Where(Directory.Exists).ToList();
         if (existing.Count == 0)
-            throw new Exception("这个目录现在不存在（可能还没生成——相关程序运行过之后才会创建）。");
+            throw new Exception(Loc.T("这个目录现在不存在（可能还没生成——相关程序运行过之后才会创建）。", "This folder does not exist right now (it may not have been created yet — the related program creates it after it runs)."));
         string pick = existing[0];
         if (item.Files.Count > 0)
         {
@@ -622,7 +623,7 @@ public sealed class Bridge
         // 清理对同一批文件建两个批次互相竞争，长清理也无法取消。现在：正在
         // 清理时再触发直接拒绝；取消走 clean.cancel 臂，令牌一路传进引擎。
         ThrowIfMigrating();
-        if (_cleanCts != null) throw new Exception("清理正在进行中。");
+        if (_cleanCts != null) throw new Exception(Loc.T("清理正在进行中。", "A cleanup is already running."));
         _cleanCts = new CancellationTokenSource();
         try
         {
@@ -630,7 +631,34 @@ public sealed class Bridge
             var selected = WebState.LastScan
                 .Where(i => ids.Contains(i.Rule.Id) && i.Rule.Tier != Tier.Three && i.DisabledReason == null)
                 .ToList();
-            if (selected.Count == 0) throw new Exception("还没有勾选任何可清理项。");
+            if (selected.Count == 0) throw new Exception(Loc.T("还没有勾选任何可清理项。", "Nothing cleanable is selected yet."));
+            // 着色器缓存三模式（v0.3.9.0）：前端把每条着色器规则所选模式随
+            // shaderModes 回传；宿主用引擎同一判定（ShaderCache.Filter）把
+            // 扫描项裁成副本再交给清理——LastScan 原件不动（报告/复扫还要用），
+            // 未回传模式的着色器规则按默认 Age30 裁剪，与卡片展示口径一致。
+            if (p.TryGetProperty("shaderModes", out var modesEl) && modesEl.ValueKind == JsonValueKind.Object)
+            {
+                var utcNow = DateTime.UtcNow;
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    var item = selected[i];
+                    if (!ShaderCache.IsShaderRule(item.Rule.Id)) continue;
+                    var mode = ShaderCache.Mode.Age30;
+                    List<string>? months = null;
+                    if (modesEl.TryGetProperty(item.Rule.Id, out var mEl) && mEl.ValueKind == JsonValueKind.Object)
+                    {
+                        if (mEl.TryGetProperty("mode", out var modeEl) && modeEl.ValueKind == JsonValueKind.String)
+                            mode = ShaderCache.ParseMode(modeEl.GetString());
+                        if (mEl.TryGetProperty("months", out var monthsEl) && monthsEl.ValueKind == JsonValueKind.Array)
+                            months = monthsEl.EnumerateArray()
+                                .Where(e => e.ValueKind == JsonValueKind.String)
+                                .Select(e => e.GetString()!).ToList();
+                    }
+                    var copy = new ItemScanResult { Rule = item.Rule };
+                    copy.Files.AddRange(ShaderCache.Filter(item.Files, mode, months, utcNow));
+                    selected[i] = copy;
+                }
+            }
             var progress = new Progress<string>(s => Push("clean.progress", new { text = s }));
             try
             {
@@ -642,7 +670,8 @@ public sealed class Bridge
             {
                 // 取消不是出错：已处理的文件照常在隔离区里（批次清单增量落盘），
                 // 没轮到的原样不动。给前端一句人话，别让它把取消报成「清理出错」。
-                throw new Exception("清理已取消。已经处理的文件照常进了隔离区（可在隔离区查看或还原），没处理到的文件原样未动。");
+                throw new Exception(Loc.T("清理已取消。已经处理的文件照常进了隔离区（可在隔离区查看或还原），没处理到的文件原样未动。",
+                    "Cleanup cancelled. Files already processed are in quarantine as usual (view or restore them there); the rest were left untouched."));
             }
         }
         finally { _cleanCts.Dispose(); _cleanCts = null; }
@@ -654,20 +683,26 @@ public sealed class Bridge
     {
         var lines = new List<string>
         {
-            $"处理文件 {r.ProcessedFiles} 个，跳过 {r.SkippedFiles} 个。",
-            $"预计可释放（文件字节口径）：{Format.Bytes(r.EstimatedBytes)}。隔离区位于系统盘时，空间在隔离到期删除后才真正释放，两个数字不一致以实测差为准。"
+            Loc.T($"处理文件 {r.ProcessedFiles} 个，跳过 {r.SkippedFiles} 个。",
+                $"Processed {r.ProcessedFiles} file(s), skipped {r.SkippedFiles}."),
+            Loc.T($"预计可释放（文件字节口径）：{Format.Bytes(r.EstimatedBytes)}。隔离区位于系统盘时，空间在隔离到期删除后才真正释放，两个数字不一致以实测差为准。",
+                $"Estimated from file bytes: {Format.Bytes(r.EstimatedBytes)}. When quarantine sits on the system drive, space is only truly freed once quarantined files expire and are deleted — if the two numbers disagree, trust the measured difference.")
         };
         if (!string.IsNullOrEmpty(r.BatchId))
-            lines.Add($"隔离批次：{r.BatchId}（保留 {WebState.Settings.RetentionDays} 天，可在隔离区还原）");
+            lines.Add(Loc.T($"隔离批次：{r.BatchId}（保留 {WebState.Settings.RetentionDays} 天，可在隔离区还原）",
+                $"Quarantine batch: {r.BatchId} (kept {WebState.Settings.RetentionDays} days, restorable in Quarantine)"));
         lines.AddRange(r.Notes);
         // 跳过项按原因归类的人话行（占用/无权限/已不存在）：走普通行样式，不进红字失败区；
         // 英文异常原文只进诊断日志（见 WebCleanerService.CleanAsync 的归类与落盘）。
         var skipLines = r.SkipSummaryLines();
         var summary = r.DryRun
-            ? $"演习完成：共 {r.ProcessedFiles} 个文件本应被移入隔离区（实际未动任何文件）。"
+            ? Loc.T($"演习完成：共 {r.ProcessedFiles} 个文件本应被移入隔离区（实际未动任何文件）。",
+                $"Dry run done: {r.ProcessedFiles} file(s) would have been moved to quarantine (nothing was actually touched).")
             : r.MeasuredFreedBytes is long mfb
-                ? $"实际释放空间（清理前后可用空间差）：{Format.Bytes(mfb)}"
-                : "实际释放空间：这次没测得（清理前后没读到磁盘可用空间，清理本身已完成）。";
+                ? Loc.T($"实际释放空间（清理前后可用空间差）：{Format.Bytes(mfb)}",
+                    $"Space actually freed (free-space difference before/after): {Format.Bytes(mfb)}")
+                : Loc.T("实际释放空间：这次没测得（清理前后没读到磁盘可用空间，清理本身已完成）。",
+                    "Space actually freed: not measured this time (free space could not be read before/after; the cleanup itself completed).");
         return new { summary, lines, skipLines, failures = r.Failures, dryRun = r.DryRun, batchId = r.BatchId };
     }
 
@@ -678,7 +713,7 @@ public sealed class Bridge
     /// 彻底删除并发会互相踩文件。文案给人话，前端直接 toast。</summary>
     private void ThrowIfMigrating()
     {
-        if (_migrateCts != null) throw new Exception("隔离区正在搬迁中，等它搬完再操作。");
+        if (_migrateCts != null) throw new Exception(Loc.T("隔离区正在搬迁中，等它搬完再操作。", "Quarantine is being moved — wait until the move finishes."));
     }
 
     private QuarantineBatch? FindBatch(string id)
@@ -688,8 +723,8 @@ public sealed class Bridge
     {
         var local = utc.ToLocalTime();
         var today = DateTime.Today;
-        if (local.Date == today) return $"今天 {local:HH:mm}";
-        if (local.Date == today.AddDays(-1)) return $"昨天 {local:HH:mm}";
+        if (local.Date == today) return Loc.T($"今天 {local:HH:mm}", $"Today {local:HH:mm}");
+        if (local.Date == today.AddDays(-1)) return Loc.T($"昨天 {local:HH:mm}", $"Yesterday {local:HH:mm}");
         if (local.Year == today.Year) return local.ToString("MM-dd HH:mm");
         return local.ToString("yyyy-MM-dd HH:mm");
     }
@@ -698,9 +733,9 @@ public sealed class Bridge
     {
         var batches = WebState.Quarantine.ListBatches();
         long total = batches.Sum(b => b.TotalSize);
-        string summary = $"隔离区总量 {Format.Bytes(total)} / 上限 {WebState.Settings.QuarantineCapGB:F0} GB · 位置 {WebState.Settings.QuarantineRoot} · 保留 {WebState.Settings.RetentionDays} 天";
+        string summary = Loc.T($"隔离区总量 {Format.Bytes(total)} / 上限 {WebState.Settings.QuarantineCapGB:F0} GB · 位置 {WebState.Settings.QuarantineRoot} · 保留 {WebState.Settings.RetentionDays} 天", $"Quarantine total {Format.Bytes(total)} / cap {WebState.Settings.QuarantineCapGB:F0} GB · at {WebState.Settings.QuarantineRoot} · kept {WebState.Settings.RetentionDays} days");
         if (total > WebState.Settings.QuarantineCapGB * 1024 * 1024 * 1024)
-            summary += "（已超上限，下次清理时会优先清掉最旧的批次）";
+            summary += Loc.T("（已超上限，下次清理时会优先清掉最旧的批次）", " (over the cap — the oldest batches will be purged first at the next cleanup)");
         var now = DateTime.UtcNow;
         int retention = WebState.Settings.RetentionDays;
         return new
@@ -721,7 +756,7 @@ public sealed class Bridge
                     sizeText = Format.Bytes(b.TotalSize),
                     totalSize = b.TotalSize,
                     expiresText = expires.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
-                    daysLeftText = daysLeft > 0 ? $"还能留 {daysLeft} 天" : daysLeft == 0 ? "今天到期" : $"已过期 {-daysLeft} 天",
+                    daysLeftText = daysLeft > 0 ? Loc.T($"还能留 {daysLeft} 天", $"{daysLeft} day(s) left") : daysLeft == 0 ? Loc.T("今天到期", "Expires today") : Loc.T($"已过期 {-daysLeft} 天", $"Expired {-daysLeft} day(s) ago"),
                     entries = b.Entries.Where(e => e.Status == "Quarantined").Select(e => new
                     {
                         id = e.Id,
@@ -738,7 +773,7 @@ public sealed class Bridge
     private object QuarantineRestoreAll(JsonElement p)
     {
         ThrowIfMigrating();
-        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
+        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception(Loc.T("批次不存在（可能已被清理）。", "This batch no longer exists (it may have been purged)."));
         var o = WebState.Quarantine.Restore(b);
         WebState.History.Append(new HistoryStore.Record
         {
@@ -749,7 +784,7 @@ public sealed class Bridge
         });
         return new
         {
-            message = $"还原完成：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}。" + (o.Messages.Count > 0 ? "\n" + string.Join("\n", o.Messages.Take(3)) : ""),
+            message = Loc.T($"还原完成：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}。", $"Restore done: {o.Restored} restored, {o.Conflicts} conflicts, {o.Failed} failed.") + (o.Messages.Count > 0 ? "\n" + string.Join("\n", o.Messages.Take(3)) : ""),
             list = QuarantineListDto()
         };
     }
@@ -757,8 +792,8 @@ public sealed class Bridge
     private object QuarantineRestoreEntry(JsonElement p)
     {
         ThrowIfMigrating();
-        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
-        var entry = b.Entries.FirstOrDefault(e => e.Id == PS(p, "entryId")) ?? throw new Exception("该文件记录不存在。");
+        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception(Loc.T("批次不存在（可能已被清理）。", "This batch no longer exists (it may have been purged)."));
+        var entry = b.Entries.FirstOrDefault(e => e.Id == PS(p, "entryId")) ?? throw new Exception(Loc.T("该文件记录不存在。", "This file record no longer exists."));
         var o = WebState.Quarantine.Restore(b, new[] { entry.Id });
         WebState.History.Append(new HistoryStore.Record
         {
@@ -769,7 +804,7 @@ public sealed class Bridge
         });
         return new
         {
-            message = o.Restored > 0 ? "已还原。" : "还原失败：" + string.Join("；", o.Messages.Take(2)),
+            message = o.Restored > 0 ? Loc.T("已还原。", "Restored.") : Loc.T("还原失败：", "Restore failed: ") + string.Join(Loc.T("；", "; "), o.Messages.Take(2)),
             list = QuarantineListDto()
         };
     }
@@ -777,9 +812,9 @@ public sealed class Bridge
     private object QuarantinePurge(JsonElement p)
     {
         ThrowIfMigrating();
-        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception("批次不存在（可能已被清理）。");
+        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception(Loc.T("批次不存在（可能已被清理）。", "This batch no longer exists (it may have been purged)."));
         try { WebState.Quarantine.Purge(b); }
-        catch (Exception ex) { throw new Exception(HumanError.Wrap("删除失败", ex)); }
+        catch (Exception ex) { throw new Exception(HumanError.Wrap(Loc.T("删除失败", "Delete failed"), ex)); }
         WebState.History.Append(new HistoryStore.Record
         {
             TimeUtc = DateTime.UtcNow,
@@ -788,7 +823,7 @@ public sealed class Bridge
             Bytes = b.TotalSize,
             BatchId = b.BatchId
         });
-        return new { message = "已彻底删除。", list = QuarantineListDto() };
+        return new { message = Loc.T("已彻底删除。", "Permanently deleted."), list = QuarantineListDto() };
     }
 
     /// <summary>改址遗留提示 DTO（v0.3.8.6）：设置页与隔离区页共用同一份。</summary>
@@ -805,11 +840,11 @@ public sealed class Bridge
     /// </summary>
     private async Task<object> QuarantineMigrateAsync(JsonElement p)
     {
-        if (_migrateCts != null) throw new Exception("隔离区正在搬迁中。");
-        if (_cleanCts != null) throw new Exception("清理正在进行中，等它完成再搬迁隔离区。");
-        if (_scanCts != null) throw new Exception("扫描正在进行中，等它完成再搬迁隔离区。");
+        if (_migrateCts != null) throw new Exception(Loc.T("隔离区正在搬迁中。", "Quarantine is being moved."));
+        if (_cleanCts != null) throw new Exception(Loc.T("清理正在进行中，等它完成再搬迁隔离区。", "A cleanup is running — wait for it to finish before moving quarantine."));
+        if (_scanCts != null) throw new Exception(Loc.T("扫描正在进行中，等它完成再搬迁隔离区。", "A scan is running — wait for it to finish before moving quarantine."));
         var newRoot = PS(p, "quarantineRoot").Trim();
-        if (string.IsNullOrWhiteSpace(newRoot)) throw new Exception("新位置是空的。");
+        if (string.IsNullOrWhiteSpace(newRoot)) throw new Exception(Loc.T("新位置是空的。", "The new location is empty."));
         var oldRoot = WebState.Settings.QuarantineRoot;
         _migrateCts = new CancellationTokenSource();
         try
@@ -818,16 +853,16 @@ public sealed class Bridge
             var progress = new Progress<string>(s => Push("quarantine.migrateProgress", new { text = s }));
             var outcome = await Task.Run(() => store.MigrateTo(newRoot, progress, _migrateCts.Token));
             if (!outcome.Success)
-                throw new Exception(outcome.Error ?? "搬迁失败，旧位置原样未动，设置也没有切换。");
+                throw new Exception(outcome.Error ?? Loc.T("搬迁失败，旧位置原样未动，设置也没有切换。", "The move failed — the old location is untouched and the setting was not switched."));
             // 文件已落位且校验通过，此刻才套用设置并切换指向
             ApplySettingsPayload(p);
             WebState.SaveSettings();
             TrackOrphanAfterRepoint(oldRoot);
             string msg = outcome.FileCount > 0
-                ? $"隔离区已搬到 {WebState.Settings.QuarantineRoot}：{outcome.BatchCount} 批、{outcome.FileCount} 个文件（{Format.Bytes(outcome.TotalBytes)}）逐个校验无误。"
-                : "已保存。";
-            foreach (var w in outcome.Warnings) msg += " 注意：" + w;
-            if (WebState.QuarantineOnSystemDrive) msg += " 注意：隔离区在系统盘，移入不会立即释放空间。";
+                ? Loc.T($"隔离区已搬到 {WebState.Settings.QuarantineRoot}：{outcome.BatchCount} 批、{outcome.FileCount} 个文件（{Format.Bytes(outcome.TotalBytes)}）逐个校验无误。", $"Quarantine moved to {WebState.Settings.QuarantineRoot}: {outcome.BatchCount} batch(es), {outcome.FileCount} file(s) ({Format.Bytes(outcome.TotalBytes)}), each verified.")
+                : Loc.T("已保存。", "Saved.");
+            foreach (var w in outcome.Warnings) msg += Loc.T(" 注意：", " Note: ") + w;
+            if (WebState.QuarantineOnSystemDrive) msg += Loc.T(" 注意：隔离区在系统盘，移入不会立即释放空间。", " Note: quarantine is on the system drive, so moving files in will not free space immediately.");
             WebState.History.Append(new HistoryStore.Record
             {
                 TimeUtc = DateTime.UtcNow,
@@ -857,10 +892,10 @@ public sealed class Bridge
                 kind = h.Kind,
                 kindText = h.Kind switch
                 {
-                    "scan" => "扫描", "clean" => "清理", "clean-dryrun" => "演习清理",
-                    "restore" => "还原", "purge" => "彻底删除", "rename" => "重命名", "migrate" => "隔离区搬迁",
-                    "residue" => "残留识别",
-                    "pagefile" => "虚拟内存", "hibernate" => "休眠开关", "dism" => "组件清理", _ => h.Kind
+                    "scan" => Loc.T("扫描", "Scan"), "clean" => Loc.T("清理", "Clean"), "clean-dryrun" => Loc.T("演习清理", "Dry-run clean"),
+                    "restore" => Loc.T("还原", "Restore"), "purge" => Loc.T("彻底删除", "Purge"), "rename" => Loc.T("重命名", "Rename"), "migrate" => Loc.T("隔离区搬迁", "Quarantine move"),
+                    "residue" => Loc.T("残留识别", "Leftover check"),
+                    "pagefile" => Loc.T("虚拟内存", "Page file"), "hibernate" => Loc.T("休眠开关", "Hibernation"), "dism" => Loc.T("组件清理", "Component cleanup"), _ => h.Kind
                 },
                 summary = h.Summary,
                 batchId = h.BatchId,
@@ -894,7 +929,9 @@ public sealed class Bridge
         aiBaseUrl = WebState.Settings.AiBaseUrl,
         aiModel = WebState.Settings.AiModel,
         aiHasKey = AiService.HasKey,
-        aiRedact = WebState.Settings.AiRedactPaths
+        aiRedact = WebState.Settings.AiRedactPaths,
+        // 界面语言（v0.3.9.0）："zh" / "en"，前端据此渲染
+        language = Loc.Code
     };
 
     /// <summary>改址影响预检（v0.3.8.6）：前端保存前发现位置输入与当前不同才问。
@@ -957,6 +994,10 @@ public sealed class Bridge
             if (!string.IsNullOrWhiteSpace(aiKey)) AiService.SetKey(aiKey);
         }
         s.AiRedactPaths = PB(p, "aiRedact", s.AiRedactPaths);
+        // 界面语言（v0.3.9.0）：只认 "en"/"zh"，其余一律 zh；保存即生效，
+        // 前端保存后整页刷新切换语言，宿主文案同步走新语言。
+        var lang = PS(p, "language");
+        if (lang.Length > 0) { s.Language = lang == "en" ? "en" : "zh"; Loc.Set(s.Language); }
     }
 
     private object SettingsSave(JsonElement p)
@@ -967,7 +1008,10 @@ public sealed class Bridge
         ApplySettingsPayload(p);
         WebState.SaveSettings();
         TrackOrphanAfterRepoint(oldRoot);
-        string msg = "已保存。" + (WebState.QuarantineOnSystemDrive ? " 注意：隔离区在系统盘，移入不会立即释放空间。" : "");
+        string msg = Loc.T("已保存。", "Saved.")
+            + (WebState.QuarantineOnSystemDrive
+                ? Loc.T(" 注意：隔离区在系统盘，移入不会立即释放空间。", " Note: quarantine is on the system drive, so moving files in will not free space immediately.")
+                : "");
         // 改址没搬走、旧位置还留着隔离内容时，保存回执里当场点名（设置页/
         // 隔离区页另有常驻提示行，这里是保存那一刻的第一声）。
         if (!string.Equals(WebState.RootKey(oldRoot), WebState.RootKey(s.QuarantineRoot), StringComparison.OrdinalIgnoreCase))
@@ -975,12 +1019,14 @@ public sealed class Bridge
             var left = WebState.LeftoverQuarantines()
                 .FirstOrDefault(l => string.Equals(WebState.RootKey(l.Root), WebState.RootKey(oldRoot), StringComparison.OrdinalIgnoreCase));
             if (left.Root != null)
-                msg += $" 注意：旧位置 {left.Root} 里还有 {left.Count} 个隔离文件（{Format.Bytes(left.Bytes)}），没有丢，还在那里。";
+                msg += Loc.T($" 注意：旧位置 {left.Root} 里还有 {left.Count} 个隔离文件（{Format.Bytes(left.Bytes)}），没有丢，还在那里。",
+                    $" Note: the old location {left.Root} still holds {left.Count} quarantined file(s) ({Format.Bytes(left.Bytes)}) — nothing was lost, they are still there.");
         }
         // F31（v0.3.8.1）：AI 地址是 http 明文且非本机时，Key 会以明文 Bearer
         // 头出门——localhost 自建服务是正当用例不硬禁，但保存时必须明说让用户知情。
         if (IsInsecureAiUrl(s.AiBaseUrl))
-            msg += " 注意：AI 接口地址用的是 http 明文，API Key 会明文发出去——只在自家局域网或可信中转时才这样用，公网地址请改成 https。";
+            msg += Loc.T(" 注意：AI 接口地址用的是 http 明文，API Key 会明文发出去——只在自家局域网或可信中转时才这样用，公网地址请改成 https。",
+                " Note: the AI endpoint uses plain http, so the API key would be sent in clear text — only do this on your own LAN or a trusted relay; use https for public endpoints.");
         return new { message = msg, settings = SettingsGet() };
     }
 
@@ -1049,7 +1095,7 @@ public sealed class Bridge
     {
         string? picked = Ui(() =>
         {
-            using var dlg = new OpenFileDialog { CheckFileExists = false, Title = "选一个删不掉的文件" };
+            using var dlg = new OpenFileDialog { CheckFileExists = false, Title = Loc.T("选一个删不掉的文件", "Pick a file you cannot delete") };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
         });
         return new { path = picked };
@@ -1059,7 +1105,7 @@ public sealed class Bridge
     {
         string? picked = Ui(() =>
         {
-            using var dlg = new FolderBrowserDialog { Description = "选一个删不掉的文件夹" };
+            using var dlg = new FolderBrowserDialog { Description = Loc.T("选一个删不掉的文件夹", "Pick a folder you cannot delete") };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.SelectedPath : null;
         });
         return new { path = picked };
@@ -1120,7 +1166,7 @@ public sealed class Bridge
 
     private async Task<object> AnalysisStartAsync(JsonElement p)
     {
-        if (_analysisCts != null) throw new Exception("分析正在进行中。");
+        if (_analysisCts != null) throw new Exception(Loc.T("分析正在进行中。", "An analysis is already running."));
         // 入口校验（v0.3.7.6）：目标合法性在过门之前先判——空目标/相对
         // 路径/不存在的位置直接回人话，绝不许流进引擎深处炸出框架原文
         // （真机实证：空串一路喂到 DriveInfo，英文 ArgumentException
@@ -1134,7 +1180,7 @@ public sealed class Bridge
         // 取门同样走带超时的入口（v0.3.7.4）：万一门被占死，分析起不来也只是
         // 回一句人话，不许把 UI 线程拖进无限等。
         if (!await AcquireAnalysisGateAsync("analysis.start", HeavyGateTimeout))
-            throw new Exception("分析正忙（另一项分析操作还没结束），请稍等一下再试。");
+            throw new Exception(Loc.T("分析正忙（另一项分析操作还没结束），请稍等一下再试。", "Analysis is busy (another analysis operation has not finished) — wait a moment and try again."));
         try
         {
             await _analysis.StartAsync(targetCheck.Normalized, _analysisCts.Token);
@@ -1171,20 +1217,20 @@ public sealed class Bridge
 
     private object AnalysisSetSort(JsonElement p)
     {
-        if (_analysis.Current == null) throw new Exception("还没有分析结果。");
+        if (_analysis.Current == null) throw new Exception(Loc.T("还没有分析结果。", "There is no analysis result yet."));
         var (key, desc) = _analysis.ClickSort(PS(p, "key", "size"));
         return new { sortKey = key, sortDesc = desc, children = _analysis.ChildrenDtos(_analysis.Current) };
     }
 
     private object AnalysisChildren(JsonElement p)
     {
-        var node = _analysis.FindDir(PS(p, "path")) ?? throw new Exception("目录不在当前分析结果里。");
+        var node = _analysis.FindDir(PS(p, "path")) ?? throw new Exception(Loc.T("目录不在当前分析结果里。", "This folder is not in the current analysis result."));
         return new { rows = _analysis.ChildrenDtos(node) };
     }
 
     private object AnalysisLocalFiles(JsonElement p)
     {
-        var node = _analysis.FindDir(PS(p, "path")) ?? throw new Exception("目录不在当前分析结果里。");
+        var node = _analysis.FindDir(PS(p, "path")) ?? throw new Exception(Loc.T("目录不在当前分析结果里。", "This folder is not in the current analysis result."));
         // F34：limit>0 只回按大小排序的前 N 个＋总数；limit 缺省/0 = 全量（兼容旧前端与「显示全部」）
         var (rows, total) = _analysis.LocalFilesOf(node, PI(p, "limit", 0));
         return new { rows, total };
@@ -1230,7 +1276,7 @@ public sealed class Bridge
 
     private object AnalysisSetCurrent(JsonElement p)
     {
-        if (!_analysis.SetCurrent(PS(p, "path"))) throw new Exception("目录不在当前分析结果里。");
+        if (!_analysis.SetCurrent(PS(p, "path"))) throw new Exception(Loc.T("目录不在当前分析结果里。", "This folder is not in the current analysis result."));
         return AnalysisState();
     }
 
@@ -1265,7 +1311,7 @@ public sealed class Bridge
 
     private object AnalysisExport(JsonElement p)
     {
-        if (!_analysis.HasResult) throw new Exception("还没有分析结果。");
+        if (!_analysis.HasResult) throw new Exception(Loc.T("还没有分析结果。", "There is no analysis result yet."));
         // AI 可读报告（v0.2.3）：Markdown 单文件、文件名带日期；脱敏默认开，
         // 前端开关可关（PB 默认值与前端 checkbox 的默认勾选一致）。
         bool redact = PB(p, "redact", true);
@@ -1273,8 +1319,8 @@ public sealed class Bridge
         {
             using var dlg = new SaveFileDialog
             {
-                Filter = "Markdown 文件|*.md",
-                FileName = $"C盘占用报告-{DateTime.Now:yyyyMMdd-HHmm}.md"
+                Filter = Loc.T("Markdown 文件|*.md", "Markdown files|*.md"),
+                FileName = Loc.T($"C盘占用报告-{DateTime.Now:yyyyMMdd-HHmm}.md", $"drive-usage-report-{DateTime.Now:yyyyMMdd-HHmm}.md")
             };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
         });
@@ -1288,7 +1334,7 @@ public sealed class Bridge
     {
         string? picked = Ui(() =>
         {
-            using var dlg = new FolderBrowserDialog { Description = "选一个文件夹，以它为根开始分析", UseDescriptionForTitle = true };
+            using var dlg = new FolderBrowserDialog { Description = Loc.T("选一个文件夹，以它为根开始分析", "Pick a folder to analyze as the root"), UseDescriptionForTitle = true };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.SelectedPath : null;
         });
         return new { path = picked };
@@ -1297,18 +1343,18 @@ public sealed class Bridge
     /// <summary>单项导出给 AI（v0.3.2）：保存对话框选位置后写单项小报告；回形状与 analysis.export 一致。</summary>
     private object AnalysisExportItem(JsonElement p)
     {
-        if (!_analysis.HasResult) throw new Exception("还没有分析结果。");
+        if (!_analysis.HasResult) throw new Exception(Loc.T("还没有分析结果。", "There is no analysis result yet."));
         string path = PS(p, "path");
         bool isDir = PB(p, "isDir");
         bool redact = PB(p, "redact", true);
         string itemName = Path.GetFileName(path.TrimEnd('\\'));
-        if (itemName.Length == 0) itemName = "根目录";
+        if (itemName.Length == 0) itemName = Loc.T("根目录", "root");
         string? file = Ui(() =>
         {
             using var dlg = new SaveFileDialog
             {
-                Filter = "Markdown 文件|*.md",
-                FileName = $"单项占用报告-{itemName}-{DateTime.Now:yyyyMMdd-HHmm}.md"
+                Filter = Loc.T("Markdown 文件|*.md", "Markdown files|*.md"),
+                FileName = Loc.T($"单项占用报告-{itemName}-{DateTime.Now:yyyyMMdd-HHmm}.md", $"item-usage-report-{itemName}-{DateTime.Now:yyyyMMdd-HHmm}.md")
             };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
         });
@@ -1343,7 +1389,7 @@ public sealed class Bridge
     private async Task<object> AiCensusAskAsync()
     {
         if (!AiService.Configured)
-            return new { configured = false, ok = false, text = "", error = "尚未配置 AI。" };
+            return new { configured = false, ok = false, text = "", error = Loc.T("尚未配置 AI。", "AI is not configured yet.") };
         var r = await CensusService.AskAsync(redact: true, CancellationToken.None);
         return new { configured = true, ok = r.Ok, text = r.Text, error = r.Error };
     }
@@ -1358,8 +1404,8 @@ public sealed class Bridge
         {
             using var dlg = new SaveFileDialog
             {
-                Filter = "Markdown 文件|*.md",
-                FileName = $"一键询问AI盘点-{DateTime.Now:yyyyMMdd-HHmm}.md"
+                Filter = Loc.T("Markdown 文件|*.md", "Markdown files|*.md"),
+                FileName = Loc.T($"一键询问AI盘点-{DateTime.Now:yyyyMMdd-HHmm}.md", $"ask-ai-census-{DateTime.Now:yyyyMMdd-HHmm}.md")
             };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
         });
@@ -1390,7 +1436,7 @@ public sealed class Bridge
         if (PS(p, "kind") == "rule")
         {
             var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == PS(p, "ruleId"))
-                       ?? throw new Exception("该项不在最近一次扫描结果里。");
+                       ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
             return AskDto(await AiService.AskRuleAsync(item));
         }
         var path = PS(p, "path");
@@ -1406,7 +1452,7 @@ public sealed class Bridge
         }
         else if (t?.File is { } f)
         {
-            size = f.Size; typeName = SpaceAnalyzer.TypeNameOf(f.Extension);
+            size = f.Size; typeName = Loc.FileTypeName(SpaceAnalyzer.TypeNameOf(f.Extension));
             timeText = f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
         }
         else if (isDir && Directory.Exists(path))
@@ -1417,7 +1463,7 @@ public sealed class Bridge
         else if (!isDir && File.Exists(path))
         {
             var fi = new FileInfo(path);
-            size = fi.Length; typeName = SpaceAnalyzer.TypeNameOf(fi.Extension);
+            size = fi.Length; typeName = Loc.FileTypeName(SpaceAnalyzer.TypeNameOf(fi.Extension));
             timeText = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm");
         }
         return AskDto(await AiService.AskPathAsync(path, isDir, size, fileCount, dirCount, typeName, timeText));
@@ -1519,7 +1565,7 @@ public sealed class Bridge
 
     private async Task<object> ResidueScanAsync()
     {
-        if (_residueCts != null) throw new Exception("残留扫描正在进行中。");
+        if (_residueCts != null) throw new Exception(Loc.T("残留扫描正在进行中。", "A leftover scan is already running."));
         StartupLog.Stage("[残留] 扫描开始");
         _residueCts = new CancellationTokenSource();
         try
@@ -1549,7 +1595,7 @@ public sealed class Bridge
     /// </summary>
     private async Task<object> ResidueSendToCleanAsync(JsonElement p)
     {
-        if (_residueSendCts != null) throw new Exception("正在收集上一批残留的文件，请稍候。");
+        if (_residueSendCts != null) throw new Exception(Loc.T("正在收集上一批残留的文件，请稍候。", "Still collecting the previous batch of leftover files — please wait."));
         _residueSendCts = new CancellationTokenSource();
         try
         {
@@ -1593,15 +1639,15 @@ public sealed class Bridge
     private object ResidueExport(JsonElement p)
     {
         if (ResidueService.LastResidue.Count == 0)
-            throw new Exception("还没有残留扫描结果：先点「扫描残留」。");
+            throw new Exception(Loc.T("还没有残留扫描结果：先点「扫描残留」。", "There is no leftover scan result yet: run Scan leftovers first."));
         StartupLog.Stage("[残留] 导出报告开始");
         bool redact = PB(p, "redact", true);
         string? file = Ui(() =>
         {
             using var dlg = new SaveFileDialog
             {
-                Filter = "Markdown 文件|*.md",
-                FileName = $"残留识别报告-{DateTime.Now:yyyyMMdd-HHmm}.md"
+                Filter = Loc.T("Markdown 文件|*.md", "Markdown files|*.md"),
+                FileName = Loc.T($"残留识别报告-{DateTime.Now:yyyyMMdd-HHmm}.md", $"leftover-report-{DateTime.Now:yyyyMMdd-HHmm}.md")
             };
             return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
         });
@@ -1614,13 +1660,13 @@ public sealed class Bridge
     // ---------------- 节点操作 ----------------
 
     private NodeTarget NodeTargetOf(JsonElement p)
-        => _analysis.TargetOf(PS(p, "path"), PB(p, "isDir")) ?? throw new Exception("该项已不在当前分析结果里。");
+        => _analysis.TargetOf(PS(p, "path"), PB(p, "isDir")) ?? throw new Exception(Loc.T("该项已不在当前分析结果里。", "This item is no longer in the current analysis result."));
 
     private object NodeOpen(JsonElement p)
     {
         var t = NodeTargetOf(p);
         var (ok, err) = _analysis.OpenNode(t);
-        if (!ok) throw new Exception(err ?? "打开失败。");
+        if (!ok) throw new Exception(err ?? Loc.T("打开失败。", "Could not open it."));
         return new { navigated = t.IsDir, state = t.IsDir ? AnalysisState() : null };
     }
 
@@ -1653,7 +1699,7 @@ public sealed class Bridge
     private object NodeRename(JsonElement p)
     {
         var r = _analysis.Rename(PS(p, "path"), PB(p, "isDir"), PS(p, "newName"));
-        if (!r.Ok) throw new Exception(r.Error ?? "重命名失败。");
+        if (!r.Ok) throw new Exception(r.Error ?? Loc.T("重命名失败。", "Rename failed."));
         return new { newPath = r.NewPath, state = AnalysisState() };
     }
 
@@ -1661,7 +1707,7 @@ public sealed class Bridge
     {
         var r = _analysis.DeletePreview(PS(p, "path"), PB(p, "isDir"));
         if (r.RemovedFromModel) return new { removedFromModel = true, message = r.Error, state = AnalysisState() };
-        if (!r.Ok) throw new Exception(r.Error ?? "无法删除。");
+        if (!r.Ok) throw new Exception(r.Error ?? Loc.T("无法删除。", "Cannot delete."));
         // path/retentionDays 供前端拼防误删确认框（完整路径＋大小＋后果，v0.2.3 第 5 项口径）
         return new { token = r.Token, count = r.Count, total = r.Total, totalText = Format.Bytes(r.Total), message = r.Message, path = PS(p, "path"), retentionDays = WebState.Settings.RetentionDays };
     }
@@ -1669,14 +1715,14 @@ public sealed class Bridge
     private object NodeDeleteCommit(JsonElement p)
     {
         var r = _analysis.DeleteCommit(PS(p, "token"));
-        if (!r.Ok) throw new Exception(r.Error ?? "删除失败。");
+        if (!r.Ok) throw new Exception(r.Error ?? Loc.T("删除失败。", "Delete failed."));
         return new { moved = r.Moved, failed = r.Failed, errors = r.Errors ?? new List<string>(), state = AnalysisState() };
     }
 
     private object NodeSendToClean(JsonElement p)
     {
         var r = _analysis.SendToClean(PS(p, "path"), PB(p, "isDir"));
-        if (!r.Ok) throw new Exception(r.Error ?? "无法送去清理。");
+        if (!r.Ok) throw new Exception(r.Error ?? Loc.T("无法送去清理。", "Cannot send to cleanup."));
         return new { ok = true };
     }
 }

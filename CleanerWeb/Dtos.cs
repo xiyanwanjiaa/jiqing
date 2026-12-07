@@ -43,6 +43,30 @@ public sealed class RowDto
     public List<string> Warnings { get; set; } = new();
     public List<string> ReportLines { get; set; } = new();
     public List<FileSampleDto> Files { get; set; } = new();
+    /// <summary>着色器缓存三模式数据（v0.3.9.0）：仅五条着色器规则有值，其余为 null。
+    /// 前端据此渲染模式切换与月份勾选，并按当前模式算展示大小；清理执行时
+    /// 前端把模式回传 clean.execute，宿主用引擎同一判定（ShaderCache.Filter）裁剪。</summary>
+    public ShaderDto? Shader { get; set; }
+}
+
+/// <summary>着色器缓存的按月分桶（v0.3.9.0）：月份键 yyyy-MM 按本地时间归桶，
+/// 与引擎 ShaderCache.Bucketize 同口径；Age30* 是默认模式（仅删 30 天前）的子集量。</summary>
+public sealed class ShaderBucketDto
+{
+    public string Key { get; set; } = "";
+    public string Label { get; set; } = "";
+    public int Count { get; set; }
+    public long Bytes { get; set; }
+    public string SizeText { get; set; } = "";
+}
+
+public sealed class ShaderDto
+{
+    public List<ShaderBucketDto> Buckets { get; set; } = new();
+    public long Age30Bytes { get; set; }
+    public int Age30Count { get; set; }
+    public long TotalBytes { get; set; }
+    public int TotalCount { get; set; }
 }
 
 public sealed class CardDto

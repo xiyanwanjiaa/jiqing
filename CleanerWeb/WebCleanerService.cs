@@ -72,6 +72,7 @@ public static class WebCleanerService
                         "ai-model-storage" => ScanAiModelStorage(rule, ct),
                         "offline-videos" => ScanOfflineVideos(rule, ct),
                         "stale-downloads" => ScanStaleDownloads(rule, ct),
+                        "forgotten-archives" => ScanForgottenArchives(rule, ct),
                         "project-artifacts" => ScanProjectArtifacts(rule, ct),
                         _ => scanner.ScanRule(rule, ct)
                     };
@@ -79,14 +80,15 @@ public static class WebCleanerService
                 catch (Exception ex)
                 {
                     item = new ItemScanResult { Rule = rule };
-                    item.Warnings.Add(HumanError.Wrap("扫描失败", ex));
+                    item.Warnings.Add(HumanError.Wrap(Loc.T("扫描失败", "Scan failed"), ex));
                 }
                 if (rule.Id == "wu.download")
                 {
                     var procs = Scanner.CurrentProcessNames();
                     if (procs.Contains("TiWorker") || procs.Contains("MoUsoCoreWorker"))
                     {
-                        item.DisabledReason = "Windows Update 正在工作（系统更新组件运行中），本项已禁用，待更新空闲后可再扫";
+                        item.DisabledReason = Loc.T("Windows Update 正在工作（系统更新组件运行中），本项已禁用，待更新空闲后可再扫",
+                            "Windows Update is working (update components are running); this item is disabled — scan again when the update is idle");
                         item.Files.Clear();
                     }
                 }
@@ -137,10 +139,10 @@ public static class WebCleanerService
         var item = new ItemScanResult { Rule = rule };
         var root = RecycleBinRoot();
         var (size, count) = MeasureRecycleBin(root);
-        if (count > 0 && size == 0) item.Warnings.Add("回收站目录无权限读取，大小可能不准");
+        if (count > 0 && size == 0) item.Warnings.Add(Loc.T("回收站目录无权限读取，大小可能不准", "No permission to read the Recycle Bin folder — its size may be inaccurate"));
         if (count > 0)
         {
-            item.Note = $"共 {count} 个文件（清空走系统接口，不进隔离区）";
+            item.Note = Loc.T($"共 {count} 个文件（清空走系统接口，不进隔离区）", $"{count} file(s) in total (emptied via the system API, not quarantined)");
             // 用一个虚拟命中承载大小显示（不参与隔离）
             item.Files.Add(new FileHit { Path = root, Size = size, LastWriteUtc = DateTime.UtcNow });
         }
@@ -202,22 +204,22 @@ public static class WebCleanerService
             {
                 var stats = new MftScanStats();
                 var raw = NtfsMftVolumeReader.ReadDrive(driveRoot, stats, ct);
-                return (raw, "直读 NTFS MFT");
+                return (raw, Loc.T("直读 NTFS MFT", "direct NTFS MFT read"));
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                 return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
-                    $"目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）");
+                    Loc.T($"目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）", $"folder walk (MFT read failed: {HumanError.Sanitize(ex.Message, "fell back to folder walk")})"));
             }
         }
         return (DirectoryWalker.Walk(driveRoot, GetClusterSize(driveRoot), ct),
             fs == ""
-                ? "目录遍历（读不到该盘的分区格式，设备可能未就绪）"
+                ? Loc.T("目录遍历（读不到该盘的分区格式，设备可能未就绪）", "folder walk (the drive's file system could not be read — the device may not be ready)")
                 : string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase)
-                    ? "目录遍历（MFT 需管理员权限，当前未提权，个别受保护目录可能扫不到）"
-                    : $"目录遍历（分区格式 {fs}，非 NTFS）");
+                    ? Loc.T("目录遍历（MFT 需管理员权限，当前未提权，个别受保护目录可能扫不到）", "folder walk (MFT reads need administrator rights — not elevated, so some protected folders may be missed)")
+                    : Loc.T($"目录遍历（分区格式 {fs}，非 NTFS）", $"folder walk (file system {fs}, not NTFS)"));
     }
 
     /// <summary>
@@ -241,9 +243,9 @@ public static class WebCleanerService
         }
         item.Skips.Blacklisted += blacklisted;
         item.Skips.ReparseSkipped += reparse;
-        item.Warnings.Add($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 1 GB 的日志文件");
+        item.Warnings.Add(Loc.T($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 1 GB 的日志文件", $"Scan route: {routeNote}; covers the whole system drive, single log files ≥ 1 GB only"));
         if (item.Files.Count > 0)
-            item.Note = "清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。";
+            item.Note = Loc.T("清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。", "Cleanup splits by size: files that fit go to quarantine; files that do not are deleted directly and cannot be recovered (each is listed in the separate confirmation).");
         return item;
     }
 
@@ -280,9 +282,9 @@ public static class WebCleanerService
         }
         item.Skips.Blacklisted += blacklisted;
         item.Skips.ReparseSkipped += reparse;
-        item.Warnings.Add($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 512 MB 的 .dmp 转储；系统转储与通用崩溃目录已排除（{systemExcluded} 个归「内存转储文件」「崩溃与错误报告」两项管）");
+        item.Warnings.Add(Loc.T($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 512 MB 的 .dmp 转储；系统转储与通用崩溃目录已排除（{systemExcluded} 个归「内存转储文件」「崩溃与错误报告」两项管）", $"Scan route: {routeNote}; covers the whole system drive, single .dmp files ≥ 512 MB only; system dumps and common crash folders are excluded ({systemExcluded} belong to the Memory dumps / Crash reports items)"));
         if (item.Files.Count > 0)
-            item.Note = "清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。";
+            item.Note = Loc.T("清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。", "Cleanup splits by size: files that fit go to quarantine; files that do not are deleted directly and cannot be recovered (each is listed in the separate confirmation).");
         return item;
     }
 
@@ -321,7 +323,7 @@ public static class WebCleanerService
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这是戴尔 SupportAssist「系统修复」的快照（和系统还原点一个性质）。极清只报大小、不提供删除：打开 Dell SupportAssist → 设置 → 关掉「系统修复」，它会自己把快照清掉。";
+            item.Note = Loc.T("这是戴尔 SupportAssist「系统修复」的快照（和系统还原点一个性质）。极清只报大小、不提供删除：打开 Dell SupportAssist → 设置 → 关掉「系统修复」，它会自己把快照清掉。", "These are Dell SupportAssist System Repair snapshots (same nature as restore points). JiQing only reports the size: open Dell SupportAssist → Settings → turn off System Repair and it clears the snapshots itself.");
         }
         return item;
     }
@@ -382,7 +384,7 @@ public static class WebCleanerService
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这些是模拟器的命根子数据（虚拟磁盘镜像），极清只报大小、不提供删除入口。想腾空间：在模拟器里删掉不用的多开实例，或用模拟器自带的磁盘清理/迁移功能，也可以正规卸载不用的模拟器。";
+            item.Note = Loc.T("这些是模拟器的命根子数据（虚拟磁盘镜像），极清只报大小、不提供删除入口。想腾空间：在模拟器里删掉不用的多开实例，或用模拟器自带的磁盘清理/迁移功能，也可以正规卸载不用的模拟器。", "These are the emulators' core data (virtual disk images). JiQing only reports the size. To free space: delete unused instances inside the emulator, use its built-in disk cleanup/migration, or uninstall emulators you no longer use.");
         }
         return item;
     }
@@ -416,7 +418,7 @@ public static class WebCleanerService
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这些是 iPhone/iPad 的整机备份，极清只报大小、不提供删除入口。想清旧备份：打开 iTunes 或 Apple Devices，在备份列表里删（能看清每份是哪台设备、什么时候的）。";
+            item.Note = Loc.T("这些是 iPhone/iPad 的整机备份，极清只报大小、不提供删除入口。想清旧备份：打开 iTunes 或 Apple Devices，在备份列表里删（能看清每份是哪台设备、什么时候的）。", "These are full iPhone/iPad device backups. JiQing only reports the size. To remove old backups: open iTunes or Apple Devices and delete them from the backup list (you can see which device and when).");
         }
         return item;
     }
@@ -438,7 +440,7 @@ public static class WebCleanerService
         if (bytes <= 0) return item;
         item.ReportBytes = bytes;
         item.ReportLines.Add($"模型目录：{dir}｜{Format.Bytes(bytes)}{(string.IsNullOrWhiteSpace(envVal) ? "（默认位置）" : "（按你设的 OLLAMA_MODELS）")}");
-        item.Note = "这些是你下载到本地的大模型，极清只报大小、不提供删除入口。想删某个模型用 ollama rm <模型名>；想挪到别的盘，设环境变量 OLLAMA_MODELS 指向新位置再重启 Ollama。";
+        item.Note = Loc.T("这些是你下载到本地的大模型，极清只报大小、不提供删除入口。想删某个模型用 ollama rm <模型名>；想挪到别的盘，设环境变量 OLLAMA_MODELS 指向新位置再重启 Ollama。", "These are large models you downloaded locally. JiQing only reports the size. Remove a model with ollama rm <model name>; to move them to another drive, set the OLLAMA_MODELS environment variable to the new location and restart Ollama.");
         return item;
     }
 
@@ -462,7 +464,7 @@ public static class WebCleanerService
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             ReadJanDataDir());
         return ScanReportDirs(rule, candidates,
-            "这些是本地 AI 工具下载的模型权重（Hugging Face / LM Studio / GPT4All / Jan / ModelScope / Whisper / PyTorch Hub），是你的资产、不是缓存——极清只报大小、不给删除入口。要清请在对应工具里删模型，或自行删除对应目录；Ollama 的模型另有单独一条。", ct);
+            Loc.T("这些是本地 AI 工具下载的模型权重（Hugging Face / LM Studio / GPT4All / Jan / ModelScope / Whisper / PyTorch Hub），是你的资产、不是缓存——极清只报大小、不给删除入口。要清请在对应工具里删模型，或自行删除对应目录；Ollama 的模型另有单独一条。", "These are model weights downloaded by local AI tools (Hugging Face / LM Studio / GPT4All / Jan / ModelScope / Whisper / PyTorch Hub) — your assets, not cache. JiQing only reports sizes. Delete models inside the tool itself, or remove the folders yourself; Ollama models have their own separate item."), ct);
     }
 
     /// <summary>Jan 的数据目录：读它自己的 settings.json 里的 data_folder
@@ -522,7 +524,7 @@ public static class WebCleanerService
             ct.ThrowIfCancellationRequested();
             if (PathSafety.IsBlacklisted(root, out var reason))
             {
-                item.Warnings.Add($"已拦截：{app}定位到的目录命中硬保护（{reason}），按红线不报：{root}");
+                item.Warnings.Add(Loc.T($"已拦截：{app}定位到的目录命中硬保护（{reason}），按红线不报：{root}", $"Blocked: the folder located for {app} hits the hard-protection list ({reason}) and is not reported, per the red line: {root}"));
                 continue;
             }
             if (!Directory.Exists(root)) continue;
@@ -537,7 +539,7 @@ public static class WebCleanerService
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这些是你在客户端里下载好的视频本体（不是缓存），极清按各客户端自己的下载记录定位到实际目录、只报大小，永不提供删除入口。想清：到对应客户端的「下载」里删，或自行处理上面这些目录；不想再占 C 盘，就在客户端设置里把下载位置改到别的盘。";
+            item.Note = Loc.T("这些是你在客户端里下载好的视频本体（不是缓存），极清按各客户端自己的下载记录定位到实际目录、只报大小，永不提供删除入口。想清：到对应客户端的「下载」里删，或自行处理上面这些目录；不想再占 C 盘，就在客户端设置里把下载位置改到别的盘。", "These are actual videos you downloaded in the apps (not cache). JiQing locates the real folders from each app's own download records and only reports sizes — never a delete button. To clear: delete them in the app's Downloads, or handle the folders above yourself; to stop them using drive C, change the download location in the app settings.");
         }
         return item;
     }
@@ -578,12 +580,70 @@ public static class WebCleanerService
             item.ReportLines.Add($"{hit.FullPath}｜{Format.Bytes(hit.Size)}（最后修改 {hit.LastWriteUtc.ToLocalTime():yyyy-MM-dd}）");
         }
         if (blacklisted > 0)
-            item.Warnings.Add($"有 {blacklisted} 个残件命中硬保护名单，已按红线跳过不报。");
+            item.Warnings.Add(Loc.T($"有 {blacklisted} 个残件命中硬保护名单，已按红线跳过不报。", $"{blacklisted} partial file(s) hit the hard-protection list and were skipped, per the red line."));
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这些是下载了一半就中断、又躺了至少 7 天的未完成残件（浏览器/下载器的半成品文件）。极清只报清单、不给删除入口——下载目录是你的地盘，删不删你自己定；还在下的千万别动，动了就得重下。";
+            item.Note = Loc.T("这些是下载了一半就中断、又躺了至少 7 天的未完成残件（浏览器/下载器的半成品文件）。极清只报清单、不给删除入口——下载目录是你的地盘，删不删你自己定；还在下的千万别动，动了就得重下。", "These are unfinished downloads that stopped halfway and have sat there for at least 7 days. JiQing only lists them — your Downloads folder is your territory, deleting is your call. Do not touch anything still downloading; you would have to start over.");
         }
+        return item;
+    }
+
+    /// <summary>
+    /// 被遗忘的压缩包只报告（v0.3.9.0，三档）：所有就绪的固定盘上找
+    /// 单个 ≥200 MB、最后修改 ≥180 天前的压缩包/镜像文件（.zip/.rar/.7z/
+    /// .tar/.gz/.tgz/.bz2/.xz/.iso/.img/.wim）。只扫用户活动区——程序区
+    /// （Program Files、Windows、ProgramData）与任何 AppData 路径段一律
+    /// 排除，选择逻辑在引擎 SelectForgottenArchives。Files 恒空、零删除
+    /// 入口（与 downloads.stale / videos.oversized 同属按类型兜底家族）。
+    /// </summary>
+    private static ItemScanResult ScanForgottenArchives(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var programDirs = new List<string>();
+        foreach (var sf in new[]
+        {
+            Environment.SpecialFolder.ProgramFiles,
+            Environment.SpecialFolder.ProgramFilesX86,
+            Environment.SpecialFolder.Windows,
+            Environment.SpecialFolder.CommonApplicationData,
+        })
+        {
+            var p = Environment.GetFolderPath(sf);
+            if (p.Length > 0) programDirs.Add(p);
+        }
+
+        var entries = new List<RawEntry>();
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            ct.ThrowIfCancellationRequested();
+            bool ready;
+            try { ready = drive.IsReady && drive.DriveType == DriveType.Fixed; }
+            catch { ready = false; }
+            if (!ready) continue;
+            var (raw, _) = ReadDriveEntries(drive.RootDirectory.FullName, ct);
+            entries.AddRange(raw);
+        }
+        var (hits, blacklisted, programArea) = SpecialJudges.SelectForgottenArchives(entries, DateTime.UtcNow, programDirs);
+        long total = 0;
+        foreach (var hit in hits)
+        {
+            total += hit.Size;
+            item.ReportLines.Add(Loc.T(
+                $"{hit.FullPath}｜{Format.Bytes(hit.Size)}（最后修改 {hit.LastWriteUtc.ToLocalTime():yyyy-MM-dd}）",
+                $"{hit.FullPath} | {Format.Bytes(hit.Size)} (last modified {hit.LastWriteUtc.ToLocalTime():yyyy-MM-dd})"));
+        }
+        item.Skips.Blacklisted += blacklisted;
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T(
+                "这些是单个 ≥200 MB、且至少半年没动过的压缩包或镜像文件，多半是下完就忘了的安装包、备份或整包下载。极清只报清单、不给删除入口——里面装的什么只有你知道，确认不要了请到资源管理器里自行处理。",
+                "These are archive or image files of at least 200 MB each that have not been touched for at least six months — usually installers, backups or bulk downloads forgotten after downloading. JiQing only lists them and never offers a delete button — only you know what is inside; remove them in File Explorer if you are sure.");
+        }
+        if (programArea > 0)
+            item.Warnings.Add(Loc.T($"有 {programArea} 个大压缩包位于程序区（Program Files / Windows / ProgramData 等），已按口径排除不报。",
+                $"{programArea} large archive(s) sit in program areas (Program Files / Windows / ProgramData) and were excluded by design."));
         return item;
     }
 
@@ -677,11 +737,11 @@ public static class WebCleanerService
             item.ReportLines.Add($"{artifactDir}（项目 {projectDir}）｜{Format.Bytes(bytes)}");
         }
         if (skipTracked + skipOwnGit + skipUnverified > 0)
-            item.Warnings.Add($"已按 git 闸门跳过 {skipTracked + skipOwnGit + skipUnverified} 个产物目录（被 git 跟踪 {skipTracked} 个、自身是仓库 {skipOwnGit} 个、无法核实 {skipUnverified} 个）——拿不准的一律不报。");
+            item.Warnings.Add(Loc.T($"已按 git 闸门跳过 {skipTracked + skipOwnGit + skipUnverified} 个产物目录（被 git 跟踪 {skipTracked} 个、自身是仓库 {skipOwnGit} 个、无法核实 {skipUnverified} 个）——拿不准的一律不报。", $"Skipped {skipTracked + skipOwnGit + skipUnverified} artifact folder(s) at the git gate ({skipTracked} tracked by git, {skipOwnGit} repos themselves, {skipUnverified} unverifiable) — anything uncertain is never reported."));
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这些是源码项目里的构建产物（node_modules、target、build 等），删了能重新装依赖/重新编译——但仍是你的工程现场，极清只报大小、不给删除入口。要清请在项目里自行删除，或用包管理器/构建工具自带的清理命令。";
+            item.Note = Loc.T("这些是源码项目里的构建产物（node_modules、target、build 等），删了能重新装依赖/重新编译——但仍是你的工程现场，极清只报大小、不给删除入口。要清请在项目里自行删除，或用包管理器/构建工具自带的清理命令。", "These are build artifacts in source projects (node_modules, target, build, ...). Deleting them is recoverable by reinstalling dependencies / rebuilding — but they are still your work site, so JiQing only reports sizes. Delete them in the project yourself, or use the package manager / build tool cleanup commands.");
         }
         return item;
     }
@@ -814,7 +874,7 @@ public static class WebCleanerService
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这些是剪映的草稿工程（每个草稿都存了一份素材副本），极清只报大小、不提供删除入口——手工删文件夹会留下打不开的「幽灵草稿」。想清：打开剪映，在草稿列表里删不用的草稿，或在设置里把草稿位置改到别的盘。";
+            item.Note = Loc.T("这些是剪映的草稿工程（每个草稿都存了一份素材副本），极清只报大小、不提供删除入口——手工删文件夹会留下打不开的「幽灵草稿」。想清：打开剪映，在草稿列表里删不用的草稿，或在设置里把草稿位置改到别的盘。", "These are Jianying draft projects (each draft keeps its own copy of the media). JiQing only reports the size — deleting folders by hand leaves broken 'ghost drafts'. To clear: open Jianying and delete unused drafts in the draft list, or move the draft location to another drive in settings.");
         }
         return item;
     }
@@ -844,7 +904,7 @@ public static class WebCleanerService
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这是 WPS 云文档在本地的同步副本，极清只报大小、不提供删除入口——里面可能混着只在本地、还没同步上云的文件，手工删了就是真丢。想腾空间：先在 WPS 里确认云文档都同步完了，再到 WPS 的云文档设置里清本地缓存，或者把云文档位置改到别的盘。";
+            item.Note = Loc.T("这是 WPS 云文档在本地的同步副本，极清只报大小、不提供删除入口——里面可能混着只在本地、还没同步上云的文件，手工删了就是真丢。想腾空间：先在 WPS 里确认云文档都同步完了，再到 WPS 的云文档设置里清本地缓存，或者把云文档位置改到别的盘。", "These are local synced copies of WPS cloud documents. JiQing only reports the size — files that exist only locally and have not synced yet may be mixed in, and deleting them by hand loses them for real. To free space: first make sure everything is synced in WPS, then clear the local cache in WPS cloud document settings, or move the cloud folder to another drive.");
         }
         return item;
     }
@@ -898,7 +958,7 @@ public static class WebCleanerService
         {
             var id = Path.GetFileName(acc);
             if (id.Length == 0 || !id.All(char.IsDigit)) continue;
-            list.Add(($"Steam 账号 {id} 的游戏录制目录", Path.Combine(acc, "gamerecordings")));
+            list.Add((Loc.T($"Steam 账号 {id} 的游戏录制目录", $"Game recording folder of Steam account {id}"), Path.Combine(acc, "gamerecordings")));
         }
         return list;
     }
@@ -909,7 +969,7 @@ public static class WebCleanerService
     {
         var videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (videos.Length == 0) return new List<(string Label, string Dir)>();
-        return new() { ("Game Bar 录像目录", Path.Combine(videos, "Captures")) };
+        return new() { (Loc.T("Game Bar 录像目录", "Game Bar captures folder"), Path.Combine(videos, "Captures")) };
     }
 
     /// <summary>AMD ReLive 录像候选：视频文件夹下的 Radeon ReLive。</summary>
@@ -917,7 +977,7 @@ public static class WebCleanerService
     {
         var videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (videos.Length == 0) return new List<(string Label, string Dir)>();
-        return new() { ("AMD ReLive 录像目录", Path.Combine(videos, "Radeon ReLive")) };
+        return new() { (Loc.T("AMD ReLive 录像目录", "AMD ReLive recordings folder"), Path.Combine(videos, "Radeon ReLive")) };
     }
 
     /// <summary>Bandicam 录像候选：文档文件夹下的 Bandicam（默认即
@@ -926,45 +986,45 @@ public static class WebCleanerService
     {
         var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (docs.Length == 0) return new List<(string Label, string Dir)>();
-        return new() { ("Bandicam 录像目录", Path.Combine(docs, "Bandicam")) };
+        return new() { (Loc.T("Bandicam 录像目录", "Bandicam recordings folder"), Path.Combine(docs, "Bandicam")) };
     }
 
     /// <summary>LoL 候选：文档下 League of Legends 与 LeagueofLegends 两种
     /// 拼写各一条，leaf 为 Replays/Highlights，purpose 只喂展示标签。</summary>
-    private static List<(string Label, string Dir)> LolDirs(string leaf, string purpose)
+    private static List<(string Label, string Dir)> LolDirs(string leaf, string purpose, string purposeEn)
     {
         var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         if (docs.Length == 0) return new List<(string Label, string Dir)>();
         return new()
         {
-            ($"英雄联盟{purpose}目录（League of Legends）", Path.Combine(docs, "League of Legends", leaf)),
-            ($"英雄联盟{purpose}目录（LeagueofLegends）", Path.Combine(docs, "LeagueofLegends", leaf)),
+            (Loc.T($"英雄联盟{purpose}目录（League of Legends）", $"League of Legends {purposeEn} folder (League of Legends)"), Path.Combine(docs, "League of Legends", leaf)),
+            (Loc.T($"英雄联盟{purpose}目录（LeagueofLegends）", $"League of Legends {purposeEn} folder (LeagueofLegends)"), Path.Combine(docs, "LeagueofLegends", leaf)),
         };
     }
 
     private static ItemScanResult ScanSteamGameRecordings(CleanRule rule, CancellationToken ct)
         => ScanReportDirs(rule, SteamGameRecordingDirs(),
-            "这些是 Steam 游戏录制的录像（含后台滚动录制留下的原始会话），极清只报大小、不提供删除入口。想清：打开 Steam，在录制片段库里删不要的，或到「设置 → 游戏录制」关掉后台录制/改小保留时长——注意在资源管理器里删掉导出的剪辑后，原始录制会话可能还留着，得在 Steam 里处理才会释放。", ct);
+            Loc.T("这些是 Steam 游戏录制的录像（含后台滚动录制留下的原始会话），极清只报大小、不提供删除入口。想清：打开 Steam，在录制片段库里删不要的，或到「设置 → 游戏录制」关掉后台录制/改小保留时长——注意在资源管理器里删掉导出的剪辑后，原始录制会话可能还留着，得在 Steam 里处理才会释放。", "These are Steam game recordings (including raw sessions left by background recording). JiQing only reports sizes. To clear: delete clips in Steam's recording library, or turn off background recording / shorten retention in Settings → Game Recording. Note: deleting exported clips in Explorer may leave the raw sessions behind — handle them in Steam to actually free the space."), ct);
 
     private static ItemScanResult ScanGameBarCaptures(CleanRule rule, CancellationToken ct)
         => ScanReportDirs(rule, GameBarCaptureDirs(),
-            "这些是 Xbox Game Bar 录下的游戏片段，极清只报大小、不提供删除入口。想清：打开 Game Bar 的「图库」删不要的片段，或到「设置 → 游戏 → 捕获」把保存位置改到别的盘。", ct);
+            Loc.T("这些是 Xbox Game Bar 录下的游戏片段，极清只报大小、不提供删除入口。想清：打开 Game Bar 的「图库」删不要的片段，或到「设置 → 游戏 → 捕获」把保存位置改到别的盘。", "These are game clips recorded by Xbox Game Bar. JiQing only reports sizes. To clear: delete clips in Game Bar's Gallery, or move the save location in Settings → Gaming → Captures."), ct);
 
     private static ItemScanResult ScanAmdRelive(CleanRule rule, CancellationToken ct)
         => ScanReportDirs(rule, AmdReliveDirs(),
-            "这些是 AMD ReLive 录下的视频，极清只报大小、不提供删除入口。想清：在 AMD Software 的录制设置里删不要的/改保存位置；用不上即时回放的话顺手关掉——它一直在后台滚动录。", ct);
+            Loc.T("这些是 AMD ReLive 录下的视频，极清只报大小、不提供删除入口。想清：在 AMD Software 的录制设置里删不要的/改保存位置；用不上即时回放的话顺手关掉——它一直在后台滚动录。", "These are videos recorded by AMD ReLive. JiQing only reports sizes. To clear: delete unwanted ones or change the save location in AMD Software recording settings; if you do not use Instant Replay, turn it off — it records continuously in the background."), ct);
 
     private static ItemScanResult ScanBandicamOutput(CleanRule rule, CancellationToken ct)
         => ScanReportDirs(rule, BandicamDirs(),
-            "这些是 Bandicam 的录屏输出，极清只报大小、不提供删除入口。想清：在 Bandicam 里确认不要的自行删除，或到「常规 → 输出文件夹」把落点改到别的盘。", ct);
+            Loc.T("这些是 Bandicam 的录屏输出，极清只报大小、不提供删除入口。想清：在 Bandicam 里确认不要的自行删除，或到「常规 → 输出文件夹」把落点改到别的盘。", "These are Bandicam screen recordings. JiQing only reports sizes. To clear: delete the ones you do not need, or change the output folder in Bandicam (General → Output folder) to another drive."), ct);
 
     private static ItemScanResult ScanLolReplays(CleanRule rule, CancellationToken ct)
-        => ScanReportDirs(rule, LolDirs("Replays", "回放"),
-            "这些是英雄联盟的对局回放（.rofl 观战数据），极清只报大小、不提供删除入口。游戏版本一更新，旧回放基本就打不开了——确认不要了可以在资源管理器里自行删除；不想再攒，可以在客户端设置里关掉自动保存回放。", ct);
+        => ScanReportDirs(rule, LolDirs("Replays", "回放", "replays"),
+            Loc.T("这些是英雄联盟的对局回放（.rofl 观战数据），极清只报大小、不提供删除入口。游戏版本一更新，旧回放基本就打不开了——确认不要了可以在资源管理器里自行删除；不想再攒，可以在客户端设置里关掉自动保存回放。", "These are League of Legends match replays (.rofl spectator data). JiQing only reports sizes. Old replays usually stop working after a game update — delete them in Explorer if you are sure, or turn off automatic replay saving in the client settings."), ct);
 
     private static ItemScanResult ScanLolHighlights(CleanRule rule, CancellationToken ct)
-        => ScanReportDirs(rule, LolDirs("Highlights", "精彩集锦"),
-            "这些是英雄联盟精彩集锦录下来的视频，极清只报大小、不提供删除入口。想清：在游戏客户端的「精彩集锦」里删不要的，或在资源管理器里确认后自行删除。", ct);
+        => ScanReportDirs(rule, LolDirs("Highlights", "精彩集锦", "highlights"),
+            Loc.T("这些是英雄联盟精彩集锦录下来的视频，极清只报大小、不提供删除入口。想清：在游戏客户端的「精彩集锦」里删不要的，或在资源管理器里确认后自行删除。", "These are videos recorded by League of Legends Highlights. JiQing only reports sizes. To clear: delete them in the client's Highlights section, or confirm and delete them in Explorer."), ct);
 
     /// <summary>六条专项录屏规则的候选目录全集（大视频兜底的覆盖排除
     /// 范围）：与各 Scan 方法同一批构建器现算，不依赖扫描顺序与彼此的
@@ -977,8 +1037,8 @@ public static class WebCleanerService
         Add(GameBarCaptureDirs());
         Add(AmdReliveDirs());
         Add(BandicamDirs());
-        Add(LolDirs("Replays", "回放"));
-        Add(LolDirs("Highlights", "精彩集锦"));
+        Add(LolDirs("Replays", "回放", "replays"));
+        Add(LolDirs("Highlights", "精彩集锦", "highlights"));
         return dirs;
     }
 
@@ -1006,11 +1066,11 @@ public static class WebCleanerService
         }
         item.Skips.Blacklisted += blacklisted;
         item.Skips.ReparseSkipped += reparse;
-        item.Warnings.Add($"扫描路线：{routeNote}；范围为系统盘全盘，只报单个 ≥ 1 GB 的视频文件；专项录屏规则已报过的目录不重复计（{covered} 个）");
+        item.Warnings.Add(Loc.T($"扫描路线：{routeNote}；范围为系统盘全盘，只报单个 ≥ 1 GB 的视频文件；专项录屏规则已报过的目录不重复计（{covered} 个）", $"Scan route: {routeNote}; covers the whole system drive, single video files ≥ 1 GB only; folders already reported by the recording rules are not double-counted ({covered})"));
         if (total > 0)
         {
             item.ReportBytes = total;
-            item.Note = "这些大视频只报告、不提供删除入口——都是你自己的录屏/录像，确认不要了请到资源管理器里自行处理。";
+            item.Note = Loc.T("这些大视频只报告、不提供删除入口——都是你自己的录屏/录像，确认不要了请到资源管理器里自行处理。", "These large videos are report-only — they are your own recordings; if you are sure you do not need them, handle them in File Explorer.");
         }
         return item;
     }
@@ -1018,7 +1078,7 @@ public static class WebCleanerService
     private static ItemScanResult ScanDeliveryOpt(CleanRule rule)
     {
         var item = new ItemScanResult { Rule = rule };
-        item.Note = "大小由系统统计；清理时调用系统命令 Delete-DeliveryOptimizationCache，不进隔离区。";
+        item.Note = Loc.T("大小由系统统计；清理时调用系统命令 Delete-DeliveryOptimizationCache，不进隔离区。", "Size reported by the system; cleanup calls the system command Delete-DeliveryOptimizationCache and does not use quarantine.");
         return item;
     }
 
@@ -1037,28 +1097,28 @@ public static class WebCleanerService
         var item = new ItemScanResult { Rule = rule };
         if (!VolumeCacheHandlers.ByRuleId.TryGetValue(rule.Id, out var handler))
         {
-            item.Note = "本项的系统处理器映射缺失，已跳过。";
+            item.Note = Loc.T("本项的系统处理器映射缺失，已跳过。", "The system handler mapping for this item is missing; skipped.");
             return item;
         }
         if (!IsElevated())
         {
-            item.Note = "大小由系统统计（需以管理员身份运行才报数）；清理时调用系统接口执行，不进隔离区。";
+            item.Note = Loc.T("大小由系统统计（需以管理员身份运行才报数）；清理时调用系统接口执行，不进隔离区。", "Size reported by the system (only when running as administrator); cleanup calls the system API and does not use quarantine.");
             return item;
         }
         long used = VolumeCacheHost.QuerySpaceUsed(handler, SystemVolumeRoot());
         if (used > 0)
         {
-            item.Note = "大小由系统统计；清理时调用系统接口执行，不进隔离区。";
+            item.Note = Loc.T("大小由系统统计；清理时调用系统接口执行，不进隔离区。", "Size reported by the system; cleanup calls the system API and does not use quarantine.");
             // 用一个虚拟命中承载大小显示（不参与隔离，与回收站同口径）
             item.Files.Add(new FileHit { Path = SystemVolumeRoot(), Size = used, LastWriteUtc = DateTime.UtcNow });
         }
         else if (used == 0)
         {
-            item.Note = "系统报告本项当前没有可清理的内容。";
+            item.Note = Loc.T("系统报告本项当前没有可清理的内容。", "The system reports nothing cleanable for this item right now.");
         }
         else
         {
-            item.Note = "系统这次没有报出大小；清理时仍可调用系统接口执行，不进隔离区。";
+            item.Note = Loc.T("系统这次没有报出大小；清理时仍可调用系统接口执行，不进隔离区。", "The system did not report a size this time; cleanup can still call the system API and does not use quarantine.");
         }
         return item;
     }
@@ -1215,7 +1275,7 @@ public static class WebCleanerService
                 item.ReportLines.Add($"{e.DisplayName}（卸载程序：{e.UninstallString}）");
             }
         }
-        if (orphans.Count > 0) item.Note = $"发现 {orphans.Count} 条孤立卸载条目，只报告不删除（v0.1）";
+        if (orphans.Count > 0) item.Note = Loc.T($"发现 {orphans.Count} 条孤立卸载条目，只报告不删除（v0.1）", $"Found {orphans.Count} orphaned uninstall entries — report only, never deleted");
         return item;
     }
 
@@ -1237,7 +1297,7 @@ public static class WebCleanerService
         foreach (var app in apps)
         {
             if (!Directory.Exists(app.Dir)) continue;
-            if (running.Contains(app.Exe)) { item.Warnings.Add($"{app.Name} 正在运行，其旧版本目录已跳过"); continue; }
+            if (running.Contains(app.Exe)) { item.Warnings.Add(Loc.T($"{app.Name} 正在运行，其旧版本目录已跳过", $"{app.Name} is running; its old-version folders were skipped")); continue; }
             var subdirs = new List<(string, bool)>();
             try
             {
@@ -1260,7 +1320,7 @@ public static class WebCleanerService
         var jyApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"JianyingPro\Apps");
         if (Directory.Exists(jyApps))
         {
-            if (running.Contains("JianyingPro.exe")) item.Warnings.Add("剪映专业版 正在运行，其旧版本目录已跳过");
+            if (running.Contains("JianyingPro.exe")) item.Warnings.Add(Loc.T("剪映专业版 正在运行，其旧版本目录已跳过", "Jianying Pro is running; its old-version folders were skipped"));
             else
             {
                 var subdirs = new List<(string, bool)>();
@@ -1312,7 +1372,7 @@ public static class WebCleanerService
                 catch { }
             }
         }
-        if (item.ReportLines.Count > 0) item.Note = $"发现 {item.ReportLines.Count} 个疑似残留空目录，只报告不删除（v0.1）";
+        if (item.ReportLines.Count > 0) item.Note = Loc.T($"发现 {item.ReportLines.Count} 个疑似残留空目录，只报告不删除（v0.1）", $"Found {item.ReportLines.Count} suspected leftover empty folders — report only, never deleted");
         return item;
     }
 
@@ -1343,7 +1403,7 @@ public static class WebCleanerService
             if (!dryRun) EnforceQuarantineCap(); // F7：真实清理前先按上限淘汰最旧批次（演习不动任何文件，不淘汰）
             // F4：演习模式不建真批次——用内存批次组报告，隔离区不落任何盘，
             // 不会出现磁盘上不存在的幽灵批次/条目，报告也不再展示演习批次号。
-            var batch = dryRun ? new QuarantineBatch { Source = "演习运行" } : WebState.Quarantine.CreateBatch("清理");
+            var batch = dryRun ? new QuarantineBatch { Source = Loc.T("演习运行", "Dry run") } : WebState.Quarantine.CreateBatch(Loc.T("清理", "Cleanup"));
             report.BatchId = dryRun ? "" : batch.BatchId;
             bool batchUsed = false;
             // 失败呈现（v0.2.0.4）：逐文件原始错误先攒着，循环后统一归类——占用/无权限/
@@ -1373,7 +1433,7 @@ public static class WebCleanerService
                 var rule = item.Rule;
                 progress?.Report($"正在处理：{rule.Name}");
 
-                if (rule.Tier == Tier.Three) { report.Notes.Add($"{rule.Name}：只报告项，已跳过"); continue; }
+                if (rule.Tier == Tier.Three) { report.Notes.Add(Loc.T($"{rule.Name}：只报告项，已跳过", $"{Loc.Pick(rule.Name, rule.NameEn)}: report-only item, skipped")); continue; }
                 if (rule.NeedsAdmin && !elevated)
                 {
                     report.SkippedFiles += item.Files.Count;
@@ -1404,18 +1464,18 @@ public static class WebCleanerService
                                 break;
                             case SpecialJudges.RecycleOutcome.ApiPlusSweep:
                                 report.ProcessedFiles += 1;
-                                report.Notes.Add($"回收站：系统接口已清空，另有 {Format.Bytes(swept)} 是资源管理器看不见的残留（索引丢失的孤儿文件），已一并直清。");
+                                report.Notes.Add(Loc.T($"回收站：系统接口已清空，另有 {Format.Bytes(swept)} 是资源管理器看不见的残留（索引丢失的孤儿文件），已一并直清。", $"Recycle Bin: emptied via the system API; another {Format.Bytes(swept)} of leftovers invisible to Explorer (orphan files with lost index entries) were cleared directly as well."));
                                 break;
                             case SpecialJudges.RecycleOutcome.DirectRepair:
                                 report.ProcessedFiles += 1;
-                                report.Notes.Add($"回收站：系统接口返回错误（{hr}），已自动改用直清方式修复——这是回收站元数据损坏时的标准修法，内容已清干净。");
+                                report.Notes.Add(Loc.T($"回收站：系统接口返回错误（{hr}），已自动改用直清方式修复——这是回收站元数据损坏时的标准修法，内容已清干净。", $"Recycle Bin: the system API returned an error ({hr}); switched to direct clearing automatically — the standard fix when Recycle Bin metadata is corrupted. Contents are fully cleared."));
                                 break;
                             default:
                                 report.Failures.Add($"回收站：系统接口返回 {hr}，直清后仍有 {Format.Bytes(remaining)} 没能删掉（可能正被系统占用），重启电脑后再试一次。");
                                 break;
                         }
                     }
-                    else report.Notes.Add("回收站：演习模式，未执行");
+                    else report.Notes.Add(Loc.T("回收站：演习模式，未执行", "Recycle Bin: dry run, not executed"));
                     continue;
                 }
                 if (rule.Special == "deliveryopt")
@@ -1425,7 +1485,7 @@ public static class WebCleanerService
                         var (ok, msg) = RunDeliveryOptClean();
                         if (ok) report.ProcessedFiles += 1; else report.Failures.Add($"传递优化：{msg}");
                     }
-                    else report.Notes.Add("传递优化：演习模式，未执行");
+                    else report.Notes.Add(Loc.T("传递优化：演习模式，未执行", "Delivery Optimization: dry run, not executed"));
                     continue;
                 }
 
@@ -1443,7 +1503,7 @@ public static class WebCleanerService
                         }
                         else report.Failures.Add($"{rule.Name}：系统处理器映射缺失");
                     }
-                    else report.Notes.Add($"{rule.Name}：演习模式，未执行");
+                    else report.Notes.Add(Loc.T($"{rule.Name}：演习模式，未执行", $"{Loc.Pick(rule.Name, rule.NameEn)}: dry run, not executed"));
                     continue;
                 }
 
@@ -1499,8 +1559,10 @@ public static class WebCleanerService
                         }
                         if (directOk.Count > 0)
                             report.Notes.Add(dryRun
-                                ? $"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，真实清理时将直接删除、不进隔离区、不可恢复（演习未执行）：{string.Join("；", directOk)}"
-                                : $"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，已直接删除、未进隔离区、不可恢复：{string.Join("；", directOk)}");
+                                ? Loc.T($"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，真实清理时将直接删除、不进隔离区、不可恢复（演习未执行）：{string.Join("；", directOk)}",
+                                    $"{Loc.Pick(rule.Name, rule.NameEn)}: {directOk.Count} file(s) ({Format.Bytes(directBytes)}) exceed what quarantine can hold; a real cleanup would delete them directly — no quarantine, no recovery (dry run, not executed): {string.Join("; ", directOk)}")
+                                : Loc.T($"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，已直接删除、未进隔离区、不可恢复：{string.Join("；", directOk)}",
+                                    $"{Loc.Pick(rule.Name, rule.NameEn)}: {directOk.Count} file(s) ({Format.Bytes(directBytes)}) exceeded what quarantine can hold and were deleted directly — not quarantined, not recoverable: {string.Join("; ", directOk)}"));
                     }
                     continue;
                 }
@@ -1644,7 +1706,7 @@ public static class WebCleanerService
                     raw = NtfsMftVolumeReader.ReadDrive(driveRoot, mftStats, deletedSink, liveSink, ct);
                     if (!isDriveRoot) raw = FilterToRoot(raw, rootNorm);
                     route = AnalysisRoute.Mft;
-                    note = isDriveRoot ? "本次路线：直读 NTFS MFT" : "本次路线：直读 NTFS MFT（所在盘整盘读取后按此文件夹过滤）";
+                    note = isDriveRoot ? Loc.T("本次路线：直读 NTFS MFT", "Route: direct NTFS MFT read") : Loc.T("本次路线：直读 NTFS MFT（所在盘整盘读取后按此文件夹过滤）", "Route: direct NTFS MFT read (whole drive read, then filtered to this folder)");
                 }
                 catch (OperationCanceledException) { throw; } // 取消不许伪装成 MFT 失败再去遍历一遍
                 catch (Exception ex)
@@ -1653,7 +1715,7 @@ public static class WebCleanerService
                     StartupLog.LogException($"[设备] {driveRoot} MFT 读取失败，已降级目录遍历", ex);
                     raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct);
                     route = AnalysisRoute.Walk;
-                    note = $"本次路线：目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）";
+                    note = Loc.T($"本次路线：目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）", $"Route: folder walk (MFT read failed: {HumanError.Sanitize(ex.Message, "fell back to folder walk")})");
                 }
             }
             else
@@ -1661,10 +1723,10 @@ public static class WebCleanerService
                 raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct);
                 route = AnalysisRoute.Walk;
                 note = fs == ""
-                    ? "本次路线：目录遍历（读不到该盘的分区格式，设备可能未就绪）"
+                    ? Loc.T("本次路线：目录遍历（读不到该盘的分区格式，设备可能未就绪）", "Route: folder walk (the drive's file system could not be read — the device may not be ready)")
                     : string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase)
-                        ? "本次路线：目录遍历（MFT 需管理员权限，当前未提权）"
-                        : $"本次路线：目录遍历（分区格式 {fs}，非 NTFS）";
+                        ? Loc.T("本次路线：目录遍历（MFT 需管理员权限，当前未提权）", "Route: folder walk (MFT reads need administrator rights — not elevated)")
+                        : Loc.T($"本次路线：目录遍历（分区格式 {fs}，非 NTFS）", $"Route: folder walk (file system {fs}, not NTFS)");
             }
             sw.Stop();
             if (sw.Elapsed.TotalSeconds >= 30)

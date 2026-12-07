@@ -59,6 +59,10 @@ public sealed class AppSettings
     // 搬走/清掉后现查为空、自动不再提示（见 WebState.LeftoverQuarantines）。
     /// <summary>改址时没搬走、可能还留有隔离内容的旧位置清单。</summary>
     public List<string> OrphanedQuarantineRoots { get; set; } = new();
+    // 界面语言（v0.3.9.0 新增，新壳专用，WPF 版不认识、反序列化自动忽略）：
+    // "zh" 中文（默认）/ "en" English。空串与未知值一律按 zh（Loc.Set 归一化）。
+    /// <summary>界面语言："zh" / "en"，默认 zh。</summary>
+    public string Language { get; set; } = "zh";
 }
 
 /// <summary>
@@ -138,6 +142,7 @@ public static class WebState
         DataDir = Timed("数据目录定位", ResolveDataDir);
         Directory.CreateDirectory(DataDir);
         Timed("设置加载", () => { LoadSettings(); return 0; });
+        Loc.Set(Settings.Language);   // 界面语言（v0.3.9.0）：宿主文案取词在规则加载前就位
         if (string.IsNullOrWhiteSpace(Settings.QuarantineRoot))
         {
             Settings.QuarantineRoot = Timed("隔离区选盘（本地口径）", () => DefaultQuarantineRoot());
@@ -320,9 +325,12 @@ public sealed class CleanReport
     public List<string> SkipSummaryLines()
     {
         var lines = new List<string>();
-        if (LockedSkips > 0) lines.Add($"有 {LockedSkips} 个文件正被其他程序或系统占用，已跳过——关掉相关程序后重新扫描即可清理。");
-        if (DeniedSkips > 0) lines.Add($"有 {DeniedSkips} 个文件因权限不足已跳过——以管理员身份重启后可清理。");
-        if (MissingSkips > 0) lines.Add($"有 {MissingSkips} 个文件在清理时已经不存在了，已跳过。");
+        if (LockedSkips > 0) lines.Add(Loc.T($"有 {LockedSkips} 个文件正被其他程序或系统占用，已跳过——关掉相关程序后重新扫描即可清理。",
+            $"{LockedSkips} file(s) are in use by other programs or the system and were skipped — close the related programs and scan again to clean them."));
+        if (DeniedSkips > 0) lines.Add(Loc.T($"有 {DeniedSkips} 个文件因权限不足已跳过——以管理员身份重启后可清理。",
+            $"{DeniedSkips} file(s) were skipped for lack of permission — restart as administrator to clean them."));
+        if (MissingSkips > 0) lines.Add(Loc.T($"有 {MissingSkips} 个文件在清理时已经不存在了，已跳过。",
+            $"{MissingSkips} file(s) no longer existed at clean time and were skipped."));
         return lines;
     }
     public List<string> Notes { get; } = new();

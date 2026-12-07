@@ -647,3 +647,20 @@ tr.more-row:hover td { text-decoration: underline; }
 .uf-row .uf-name svg { width: 15px; height: 15px; flex: none; color: var(--muted); }
 .uf-row .uf-size { font-weight: 600; flex: none; }
 .uf-row .uf-time { color: var(--faint); font-size: 12px; flex: none; }
+
+/* ---------- v0.3.9.0：报告绿字 / 设置保存常驻 / 着色器模式控件 ---------- */
+/* 清理报告改绿字：摘要行（实际释放空间）起整区成功绿，失败行保持红字 */
+.report-box .r-sum { color: var(--ok); }
+.report-box .r-line { color: var(--ok); }
+/* 设置页保存行底部常驻：长页面滚动时始终可见 */
+.set-savebar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px;
+  padding: 10px 2px; margin-top: 6px; background: var(--bg); border-top: 1px solid var(--border-soft); z-index: 5; }
+/* 着色器缓存三模式控件（规则行内） */
+.shader-ctl { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.shader-ctl .sh-mode { align-self: flex-start; background: var(--input-bg); border: 1px solid var(--border-soft);
+  border-radius: 6px; padding: 3px 6px; font-size: 12.5px; }
+.shader-months { display: flex; flex-wrap: wrap; gap: 6px; }
+.shader-months label { display: inline-flex; gap: 5px; align-items: center; border: 1px solid var(--border-soft);
+  border-radius: 999px; padding: 2px 9px; font-size: 12px; cursor: pointer; color: var(--muted); }
+.shader-months label.on { color: var(--text); border-color: var(--accent); }
+.shader-months input { margin: 0; }

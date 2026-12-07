@@ -56,12 +56,12 @@ public static class CensusService
         }
 
         // ---- 重点位置逐项量（模板第 3 条点名的六类） ----
-        Measure("临时文件（当前用户）", Path.GetTempPath().TrimEnd('\\'));
-        Measure("临时文件（系统）", Path.Combine(winDir, "Temp"));
-        var downloads = AiService.UserFolderRoots().FirstOrDefault(r => r.Label == "下载").Path;
+        Measure(Loc.T("临时文件（当前用户）", "Temp files (current user)"), Path.GetTempPath().TrimEnd('\\'));
+        Measure(Loc.T("临时文件（系统）", "Temp files (system)"), Path.Combine(winDir, "Temp"));
+        var downloads = AiService.UserFolderRoots().FirstOrDefault(r => r.Label == Loc.T("下载", "Downloads")).Path;
         if (downloads != null)
         {
-            Measure("下载目录", downloads);
+            Measure(Loc.T("下载目录", "Downloads folder"), downloads);
             // 下载目录里的旧安装包：从树里筛安装包后缀单列一项
             var dlNode = FindDir(downloads);
             if (dlNode != null)
@@ -69,11 +69,11 @@ public static class CensusService
                 long installers = dlNode.AllFiles()
                     .Where(f => f.Extension is ".exe" or ".msi" or ".msix" or ".appx" or ".appxbundle" or ".msixbundle")
                     .Sum(f => f.Size);
-                data.FocusItems.Add(new AiAdvisor.CensusMeasure("下载目录里的安装包", downloads, installers, true));
+                data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("下载目录里的安装包", "Installers in the Downloads folder"), downloads, installers, true));
             }
         }
-        Measure("回收站", Path.Combine(driveRoot, "$Recycle.Bin"));
-        Measure("安装包缓存（Package Cache）", Path.Combine(
+        Measure(Loc.T("回收站", "Recycle Bin"), Path.Combine(driveRoot, "$Recycle.Bin"));
+        Measure(Loc.T("安装包缓存（Package Cache）", "Package Cache"), Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Package Cache"));
 
         // 软件缓存与聊天附件没有单一目录口径：有上次清理扫描就报其分类
@@ -82,14 +82,14 @@ public static class CensusService
         if (lastScan.Count > 0)
         {
             long caches = lastScan.Where(i => i.Rule.Group is "应用缓存" or "浏览器" or "显卡缓存").Sum(i => i.TotalSize);
-            data.FocusItems.Add(new AiAdvisor.CensusMeasure("软件缓存（上次清理扫描合计）", "上次扫描结果汇总", caches, true));
+            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("软件缓存（上次清理扫描合计）", "App caches (total from the last cleanup scan)"), Loc.T("上次扫描结果汇总", "Summed from the last scan"), caches, true));
             long chat = lastScan.Where(i => i.Rule.Id is "wechat.media" or "wechat.files" or "qq.media" or "qq.files" or "qq.group").Sum(i => i.TotalSize);
-            data.FocusItems.Add(new AiAdvisor.CensusMeasure("聊天附件（上次清理扫描合计）", "上次扫描结果汇总", chat, true));
+            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("聊天附件（上次清理扫描合计）", "Chat attachments (total from the last cleanup scan)"), Loc.T("上次扫描结果汇总", "Summed from the last scan"), chat, true));
         }
         else
         {
-            data.FocusItems.Add(new AiAdvisor.CensusMeasure("软件缓存（尚未做过清理扫描，本次未统计）", "", 0, false));
-            data.FocusItems.Add(new AiAdvisor.CensusMeasure("聊天附件（尚未做过清理扫描，本次未统计）", "", 0, false));
+            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("软件缓存（尚未做过清理扫描，本次未统计）", "App caches (no cleanup scan yet — not counted this time)"), "", 0, false));
+            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("聊天附件（尚未做过清理扫描，本次未统计）", "Chat attachments (no cleanup scan yet — not counted this time)"), "", 0, false));
         }
 
         // ---- 系统大头单列（模板第 7 条，不混进三堆） ----
@@ -110,22 +110,22 @@ public static class CensusService
             }
             data.SystemItems.Add(size >= 0
                 ? new AiAdvisor.CensusSystemItem(label, size, true, note)
-                : new AiAdvisor.CensusSystemItem(label, 0, false, "未在系统盘根发现此文件（可能已关闭，或无权限读取）"));
+                : new AiAdvisor.CensusSystemItem(label, 0, false, Loc.T("未在系统盘根发现此文件（可能已关闭，或无权限读取）", "This file was not found at the system drive root (it may be turned off, or unreadable without permission)")));
         }
-        RootFile("休眠文件 hiberfil.sys", "hiberfil.sys", "关休眠用 powercfg /h off，不要手工删");
-        RootFile("页面文件 pagefile.sys", "pagefile.sys", "仅系统盘根这一个；由系统管理，不要手工删");
+        RootFile(Loc.T("休眠文件 hiberfil.sys", "Hibernation file hiberfil.sys"), "hiberfil.sys", Loc.T("关休眠用 powercfg /h off，不要手工删", "Turn hibernation off with powercfg /h off — do not delete by hand"));
+        RootFile(Loc.T("页面文件 pagefile.sys", "Page file pagefile.sys"), "pagefile.sys", Loc.T("仅系统盘根这一个；由系统管理，不要手工删", "Only this one at the system drive root; managed by the system — do not delete by hand"));
         var shadow = SystemSpace.GetShadowState();
         data.SystemItems.Add(shadow.Available
-            ? new AiAdvisor.CensusSystemItem("系统还原点（卷影存储已用）", shadow.UsedBytes, true, "在极清「系统空间」里管理，或系统属性里关/调上限")
-            : new AiAdvisor.CensusSystemItem("系统还原点（卷影存储已用）", 0, false, "卷影用量这次没读到"));
+            ? new AiAdvisor.CensusSystemItem(Loc.T("系统还原点（卷影存储已用）", "Restore points (shadow copy storage used)"), shadow.UsedBytes, true, Loc.T("在极清「系统空间」里管理，或系统属性里关/调上限", "Manage in JiQing System space page, or turn off / adjust the cap in system properties"))
+            : new AiAdvisor.CensusSystemItem(Loc.T("系统还原点（卷影存储已用）", "Restore points (shadow copy storage used)"), 0, false, Loc.T("卷影用量这次没读到", "Shadow copy usage could not be read this time")));
         var winsxs = FindDir(Path.Combine(winDir, "WinSxS"));
         data.SystemItems.Add(winsxs != null
-            ? new AiAdvisor.CensusSystemItem("组件存储 WinSxS", winsxs.TotalSize, true, "目录表观大小、含硬链接重复计数，实际占用以 DISM 分析为准；清理走 DISM StartComponentCleanup，不要手工删")
-            : new AiAdvisor.CensusSystemItem("组件存储 WinSxS", 0, false, ""));
+            ? new AiAdvisor.CensusSystemItem(Loc.T("组件存储 WinSxS", "Component store WinSxS"), winsxs.TotalSize, true, Loc.T("目录表观大小、含硬链接重复计数，实际占用以 DISM 分析为准；清理走 DISM StartComponentCleanup，不要手工删", "Apparent folder size including hard-link double counting; real usage per DISM analysis. Clean via DISM StartComponentCleanup — do not delete by hand"))
+            : new AiAdvisor.CensusSystemItem(Loc.T("组件存储 WinSxS", "Component store WinSxS"), 0, false, ""));
         var winOld = FindDir(Path.Combine(driveRoot, "Windows.old"));
         data.SystemItems.Add(winOld != null
-            ? new AiAdvisor.CensusSystemItem("Windows.old（旧系统）", winOld.TotalSize, true, "删了就不能回滚到旧版本；极清清理页有单独确认项")
-            : new AiAdvisor.CensusSystemItem("Windows.old（旧系统）", 0, true, "未发现，没有升级残留"));
+            ? new AiAdvisor.CensusSystemItem(Loc.T("Windows.old（旧系统）", "Windows.old (previous system)"), winOld.TotalSize, true, Loc.T("删了就不能回滚到旧版本；极清清理页有单独确认项", "Deleting it removes the option to roll back to the old version; JiQing cleanup page has a separate confirmation item for it"))
+            : new AiAdvisor.CensusSystemItem(Loc.T("Windows.old（旧系统）", "Windows.old (previous system)"), 0, true, Loc.T("未发现，没有升级残留", "Not found — no upgrade leftovers")));
         return data;
     }
 

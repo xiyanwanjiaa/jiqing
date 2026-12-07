@@ -537,4 +537,75 @@ public static class SpecialJudges
 
         return list;
     }
+
+    // ---------- v0.3.9.0：被遗忘的压缩包（三档仅报告，用户立项） ----------
+
+    /// <summary>命中门槛：单个 ≥200 MB 且最后修改 ≥180 天前。两个数都是用户
+    /// 立项口径——小包满地都是不值一报，新包多半还在用；专挑「大、且半年
+    /// 没人碰过」的，才配叫被遗忘。</summary>
+    public const long ForgottenArchiveMinBytes = 200L * 1024 * 1024;
+    public const double ForgottenArchiveMinAgeDays = 180;
+
+    /// <summary>认的压缩包/镜像后缀（小写、带点）：压缩包 zip/rar/7z/tar/gz/
+    /// bz2/xz（含 .tar.gz 这类复合名——按最后一个后缀判，.gz 已覆盖），
+    /// 镜像 iso/img/wim。cab/msi 这类安装器中间件不收，没实证、不贪。</summary>
+    private static readonly string[] ForgottenArchiveExtensions =
+        { ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".iso", ".img", ".wim" };
+
+    /// <summary>文件名是否是压缩包/镜像名：只认上面十一种后缀（大小写不敏感）。</summary>
+    public static bool IsForgottenArchiveName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        foreach (var ext in ForgottenArchiveExtensions)
+            if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>大小、名字、年龄三样都达标才算被遗忘的压缩包。</summary>
+    public static bool IsForgottenArchive(long size, string? fileName, DateTime lastWriteUtc, DateTime utcNow)
+        => size >= ForgottenArchiveMinBytes
+           && IsForgottenArchiveName(fileName)
+           && (utcNow - lastWriteUtc).TotalDays >= ForgottenArchiveMinAgeDays;
+
+    /// <summary>
+    /// 从全盘原始记录里挑被遗忘的压缩包，边界先于大小判定（与大视频同
+    /// 口径）：程序区（Program Files / Program Files (x86) / Windows /
+    /// ProgramData，宿主按本机环境展开后传入，前缀按规范化路径比较）→
+    /// 程序区计数剔除，软件自带包不误报；任意路径段含 AppData → 同样
+    /// 程序区口径剔除（那是应用的地盘，不是用户活动区）；路径黑名单命中
+    /// → 黑名单计数。其余口径与 SelectOversizedVideos 一致：跳过目录、
+    /// 去重、按大小降序。仅报告口径：选出来也只展示，永不给删除入口。
+    /// </summary>
+    public static (List<RawEntry> Hits, int BlacklistedCount, int ProgramAreaCount) SelectForgottenArchives(
+        IEnumerable<RawEntry> entries, DateTime utcNow, IReadOnlyCollection<string> programDirs)
+    {
+        var dirList = programDirs.Select(PathSafety.Normalize).ToList();
+        var hits = new List<RawEntry>();
+        int blacklisted = 0, programArea = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+        {
+            if (e.IsDir) continue;
+            var p = e.FullPath;
+            int cut = Math.Max(p.LastIndexOf('\\'), p.LastIndexOf('/'));
+            var name = cut >= 0 ? p[(cut + 1)..] : p;
+            if (!IsForgottenArchive(e.Size, name, e.LastWriteUtc, utcNow)) continue;
+            if (!seen.Add(PathSafety.Normalize(p))) continue;
+            var np = PathSafety.Normalize(p);
+            if (dirList.Any(d => PathSafety.IsWithin(np, d)) || HasAppDataSegment(np)) { programArea++; continue; }
+            if (PathSafety.IsBlacklisted(p, out _)) { blacklisted++; continue; }
+            hits.Add(e);
+        }
+        hits.Sort((a, b) => b.Size.CompareTo(a.Size));
+        return (hits, blacklisted, programArea);
+    }
+
+    /// <summary>路径里是否有 AppData 段（规范化路径按段比对，不误伤
+    /// 名字里带 AppData 字样的普通文件夹——段相等才算）。</summary>
+    private static bool HasAppDataSegment(string normalizedPath)
+    {
+        foreach (var seg in normalizedPath.Split('\\'))
+            if (seg.Equals("AppData", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 }

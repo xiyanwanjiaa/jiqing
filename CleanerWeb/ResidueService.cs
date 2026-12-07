@@ -103,7 +103,7 @@ public static class ResidueService
     {
         var orphans = LastResidue.Where(r => r.Kind == ResidueKind.Orphan).ToList();
         if (orphans.Count == 0)
-            return new AiService.CallResult(false, "", "还没有疑似残留可讲：先点「扫描残留」，或者这次没扫出疑似残留。");
+            return new AiService.CallResult(false, "", Loc.T("还没有疑似残留可讲：先点「扫描残留」，或者这次没扫出疑似残留。", "There are no suspected leftovers to explain yet: run Scan leftovers first, or this scan found none."));
         var owned = LastResidue.Where(r => r.Kind == ResidueKind.Owned).ToList();
         int systemCount = LastResidue.Count(r => r.Kind == ResidueKind.SystemComponent);
         var (system, user) = AiAdvisor.BuildResiduePrompt(
@@ -144,7 +144,7 @@ public static class ResidueService
     {
         StartupLog.Stage($"[残留] 送去清理开始：{paths.Count} 个路径");
         if (!ResidueUnlocked)
-            return (false, "还没解锁：先让 AI 讲一遍这些残留是什么，或者手动解锁确认风险，这次才能勾选。", 0);
+            return (false, Loc.T("还没解锁：先让 AI 讲一遍这些残留是什么，或者手动解锁确认风险，这次才能勾选。", "Not unlocked yet: let the AI explain these leftovers first, or unlock manually and accept the risk — then you can select them this time."), 0);
         var orphanPaths = LastResidue.Where(r => r.Kind == ResidueKind.Orphan)
             .Select(r => PathSafety.Normalize(r.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var hits = new List<FileHit>();
@@ -152,12 +152,12 @@ public static class ResidueService
         {
             ct.ThrowIfCancellationRequested();
             if (!orphanPaths.Contains(PathSafety.Normalize(path)))
-                return (false, $"「{path}」不在这次扫出的疑似残留名单里，不能送去清理。", 0);
+                return (false, Loc.T($"「{path}」不在这次扫出的疑似残留名单里，不能送去清理。", $"'{path}' is not in the suspected-leftovers list from this scan and cannot be sent to cleanup."), 0);
             if (PathSafety.IsBlacklisted(path, out var reason))
-                return (false, $"「{path}」命中硬保护，不能清理：{reason}", 0);
+                return (false, Loc.T($"「{path}」命中硬保护，不能清理：{reason}", $"'{path}' hits hard protection and cannot be cleaned: {reason}"), 0);
             if (Directory.Exists(path))
             {
-                progress?.Report($"正在收集：{Path.GetFileName(path)}");
+                progress?.Report(Loc.T($"正在收集：{Path.GetFileName(path)}", $"Collecting: {Path.GetFileName(path)}"));
                 StartupLog.Stage($"[残留] 收集开始：{path}");
                 var (files, _) = Scanner.CollectTreeFiles(path, ct);
                 hits.AddRange(files);
@@ -169,13 +169,13 @@ public static class ResidueService
                 hits.Add(new FileHit { Path = path, Size = fi.Length, LastWriteUtc = fi.LastWriteTimeUtc });
             }
         }
-        if (hits.Count == 0) return (false, "勾选的残留里没有可清理的文件（可能已被移动或删除）。", 0);
+        if (hits.Count == 0) return (false, Loc.T("勾选的残留里没有可清理的文件（可能已被移动或删除）。", "The selected leftovers contain no cleanable files (they may have been moved or deleted)."), 0);
         StartupLog.Stage($"[残留] 送去清理完成：共 {hits.Count} 个文件");
         var rule = new CleanRule
         {
-            Id = "manual.residue", Name = "手动选择（来自残留识别）", Group = "手动清理", Tier = Tier.Two,
-            DefaultChecked = true, Description = "残留识别里亲手挑出的疑似残留文件夹，照常走确认与隔离流程。",
-            Cost = "这些是疑似已卸载软件的残留，删前请再确认原软件确实不用了。"
+            Id = "manual.residue", Name = Loc.T("手动选择（来自残留识别）", "Manually selected (from Leftover check)"), Group = Loc.T("手动清理", "Manual"), Tier = Tier.Two,
+            DefaultChecked = true, Description = Loc.T("残留识别里亲手挑出的疑似残留文件夹，照常走确认与隔离流程。", "Suspected leftover folders you picked by hand in Leftover check; they go through the usual confirmation and quarantine flow."),
+            Cost = Loc.T("这些是疑似已卸载软件的残留，删前请再确认原软件确实不用了。", "These look like leftovers of uninstalled software — before deleting, make sure the original software is really no longer used.")
         };
         var item = new ItemScanResult { Rule = rule };
         item.Files.AddRange(hits);

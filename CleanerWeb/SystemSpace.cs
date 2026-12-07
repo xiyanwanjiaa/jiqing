@@ -130,9 +130,9 @@ public static class SystemSpace
     public static OpResultDto SetPageFile(string drive, string mode, long initialMB, long maxMB)
     {
         if (!WebCleanerService.IsElevated())
-            throw new Exception("改页面文件需要管理员权限：先用左侧的「以管理员身份重启」，再回来改。");
+            throw new Exception(Loc.T("改页面文件需要管理员权限：先用左侧的「以管理员身份重启」，再回来改。", "Changing the page file needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
         drive = (drive ?? "").Trim().TrimEnd('\\').ToUpperInvariant();
-        if (drive.Length != 2 || drive[1] != ':') throw new Exception("盘符不对。");
+        if (drive.Length != 2 || drive[1] != ':') throw new Exception(Loc.T("盘符不对。", "That drive letter does not look right."));
         // F11（v0.3.8.1）：回写以注册表原文行为底，只动目标盘那一行——解析不了的
         // 行（\??\ 前缀、自定义文件名、路径带空格）原样透传，不再被整体回写抹掉。
         // 历史里的「原设置」也记原文，照着能一字不差改回来。
@@ -157,19 +157,19 @@ public static class SystemSpace
                 changeDesc = $"{drive} 盘不再放页面文件";
                 break;
             default:
-                throw new Exception("未知的设置方式。");
+                throw new Exception(Loc.T("未知的设置方式。", "Unknown setting mode."));
         }
         var lines = SystemSpaceLogic.MergePagingFileLines(rawLines,
             new Dictionary<string, SystemSpaceLogic.PageFileEntry?> { [drive] = change }).ToArray();
         if (lines.Length == 0)
-            throw new Exception("不能把所有盘的页面文件都去掉：Windows 至少要留一个页面文件（不然部分程序会崩、蓝屏时也生成不了转储）。极清不提供彻底关闭页面文件——想腾空间可以把页面文件移到别的盘，或者改小自定义大小。");
+            throw new Exception(Loc.T("不能把所有盘的页面文件都去掉：Windows 至少要留一个页面文件（不然部分程序会崩、蓝屏时也生成不了转储）。极清不提供彻底关闭页面文件——想腾空间可以把页面文件移到别的盘，或者改小自定义大小。", "The page file cannot be removed from every drive: Windows needs at least one (otherwise some programs crash and no dump is written on a blue screen). JiQing does not offer turning the page file off completely — to free space, move it to another drive or set a smaller custom size."));
         try
         {
             using var k = Registry.LocalMachine.OpenSubKey(MemoryKey, writable: true)
-                          ?? throw new Exception("打不开系统设置项。");
+                          ?? throw new Exception(Loc.T("打不开系统设置项。", "Could not open the system settings key."));
             k.SetValue("PagingFiles", lines, RegistryValueKind.MultiString);
         }
-        catch (Exception ex) { throw new Exception(HumanError.Wrap("写入失败", ex)); }
+        catch (Exception ex) { throw new Exception(HumanError.Wrap(Loc.T("写入失败", "Write failed"), ex)); }
 
         var after = string.Join("；", lines);
         WebState.History.Append(new HistoryStore.Record
@@ -184,7 +184,7 @@ public static class SystemSpace
                 "如需还原：回到本页，按原设置逐盘改回即可（同样重启后生效）。"
             }
         });
-        return new OpResultDto { Ok = true, Message = "已保存，重启 Windows 后生效。原设置已记入「历史」页，照着能改回来。" };
+        return new OpResultDto { Ok = true, Message = Loc.T("已保存，重启 Windows 后生效。原设置已记入「历史」页，照着能改回来。", "Saved — takes effect after restarting Windows. The previous settings were recorded on the History page, so you can change them back exactly.") };
     }
 
     // ---------------- 休眠开关 ----------------
@@ -192,10 +192,10 @@ public static class SystemSpace
     public static OpResultDto SetHibernate(bool on)
     {
         if (!WebCleanerService.IsElevated())
-            throw new Exception("开关休眠需要管理员权限：先用左侧的「以管理员身份重启」，再回来改。");
+            throw new Exception(Loc.T("开关休眠需要管理员权限：先用左侧的「以管理员身份重启」，再回来改。", "Toggling hibernation needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
         var (code, output) = RunTool("powercfg.exe", on ? "/hibernate on" : "/hibernate off", TimeSpan.FromMinutes(2));
         if (code != 0)
-            throw new Exception($"powercfg 执行失败（退出码 {code}）{(string.IsNullOrWhiteSpace(output) ? "" : "：" + output.Trim())}");
+            throw new Exception(Loc.T($"powercfg 执行失败（退出码 {code}）{(string.IsNullOrWhiteSpace(output) ? "" : "：" + output.Trim())}", $"powercfg failed (exit code {code}){(string.IsNullOrWhiteSpace(output) ? "" : ": " + output.Trim())}"));
         WebState.History.Append(new HistoryStore.Record
         {
             TimeUtc = DateTime.UtcNow,
@@ -205,7 +205,7 @@ public static class SystemSpace
         return new OpResultDto
         {
             Ok = true,
-            Message = on ? "休眠已开启。" : "休眠已关闭，hiberfil.sys 已删除；快速启动也随之关闭了（它依赖休眠文件）。"
+            Message = on ? Loc.T("休眠已开启。", "Hibernation is on.") : Loc.T("休眠已关闭，hiberfil.sys 已删除；快速启动也随之关闭了（它依赖休眠文件）。", "Hibernation is off and hiberfil.sys was deleted; Fast Startup turned off with it (it depends on the hibernation file).")
         };
     }
 
@@ -214,7 +214,7 @@ public static class SystemSpace
     public static async Task<DismAnalyzeDto> DismAnalyzeAsync()
     {
         if (!WebCleanerService.IsElevated())
-            throw new Exception("分析组件存储需要管理员权限：先用左侧的「以管理员身份重启」，再回来分析。");
+            throw new Exception(Loc.T("分析组件存储需要管理员权限：先用左侧的「以管理员身份重启」，再回来分析。", "Analyzing the component store needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
         var (_, output) = await Task.Run(() =>
             RunTool("dism.exe", "/Online /Cleanup-Image /AnalyzeComponentStore /English", TimeSpan.FromMinutes(10)));
         var info = SystemSpaceLogic.ParseDismAnalyze(output);
@@ -240,12 +240,12 @@ public static class SystemSpace
     public static async Task<OpResultDto> DismCleanupAsync(bool resetBase)
     {
         if (!WebCleanerService.IsElevated())
-            throw new Exception("清理组件存储需要管理员权限：先用左侧的「以管理员身份重启」，再回来清理。");
+            throw new Exception(Loc.T("清理组件存储需要管理员权限：先用左侧的「以管理员身份重启」，再回来清理。", "Cleaning the component store needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
         var args = "/Online /Cleanup-Image /StartComponentCleanup" + (resetBase ? " /ResetBase" : "") + " /English";
         var (code, output) = await Task.Run(() => RunTool("dism.exe", args, TimeSpan.FromMinutes(30)));
         string tail = TailOf(output, 800);
         if (code != 0)
-            throw new Exception($"DISM 清理没有成功（退出码 {code}）。输出末尾：{tail}");
+            throw new Exception(Loc.T($"DISM 清理没有成功（退出码 {code}）。输出末尾：{tail}", $"DISM cleanup did not succeed (exit code {code}). End of output: {tail}"));
         WebState.History.Append(new HistoryStore.Record
         {
             TimeUtc = DateTime.UtcNow,
@@ -257,7 +257,7 @@ public static class SystemSpace
         return new OpResultDto
         {
             Ok = true,
-            Message = "组件存储清理完成。" + (resetBase ? "注意：这次用了 ResetBase，已装更新已固化、之后无法卸载。" : "") + "具体回收量可以再点一次「分析组件存储」对比。"
+            Message = Loc.T("组件存储清理完成。", "Component store cleanup finished.") + (resetBase ? Loc.T("注意：这次用了 ResetBase，已装更新已固化、之后无法卸载。", "Note: ResetBase was used this time — installed updates are now permanent and can no longer be uninstalled.") : "") + Loc.T("具体回收量可以再点一次「分析组件存储」对比。", "Run Analyze component store again to compare how much was reclaimed.")
         };
     }
 
@@ -379,7 +379,7 @@ public static class SystemSpace
                     UsedBytes = v.Used,
                     UsedText = Format.Bytes(v.Used),
                     MaxBytes = v.Unbounded ? 0 : v.Max,
-                    MaxText = v.Unbounded ? "未设上限" : Format.Bytes(v.Max),
+                    MaxText = v.Unbounded ? Loc.T("未设上限", "No cap") : Format.Bytes(v.Max),
                     Unbounded = v.Unbounded
                 }).ToList();
             }
@@ -390,7 +390,7 @@ public static class SystemSpace
             dto.UsedBytes = used;
             dto.UsedText = anyStorage ? Format.Bytes(used) : "";
             dto.MaxBytes = unbounded ? 0 : max;
-            dto.MaxText = !anyStorage ? "" : unbounded ? "未设上限" : Format.Bytes(max);
+            dto.MaxText = !anyStorage ? "" : unbounded ? Loc.T("未设上限", "No cap") : Format.Bytes(max);
             dto.Copies = SystemSpaceLogic.SortCopiesNewestFirst(copies)
                 .Select(c => new ShadowCopyDto { Id = c.Id, TimeText = SystemSpaceLogic.FormatShadowTime(c.CreatedLocal) })
                 .ToList();
@@ -429,8 +429,8 @@ public static class SystemSpace
     public static async Task<OpResultDto> DeleteShadowsAsync(string mode)
     {
         if (!WebCleanerService.IsElevated())
-            throw new Exception("删除还原点需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。");
-        if (mode is not ("keepNewest" or "all")) throw new Exception("未知的删除方式。");
+            throw new Exception(Loc.T("删除还原点需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。", "Deleting restore points needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
+        if (mode is not ("keepNewest" or "all")) throw new Exception(Loc.T("未知的删除方式。", "Unknown delete mode."));
         return await Task.Run(() =>
         {
             var copies = ReadShadowCopies();
@@ -439,7 +439,7 @@ public static class SystemSpace
                 ? sorted.Select(c => c.Id).ToList()
                 : SystemSpaceLogic.SelectAllButNewestIds(copies);
             if (ids.Count == 0)
-                return new OpResultDto { Ok = true, Message = mode == "all" ? "现在没有还原点可删。" : "只有一个还原点（或一个都没有），没有可删的旧还原点。" };
+                return new OpResultDto { Ok = true, Message = mode == "all" ? Loc.T("现在没有还原点可删。", "There are no restore points to delete right now.") : Loc.T("只有一个还原点（或一个都没有），没有可删的旧还原点。", "There is only one restore point (or none), so there are no old ones to delete.") };
 
             int deleted = 0;
             var errors = new List<string>();
@@ -454,7 +454,7 @@ public static class SystemSpace
                 catch (Exception ex) { errors.Add(HumanError.ForException(ex)); }
             }
             if (deleted == 0)
-                throw new Exception($"一个还原点都没删掉：{errors.FirstOrDefault() ?? "未知错误"}");
+                throw new Exception(Loc.T($"一个还原点都没删掉：{errors.FirstOrDefault() ?? "未知错误"}", $"Not a single restore point could be deleted: {errors.FirstOrDefault() ?? "unknown error"}"));
 
             WebState.History.Append(new HistoryStore.Record
             {
@@ -486,9 +486,9 @@ public static class SystemSpace
     public static async Task<OpResultDto> ResizeShadowStorageAsync(string drive, long maxGB)
     {
         if (!WebCleanerService.IsElevated())
-            throw new Exception("调整卷影上限需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。");
+            throw new Exception(Loc.T("调整卷影上限需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。", "Adjusting the shadow copy cap needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
         drive = (drive ?? "").Trim().TrimEnd('\\').ToUpperInvariant();
-        if (drive.Length != 2 || drive[1] != ':') throw new Exception("盘符不对。");
+        if (drive.Length != 2 || drive[1] != ':') throw new Exception(Loc.T("盘符不对。", "That drive letter does not look right."));
         long maxMB = maxGB * 1024;
         return await Task.Run(() =>
         {
@@ -498,7 +498,7 @@ public static class SystemSpace
             var before = GetShadowState();
             var (code, output) = RunTool("vssadmin.exe", SystemSpaceLogic.BuildResizeShadowArgs(drive, maxMB), TimeSpan.FromMinutes(2));
             if (code != 0)
-                throw new Exception($"调整没有成功（vssadmin 退出码 {code}）。{TailOf(output, 200)}");
+                throw new Exception(Loc.T($"调整没有成功（vssadmin 退出码 {code}）。{TailOf(output, 200)}", $"The adjustment did not succeed (vssadmin exit code {code}). {TailOf(output, 200)}"));
             WebState.History.Append(new HistoryStore.Record
             {
                 TimeUtc = DateTime.UtcNow,
@@ -508,7 +508,7 @@ public static class SystemSpace
             return new OpResultDto
             {
                 Ok = true,
-                Message = $"已把 {drive} 盘的卷影存储上限设为 {maxGB} GB。如果新上限比当前已用还小，系统会自动删掉最旧的卷影副本（含旧还原点）腾到上限以内——这是系统自己的行为，删了就找不回来了。"
+                Message = Loc.T($"已把 {drive} 盘的卷影存储上限设为 {maxGB} GB。如果新上限比当前已用还小，系统会自动删掉最旧的卷影副本（含旧还原点）腾到上限以内——这是系统自己的行为，删了就找不回来了。", $"The shadow copy storage cap on drive {drive} is now {maxGB} GB. If the new cap is smaller than what is currently used, the system automatically deletes the oldest shadow copies (including old restore points) to fit — that is the system's own behavior, and deleted copies cannot be recovered.")
             };
         });
     }
@@ -544,7 +544,7 @@ public static class SystemSpace
         try
         {
             var (build, ubr) = ReadWindowsBuild();
-            dto.BuildText = build > 0 ? $"构建 {build}.{ubr}" : "";
+            dto.BuildText = build > 0 ? Loc.T($"构建 {build}.{ubr}", $"Build {build}.{ubr}") : "";
             dto.Fixed = CamLogic.IsFixedBuild(build, ubr);
             long bytes;
             try
@@ -556,7 +556,7 @@ public static class SystemSpace
             if (bytes < 0)
             {
                 dto.Available = false;
-                dto.ErrorText = "读不到这个文件的大小（它在系统保护目录里，普通权限读不到是正常的；以管理员身份重启极清后再看）。";
+                dto.ErrorText = Loc.T("读不到这个文件的大小（它在系统保护目录里，普通权限读不到是正常的；以管理员身份重启极清后再看）。", "The size of this file cannot be read (it sits in a system-protected folder — normal permissions cannot read it, which is expected; restart JiQing as administrator to see it).");
                 return dto;
             }
             dto.Available = true;
@@ -590,27 +590,27 @@ public static class SystemSpace
     public static async Task<OpResultDto> CamCleanupAsync()
     {
         if (!WebCleanerService.IsElevated())
-            throw new Exception("清理这个文件需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。");
+            throw new Exception(Loc.T("清理这个文件需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。", "Cleaning this file needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
         return await Task.Run(() =>
         {
             var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
             var wal = CamWalFullPath();
             if (!CamLogic.IsCamWalPath(wal, programData))
-                throw new Exception("内部路径校验未通过，已中止，没有删除任何文件。");
+                throw new Exception(Loc.T("内部路径校验未通过，已中止，没有删除任何文件。", "The internal path check failed — aborted, nothing was deleted."));
             long before;
             try
             {
                 var fi = new FileInfo(wal);
                 before = fi.Exists ? fi.Length : 0;
             }
-            catch (Exception ex) { throw new Exception(HumanError.Wrap("读不到这个文件的大小", ex)); }
+            catch (Exception ex) { throw new Exception(HumanError.Wrap(Loc.T("读不到这个文件的大小", "Cannot read this file's size"), ex)); }
             if (before <= 0)
-                return new OpResultDto { Ok = true, Message = "这个文件现在不在了（多半已被系统更新自动清掉），不用处理。" };
+                return new OpResultDto { Ok = true, Message = Loc.T("这个文件现在不在了（多半已被系统更新自动清掉），不用处理。", "This file is gone now (most likely cleared automatically by a system update) — nothing to do.") };
             var (build, ubr) = ReadWindowsBuild();
             if (CamLogic.JudgeCam(before, CamLogic.IsFixedBuild(build, ubr)) == CamLogic.CamDisposition.NeedsUpdate)
-                throw new Exception("当前 Windows 构建还没包含官方修复：先去「设置 → Windows 更新」装上最新补丁并重启，系统会自己清掉它；现在手工删了也会再涨回来。");
+                throw new Exception(Loc.T("当前 Windows 构建还没包含官方修复：先去「设置 → Windows 更新」装上最新补丁并重启，系统会自己清掉它；现在手工删了也会再涨回来。", "This Windows build does not include the official fix yet: install the latest updates in Settings → Windows Update and restart — the system will clear it itself. Deleting it by hand now would just let it grow back."));
             if (CamLogic.JudgeCam(before, CamLogic.IsFixedBuild(build, ubr)) == CamLogic.CamDisposition.BelowThreshold)
-                return new OpResultDto { Ok = true, Message = "这个文件现在没到需要处理的量级，不用动它。" };
+                return new OpResultDto { Ok = true, Message = Loc.T("这个文件现在没到需要处理的量级，不用动它。", "This file is not at a size that needs action — leave it alone.") };
 
             bool stopped = false;
             Exception? failure = null;
@@ -619,12 +619,12 @@ public static class SystemSpace
                 RunTool("net", "stop camsvc /y", TimeSpan.FromSeconds(60));
                 stopped = true;
                 var (ownCode, ownOut) = RunTool("takeown", $"/f \"{wal}\"", TimeSpan.FromSeconds(60));
-                if (ownCode != 0) throw new Exception($"取得文件所有权失败：{TailOf(ownOut, 200)}");
+                if (ownCode != 0) throw new Exception(Loc.T($"取得文件所有权失败：{TailOf(ownOut, 200)}", $"Taking ownership of the file failed: {TailOf(ownOut, 200)}"));
                 var (aclCode, aclOut) = RunTool("icacls", $"\"{wal}\" /grant *S-1-5-32-544:F", TimeSpan.FromSeconds(60));
-                if (aclCode != 0) throw new Exception($"授予管理员权限失败：{TailOf(aclOut, 200)}");
+                if (aclCode != 0) throw new Exception(Loc.T($"授予管理员权限失败：{TailOf(aclOut, 200)}", $"Granting administrator permission failed: {TailOf(aclOut, 200)}"));
                 try { File.SetAttributes(wal, FileAttributes.Normal); } catch { }
                 File.Delete(wal);
-                if (File.Exists(wal)) throw new Exception("删除后文件仍在（可能正被系统占用），重启电脑后再试一次。");
+                if (File.Exists(wal)) throw new Exception(Loc.T("删除后文件仍在（可能正被系统占用），重启电脑后再试一次。", "The file is still there after deletion (it may be in use by the system) — restart the computer and try again."));
             }
             catch (Exception ex) { failure = ex; }
 
@@ -643,7 +643,7 @@ public static class SystemSpace
                     StartupLog.Note("[CAM] 警告：camsvc 补启一次后仍未运行，已在结果中告警用户重启电脑。");
             }
             bool serviceAlarm = stopped && recovery == CamLogic.CamServiceRecovery.Failed;
-            const string alarmText = "另外提醒一句：camsvc 服务（系统权限记录服务）没能重新启动，它停着可能影响蓝牙、WiFi 和应用权限弹窗——请重启一次电脑，重启后它会随系统自己恢复。";
+            var alarmText = Loc.T("另外提醒一句：camsvc 服务（系统权限记录服务）没能重新启动，它停着可能影响蓝牙、WiFi 和应用权限弹窗——请重启一次电脑，重启后它会随系统自己恢复。", "One more thing: the camsvc service (the system permission-recording service) could not be restarted. While it is stopped, Bluetooth, WiFi and app permission prompts may misbehave — please restart the computer once; it comes back with the system.");
             if (failure != null)
             {
                 if (serviceAlarm)
@@ -673,11 +673,11 @@ public static class SystemSpace
                     serviceLine
                 }
             });
-            var message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务已重新启动并确认在运行，应用权限记录都在数据库本体里、没有丢。";
+            var message = Loc.T($"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务已重新启动并确认在运行，应用权限记录都在数据库本体里、没有丢。", $"Deleted the bloated log file and freed about {Format.Bytes(freed)}. The camsvc service was restarted and confirmed running; app permission records live in the database itself and are all intact.");
             if (recovery == CamLogic.CamServiceRecovery.Recovered)
-                message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务中途确认了一次才拉起来、现在正在运行，应用权限记录都在数据库本体里、没有丢。";
+                message = Loc.T($"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。camsvc 服务中途确认了一次才拉起来、现在正在运行，应用权限记录都在数据库本体里、没有丢。", $"Deleted the bloated log file and freed about {Format.Bytes(freed)}. The camsvc service needed one retry to come up and is now running; app permission records live in the database itself and are all intact.");
             else if (serviceAlarm)
-                message = $"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。但" + alarmText;
+                message = Loc.T($"已删掉膨胀的日志文件，释放约 {Format.Bytes(freed)}。但", $"Deleted the bloated log file and freed about {Format.Bytes(freed)}. However, ") + alarmText;
             return new OpResultDto { Ok = true, Message = message };
         });
     }
@@ -725,13 +725,13 @@ public static class SystemSpace
             if (!p.WaitForExit((int)timeout.TotalMilliseconds))
             {
                 try { p.Kill(entireProcessTree: true); } catch { }
-                throw new Exception($"{exe} 执行超时（超过 {timeout.TotalMinutes:F0} 分钟），已终止。");
+                throw new Exception(Loc.T($"{exe} 执行超时（超过 {timeout.TotalMinutes:F0} 分钟），已终止。", $"{exe} timed out (over {timeout.TotalMinutes:F0} minutes) and was terminated."));
             }
             var text = (stdout.GetAwaiter().GetResult() ?? "") + "\n" + (stderr.GetAwaiter().GetResult() ?? "");
             return (p.ExitCode, text);
         }
         catch (Exception ex) when (ex.Message.Contains("超时")) { throw; }
-        catch (Exception ex) { throw new Exception(HumanError.Wrap($"调用 {exe} 失败", ex)); }
+        catch (Exception ex) { throw new Exception(HumanError.Wrap(Loc.T($"调用 {exe} 失败", $"Running {exe} failed"), ex)); }
     }
 
     private static string TailOf(string s, int max)

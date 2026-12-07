@@ -57,6 +57,12 @@ public sealed class CleanRule
     /// 供数据、导出报告与关于口径追溯。</summary>
     public string Source { get; set; } = "";
     public string Cost { get; set; } = "";
+    // 英文文案（v0.3.9.0 双语）：与中文一一对应；老 rules.json 没有这些字段时
+    // 反序列化回落空串，呈现层据此回落中文（Loc.Pick 的回落口径），不许空白上屏。
+    public string NameEn { get; set; } = "";
+    public string GroupEn { get; set; } = "";
+    public string DescriptionEn { get; set; } = "";
+    public string CostEn { get; set; } = "";
 }
 
 /// <summary>扫描命中的一个文件。</summary>

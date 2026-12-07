@@ -8,10 +8,18 @@ namespace CleanerWeb;
 /// </summary>
 public static class CardCatalog
 {
+    // 组序按行内 Group 文案匹配：双语模式下 RowDto.Group 已本地化，故中英两套
+    // 组名都列进来（v0.3.9.0），排名语义不变。
     private static readonly string[] GroupOrder =
-        { "微信", "QQ", "影音娱乐", "显卡缓存", "系统", "系统更新", "浏览器", "应用缓存", "应用", "开发缓存", "残留", "手动清理" };
+        { "微信", "QQ", "影音娱乐", "显卡缓存", "系统", "系统更新", "浏览器", "应用缓存", "应用", "开发缓存", "残留", "手动清理",
+          "WeChat", "Media & Entertainment", "GPU Cache", "System", "Windows Update", "Browsers", "App Cache", "Apps", "Developer Cache", "Leftovers", "Manual" };
 
-    public static string BadgeOf(int tier) => tier switch { 1 => "放心清", 2 => "需确认", _ => "仅报告" };
+    public static string BadgeOf(int tier) => tier switch
+    {
+        1 => Loc.T("放心清", "Safe to clean"),
+        2 => Loc.T("需确认", "Check first"),
+        _ => Loc.T("仅报告", "Report only")
+    };
 
     /// <summary>
     /// 「因程序正在运行被整项跳过」的判定（v0.2.0.4 状态口径）：引擎跳过时 Files 为空
@@ -41,23 +49,28 @@ public static class CardCatalog
         var used = new HashSet<RowDto>();
         var cards = new List<CardDto>();
 
-        void Special(string title, string desc, string icon, string appKey, params string[] ids)
+        void Special(string title, string titleEn, string desc, string descEn, string icon, string appKey, params string[] ids)
         {
             var members = ids.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
             if (members.Count == 0) return;
             foreach (var m in members) used.Add(m);
-            cards.Add(MakeCard(title, desc, icon, appKey, members, reportBytes));
+            cards.Add(MakeCard(Loc.T(title, titleEn), Loc.T(desc, descEn), icon, appKey, members, reportBytes));
         }
 
-        Special("微信专项", "聊天缓存一档清，聊天图片视频与接收文件二档单独确认；聊天记录永不碰。",
+        Special("微信专项", "WeChat", "聊天缓存一档清，聊天图片视频与接收文件二档单独确认；聊天记录永不碰。",
+            "Chat cache is tier 1; chat images/videos and received files are tier 2 with separate confirmation. Chat history is never touched.",
             "chat", "wechat", "wechat.cache", "wechat.media", "wechat.files");
-        Special("QQ专项", "聊天缓存一档清，聊天图片视频、群内容与接收文件二档单独确认；聊天记录永不碰。",
+        Special("QQ专项", "QQ", "聊天缓存一档清，聊天图片视频、群内容与接收文件二档单独确认；聊天记录永不碰。",
+            "Chat cache is tier 1; chat images/videos, group content and received files are tier 2 with separate confirmation. Chat history is never touched.",
             "chat", "qq", "qq.cache", "qq.media", "qq.group", "qq.files");
-        Special("显卡着色器缓存", "NVIDIA、Intel、AMD 与 DirectX 的着色器缓存，删后首次启动重新编译、短时卡顿。",
+        Special("显卡着色器缓存", "GPU shader cache", "NVIDIA、Intel、AMD 与 DirectX 的着色器缓存，删后首次启动重新编译、短时卡顿。",
+            "Shader caches for NVIDIA, Intel, AMD and DirectX. They recompile on the next launch — briefly slower.",
             "gpu", "", "gpu.nvidia.cache", "gpu.intel.cache", "gpu.d3d.cache", "gpu.amd.cache");
-        Special("驱动安装残留", "驱动安装程序解压在系统盘根目录的残留文件夹，不是驱动本体。",
+        Special("驱动安装残留", "Driver installer leftovers", "驱动安装程序解压在系统盘根目录的残留文件夹，不是驱动本体。",
+            "Folders driver installers extracted at the system drive root — leftovers, not the drivers themselves.",
             "chip", "", "drivers.residue", "gpu.nvidia.downloader");
-        Special("网易云音乐", "在线播放缓存；你下载的歌曲不在这里。",
+        Special("网易云音乐", "NetEase Cloud Music", "在线播放缓存；你下载的歌曲不在这里。",
+            "Streaming playback cache; songs you downloaded are not here.",
             "music", "cloudmusic", "media.cloudmusic");
 
         foreach (var r in rows.Where(r => !used.Contains(r)))
@@ -97,10 +110,10 @@ public static class CardCatalog
         else if (card.HasSkipped && members.All(r => r.Skipped || !r.HasContent))
         {
             // 整卡没扫到东西且全是被跳过的：大字必须是跳过态，绝不许写「干净」
-            card.SizeText = "已跳过";
+            card.SizeText = Loc.T("已跳过", "Skipped");
             card.SkipText = members.First(r => r.Skipped).SkipText;
         }
-        else card.SizeText = "干净";
+        else card.SizeText = Loc.T("干净", "Clean");
         card.Visible = members.Any(r => r.HasContent);
         card.FoldClean = card.TotalSize == 0 && !card.HasSkipped
             && members.All(r => r.Note == null && r.DisabledReason == null && r.ReportLines.Count == 0);
@@ -116,36 +129,41 @@ public static class CardCatalog
         // Explorer 锁着，删不掉的那部分走「占用跳过」，把这件事在项说明里讲清。
         string? note = item.DisabledReason ?? item.Note;
         if (rule.Id == "thumbcache")
-            note = (note == null ? "" : note + " ") + "缩略图缓存由系统占用时会自动跳过，不影响使用。";
+            note = (note == null ? "" : note + " ") + Loc.T("缩略图缓存由系统占用时会自动跳过，不影响使用。",
+                "Thumbnail cache files locked by the system are skipped automatically — no impact on use.");
         var row = new RowDto
         {
             RuleId = rule.Id,
-            Name = rule.Name,
-            Group = rule.Group,
+            Name = Loc.Pick(rule.Name, rule.NameEn),
+            Group = Loc.Pick(rule.Group, rule.GroupEn),
             Tier = (int)rule.Tier,
             BadgeText = BadgeOf((int)rule.Tier),
             TotalSize = item.TotalSize,
             // 三档只报告项的大小走 ReportBytes 纯展示口径（v0.3.7）：TotalSize
             // 保持 0，「可清理」总数一字节都不许混进报告项的量
             SizeText = item.TotalSize > 0 ? Format.Bytes(item.TotalSize)
-                : item.ReportBytes > 0 ? Format.Bytes(item.ReportBytes) : "干净",
+                : item.ReportBytes > 0 ? Format.Bytes(item.ReportBytes) : Loc.T("干净", "Clean"),
             FileCount = item.Files.Count,
-            CountText = item.Files.Count > 0 ? $"{item.Files.Count} 个文件" : "",
+            CountText = item.Files.Count > 0 ? Loc.T($"{item.Files.Count} 个文件", $"{item.Files.Count} file(s)") : "",
             CanCheck = canCheck,
             Checked = rule.DefaultChecked && canCheck,
             HasContent = item.Files.Count > 0 || item.ReportLines.Count > 0 || item.Note != null || item.DisabledReason != null || item.Warnings.Count > 0,
             Skipped = skipped,
-            SkipText = skipped ? $"已跳过 · {proc} 正在运行" : null,
+            SkipText = skipped ? Loc.T($"已跳过 · {proc} 正在运行", $"Skipped · {proc} is running") : null,
             Note = note,
             DisabledReason = item.DisabledReason,
-            Desc = rule.Description,
-            Cost = rule.Cost,
+            Desc = Loc.Pick(rule.Description, rule.DescriptionEn),
+            Cost = Loc.Pick(rule.Cost, rule.CostEn),
             NeedsAdmin = rule.NeedsAdmin,
             SeparateConfirm = rule.SeparateConfirm,
             NoQuarantine = rule.NoQuarantine,
             Warnings = item.Warnings.ToList(),
             ReportLines = item.ReportLines.Take(200).ToList(),
         };
+        // 着色器缓存三模式（v0.3.9.0）：分桶与默认模式子集量随行下发，
+        // 前端按当前所选模式渲染大小；清理时回传模式，宿主同口径裁剪。
+        if (ShaderCache.IsShaderRule(rule.Id) && item.Files.Count > 0)
+            row.Shader = BuildShaderDto(item);
         if ((rule.Special is "big-logs" or "big-dumps") && item.Files.Count > 0)
             row.ConfirmNote = BuildBigLogConfirmNote(item);
         if (includeFiles)
@@ -180,10 +198,45 @@ public static class CardCatalog
         }
         var parts = new List<string>();
         if (q.Count > 0)
-            parts.Add($"以下文件进隔离区（保留 {WebState.Settings.RetentionDays} 天，期间可还原）：\n" + string.Join("\n", q));
+            parts.Add(Loc.T($"以下文件进隔离区（保留 {WebState.Settings.RetentionDays} 天，期间可还原）：\n" + string.Join("\n", q),
+                $"These files go to quarantine (kept {WebState.Settings.RetentionDays} days, restorable):\n" + string.Join("\n", q)));
         if (d.Count > 0)
-            parts.Add($"以下文件超过隔离区上限（{WebState.Settings.QuarantineCapGB:F0} GB）的可收范围，将直接删除、不进隔离区、不可恢复：\n" + string.Join("\n", d));
+            parts.Add(Loc.T($"以下文件超过隔离区上限（{WebState.Settings.QuarantineCapGB:F0} GB）的可收范围，将直接删除、不进隔离区、不可恢复：\n" + string.Join("\n", d),
+                $"These files exceed what the quarantine cap ({WebState.Settings.QuarantineCapGB:F0} GB) can hold and will be deleted directly — not quarantined, not recoverable:\n" + string.Join("\n", d)));
         return string.Join("\n\n", parts);
+    }
+
+    /// <summary>着色器缓存行 DTO（v0.3.9.0）：月份桶（本地年月、大小降序口径见
+    /// 引擎 Bucketize）＋默认模式（仅删 30 天前）的子集量；前端据此算展示大小。</summary>
+    private static ShaderDto BuildShaderDto(ItemScanResult item)
+    {
+        var utcNow = DateTime.UtcNow;
+        var age30 = ShaderCache.Filter(item.Files, ShaderCache.Mode.Age30, null, utcNow);
+        return new ShaderDto
+        {
+            Buckets = ShaderCache.Bucketize(item.Files).Select(b => new ShaderBucketDto
+            {
+                Key = b.Key,
+                Label = ShaderMonthLabel(b.Key),
+                Count = b.Count,
+                Bytes = b.Bytes,
+                SizeText = Format.Bytes(b.Bytes),
+            }).ToList(),
+            Age30Bytes = age30.Sum(f => f.Size),
+            Age30Count = age30.Count,
+            TotalBytes = item.TotalSize,
+            TotalCount = item.Files.Count,
+        };
+    }
+
+    /// <summary>月份键 yyyy-MM 的人话标签：中文「2026年11月」/ 英文「Nov 2026」。</summary>
+    private static string ShaderMonthLabel(string key)
+    {
+        if (key.Length != 7 || !int.TryParse(key.AsSpan(0, 4), out var y) || !int.TryParse(key.AsSpan(5, 2), out var m))
+            return key;
+        if (!Loc.En) return $"{y}年{m}月";
+        string[] months = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        return m is >= 1 and <= 12 ? $"{months[m - 1]} {y}" : key;
     }
 
     /// <summary>
@@ -193,17 +246,18 @@ public static class CardCatalog
     /// </summary>
     private static string IconForGroup(string group) => group switch
     {
-        "系统" or "系统更新" => "system",
-        "浏览器" => "globe",
-        "开发缓存" => "code",
-        "影音娱乐" => "music",
-        "显卡缓存" => "gpu",
-        "游戏" => "game",
-        "应用缓存" => "box",
-        "应用" => "app",
-        "残留" => "hidden",
+        "系统" or "系统更新" or "System" or "Windows Update" => "system",
+        "浏览器" or "Browsers" => "globe",
+        "开发缓存" or "Developer Cache" => "code",
+        "影音娱乐" or "Media & Entertainment" => "music",
+        "显卡缓存" or "GPU Cache" => "gpu",
+        "游戏" or "Games" => "game",
+        "应用缓存" or "App Cache" => "box",
+        "应用" or "Apps" => "app",
+        "残留" or "Leftovers" => "hidden",
         "微信" or "QQ" or "Discord" or "LINE" or "Slack" or "Teams" or "Telegram"
-            or "WhatsApp" or "企业微信" or "钉钉" or "飞书" => "chat",
+            or "WhatsApp" or "企业微信" or "钉钉" or "飞书"
+            or "WeChat" or "WeCom" or "DingTalk" or "Feishu" => "chat",
         _ => "folder"
     };
 

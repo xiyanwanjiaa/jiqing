@@ -218,8 +218,8 @@ public static class AppIcons
     /// 图标了，换资源管理器同款——SHGetFileInfo 按真实路径取（不带
     /// USEFILEATTRIBUTES），普通目录是系统黄色文件夹，下载/图片这类特殊
     /// 目录是它自己的专属图标，与资源管理器里看到的一模一样。与文件图标
-    /// 共用同一进程内缓存与上限纪律；目录不存在/取不到一律 null，
-    /// 前端保留线条图标兜底。
+    /// 共用同一进程内缓存与上限纪律；真实路径取不到时退通用文件夹图
+    /// （黄色文件夹，见 ResolveDirIcon），前端占位同样是黄色文件夹图。
     /// </summary>
     public static List<FileIconDto> GetDirIcons(IEnumerable<(string Key, string Path)> items)
     {
@@ -243,8 +243,35 @@ public static class AppIcons
             if (Directory.Exists(path)) data = ExtractDirIcon(path);
         }
         catch { data = null; }
+        // 兜底（v0.3.9.0 图标修复）：真实路径取不到（目录不存在/系统没给图）时
+        // 退到「通用文件夹」系统图标——资源管理器同款黄色文件夹，绝不返回
+        // null 让前端落回线条占位图（Users 青色线框、Windows 白页压图的病根）。
+        if (data == null)
+        {
+            try { data = ExtractGenericFolderIcon(); } catch { data = null; }
+        }
         CacheFileIcon(cacheKey, data);
         return data;
+    }
+
+    private static string? _genericFolderIcon;
+    private static bool _genericFolderTried;
+
+    /// <summary>通用文件夹图标：USEFILEATTRIBUTES＋假目录名向系统要默认
+    /// 文件夹图（黄色文件夹），进程内只取一次。</summary>
+    private static string? ExtractGenericFolderIcon()
+    {
+        if (_genericFolderTried) return _genericFolderIcon;
+        _genericFolderTried = true;
+        var info = new SHFILEINFO();
+        var hr = SHGetFileInfo("folder", 0x10 /* FILE_ATTRIBUTE_DIRECTORY */, ref info, (uint)Marshal.SizeOf<SHFILEINFO>(),
+            SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
+        if (hr == IntPtr.Zero || info.hIcon == IntPtr.Zero) return null;
+        using var borrowed = Icon.FromHandle(info.hIcon);
+        using var owned = (Icon)borrowed.Clone();
+        DestroyIcon(info.hIcon);
+        _genericFolderIcon = IconToPng(owned);
+        return _genericFolderIcon;
     }
 
     private static string? ExtractDirIcon(string path)
