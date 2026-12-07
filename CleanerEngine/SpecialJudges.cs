@@ -568,16 +568,20 @@ public static class SpecialJudges
            && (utcNow - lastWriteUtc).TotalDays >= ForgottenArchiveMinAgeDays;
 
     /// <summary>
-    /// 从全盘原始记录里挑被遗忘的压缩包，边界先于大小判定（与大视频同
-    /// 口径）：程序区（Program Files / Program Files (x86) / Windows /
-    /// ProgramData，宿主按本机环境展开后传入，前缀按规范化路径比较）→
-    /// 程序区计数剔除，软件自带包不误报；任意路径段含 AppData → 同样
-    /// 程序区口径剔除（那是应用的地盘，不是用户活动区）；路径黑名单命中
-    /// → 黑名单计数。其余口径与 SelectOversizedVideos 一致：跳过目录、
-    /// 去重、按大小降序。仅报告口径：选出来也只展示，永不给删除入口。
+    /// 从系统盘原始记录里挑被遗忘的压缩包，边界先于大小判定（与大视频同
+    /// 口径）：非系统盘路径先行静默剔除、不计任何计数（v0.3.9.1 修正：
+    /// v0.3.9.0 扫全盘，多盘机器把其他盘的大压缩包也报了出来——数字
+    /// 灌爆且拖慢扫描；极清是 C 盘工具，其他盘不碰）；程序区（Program
+    /// Files / Program Files (x86) / Windows / ProgramData，宿主按本机
+    /// 环境展开后传入，前缀按规范化路径比较）→ 程序区计数剔除，软件
+    /// 自带包不误报；任意路径段含 AppData → 同样程序区口径剔除（那是
+    /// 应用的地盘，不是用户活动区）；路径黑名单命中 → 黑名单计数。
+    /// 其余口径与 SelectOversizedVideos 一致：跳过目录、去重、按大小
+    /// 降序。仅报告口径：选出来也只展示，永不给删除入口。
     /// </summary>
     public static (List<RawEntry> Hits, int BlacklistedCount, int ProgramAreaCount) SelectForgottenArchives(
-        IEnumerable<RawEntry> entries, DateTime utcNow, IReadOnlyCollection<string> programDirs)
+        IEnumerable<RawEntry> entries, DateTime utcNow, IReadOnlyCollection<string> programDirs,
+        string systemDriveRoot)
     {
         var dirList = programDirs.Select(PathSafety.Normalize).ToList();
         var hits = new List<RawEntry>();
@@ -592,6 +596,8 @@ public static class SpecialJudges
             if (!IsForgottenArchive(e.Size, name, e.LastWriteUtc, utcNow)) continue;
             if (!seen.Add(PathSafety.Normalize(p))) continue;
             var np = PathSafety.Normalize(p);
+            // 只收系统盘（v0.3.9.1）：范围外的静默剔除，不计程序区/黑名单数。
+            if (!PathSafety.IsWithin(np, systemDriveRoot)) continue;
             if (dirList.Any(d => PathSafety.IsWithin(np, d)) || HasAppDataSegment(np)) { programArea++; continue; }
             if (PathSafety.IsBlacklisted(p, out _)) { blacklisted++; continue; }
             hits.Add(e);

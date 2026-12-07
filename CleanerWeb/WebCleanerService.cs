@@ -590,12 +590,15 @@ public static class WebCleanerService
     }
 
     /// <summary>
-    /// 被遗忘的压缩包只报告（v0.3.9.0，三档）：所有就绪的固定盘上找
-    /// 单个 ≥200 MB、最后修改 ≥180 天前的压缩包/镜像文件（.zip/.rar/.7z/
-    /// .tar/.gz/.tgz/.bz2/.xz/.iso/.img/.wim）。只扫用户活动区——程序区
-    /// （Program Files、Windows、ProgramData）与任何 AppData 路径段一律
-    /// 排除，选择逻辑在引擎 SelectForgottenArchives。Files 恒空、零删除
-    /// 入口（与 downloads.stale / videos.oversized 同属按类型兜底家族）。
+    /// 被遗忘的压缩包只报告（v0.3.9.0，三档）：只在系统盘上找单个
+    /// ≥200 MB、最后修改 ≥180 天前的压缩包/镜像文件（.zip/.rar/.7z/
+    /// .tar/.gz/.tgz/.bz2/.xz/.iso/.img/.wim）。v0.3.9.1 修正：v0.3.9.0
+    /// 遍历所有固定盘，多盘机器把其他盘的大压缩包也报了出来（真机报到
+    /// 800+ GB）且拖慢扫描——极清是 C 盘工具，范围收回系统盘，引擎侧
+    /// 再按系统盘根复核一道。只扫用户活动区——程序区（Program Files、
+    /// Windows、ProgramData）与任何 AppData 路径段一律排除，选择逻辑在
+    /// 引擎 SelectForgottenArchives。Files 恒空、零删除入口（与
+    /// downloads.stale / videos.oversized 同属按类型兜底家族）。
     /// </summary>
     private static ItemScanResult ScanForgottenArchives(CleanRule rule, CancellationToken ct)
     {
@@ -613,18 +616,9 @@ public static class WebCleanerService
             if (p.Length > 0) programDirs.Add(p);
         }
 
-        var entries = new List<RawEntry>();
-        foreach (var drive in DriveInfo.GetDrives())
-        {
-            ct.ThrowIfCancellationRequested();
-            bool ready;
-            try { ready = drive.IsReady && drive.DriveType == DriveType.Fixed; }
-            catch { ready = false; }
-            if (!ready) continue;
-            var (raw, _) = ReadDriveEntries(drive.RootDirectory.FullName, ct);
-            entries.AddRange(raw);
-        }
-        var (hits, blacklisted, programArea) = SpecialJudges.SelectForgottenArchives(entries, DateTime.UtcNow, programDirs);
+        var driveRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+        var (entries, _) = ReadDriveEntries(driveRoot, ct);
+        var (hits, blacklisted, programArea) = SpecialJudges.SelectForgottenArchives(entries, DateTime.UtcNow, programDirs, driveRoot);
         long total = 0;
         foreach (var hit in hits)
         {

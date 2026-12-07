@@ -2813,25 +2813,37 @@ RawEntry RE(string p, long size, double ageDays, bool isDir = false) => new()
 { FullPath = p, Size = size, LastWriteUtc = arcNow.AddDays(-ageDays), IsDir = isDir };
 var arcEntries = new List<RawEntry>
 {
-    RE(@"D:\Downloads\big.zip", 300 * arcMB, 200),                    // 命中
-    RE(@"D:\Downloads\huge.iso", 500 * arcMB, 400),                   // 命中（更大，排第一）
-    RE(@"D:\Downloads\small.zip", 100 * arcMB, 200),                  // 太小
-    RE(@"D:\Downloads\new.zip", 300 * arcMB, 30),                     // 太新
-    RE(@"D:\Downloads\edge.zip", 200 * arcMB, 180),                   // 恰好边界：200MB＋180 天 → 命中
-    RE(@"D:\Downloads\dir.zip", 300 * arcMB, 200, isDir: true),       // 目录跳过
+    RE(@"C:\Users\a\Downloads\big.zip", 300 * arcMB, 200),            // 命中
+    RE(@"C:\Users\a\Downloads\huge.iso", 500 * arcMB, 400),           // 命中（更大，排第一）
+    RE(@"C:\Users\a\Downloads\small.zip", 100 * arcMB, 200),          // 太小
+    RE(@"C:\Users\a\Downloads\new.zip", 300 * arcMB, 30),             // 太新
+    RE(@"C:\Users\a\Downloads\edge.zip", 200 * arcMB, 180),           // 恰好边界：200MB＋180 天 → 命中
+    RE(@"C:\Users\a\Downloads\dir.zip", 300 * arcMB, 200, isDir: true), // 目录跳过
     RE(@"C:\Program Files\App\setup.zip", 300 * arcMB, 200),          // 程序区
     RE(@"C:\Users\a\AppData\Local\App\cache.zip", 300 * arcMB, 200),  // AppData 段 → 程序区口径
-    RE(@"D:\x\DriverStore\FileRepository\big.zip", 300 * arcMB, 200), // 黑名单段
-    RE(@"D:\Downloads\big.zip", 300 * arcMB, 200),                    // 重复路径去重
+    RE(@"C:\x\DriverStore\FileRepository\big.zip", 300 * arcMB, 200), // 黑名单段
+    RE(@"D:\Downloads\big.zip", 300 * arcMB, 200),                    // 非系统盘 → 范围外（v0.3.9.1）
+    RE(@"D:\Downloads\huge.iso", 500 * arcMB, 400),                   // 非系统盘 → 范围外
+    RE(@"D:\x\DriverStore\FileRepository\big.zip", 300 * arcMB, 200), // 非系统盘 → 不计黑名单
+    RE(@"C:\Users\a\Downloads\big.zip", 300 * arcMB, 200),            // 重复路径去重
 };
 var arcProg = new List<string> { @"C:\Program Files", @"C:\Windows", @"C:\ProgramData" };
-var (arcHits, arcBlack, arcProgCount) = SpecialJudges.SelectForgottenArchives(arcEntries, arcNow, arcProg);
+var (arcHits, arcBlack, arcProgCount) = SpecialJudges.SelectForgottenArchives(arcEntries, arcNow, arcProg, @"C:\");
 Check("archives-hits", arcHits.Count == 3, $"n={arcHits.Count}");
 Check("archives-sort-desc", arcHits.Count == 3 && arcHits[0].FullPath.EndsWith("huge.iso") && arcHits[2].FullPath.EndsWith("edge.zip"));
 Check("archives-program-area", arcProgCount == 2, $"n={arcProgCount}");
 Check("archives-blacklisted", arcBlack == 1, $"n={arcBlack}");
 Check("archives-thresholds", SpecialJudges.ForgottenArchiveMinBytes == 200 * arcMB
     && SpecialJudges.ForgottenArchiveMinAgeDays == 180);
+// v0.3.9.1 范围锁定：只有其他盘条目时零命中、零计数；系统盘根换到 D 盘则
+// D 盘命中、C 盘全灭——范围严格由 systemDriveRoot 决定，不许再扫全盘。
+var (arcDOnly, arcDBlack, arcDProg) = SpecialJudges.SelectForgottenArchives(
+    arcEntries.Where(e => e.FullPath.StartsWith("D:")).ToList(), arcNow, arcProg, @"C:\");
+Check("archives-system-drive-only", arcDOnly.Count == 0 && arcDBlack == 0 && arcDProg == 0,
+    $"hits={arcDOnly.Count} black={arcDBlack} prog={arcDProg}");
+var (arcRootD, _, _) = SpecialJudges.SelectForgottenArchives(arcEntries, arcNow, arcProg, @"D:\");
+Check("archives-root-follows-param", arcRootD.Count == 2 && arcRootD.All(h => h.FullPath.StartsWith("D:")),
+    $"n={arcRootD.Count}");
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
