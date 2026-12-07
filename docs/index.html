@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>极清 · 简单型磁盘文件清理分析器</title>
-<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：143 条清理规则分三档，删的东西先进隔离区，空间占用能按目录分析、能跟历史快照对比。">
+<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：199 条清理规则分三档，删的东西先进隔离区，空间占用能按目录分析、能跟历史快照对比。">
 <style>
   :root{
     --bg:#081120;
@@ -137,7 +137,7 @@
 
   <section>
     <h2>界面示意</h2>
-    <p class="sec-sub">下面两张是按现行版本（v0.3.4.5）界面绘制的示意图，图里的数字和条目均为示例。</p>
+    <p class="sec-sub">下面两张是按现行版本（v0.3.11.0）界面绘制的示意图，图里的数字和条目均为示例。</p>
 
     <figure class="shot">
       <img src="img/home.png" alt="极清首页示意：C 盘空间占用与开始扫描（示例数据）">
@@ -156,7 +156,7 @@
 
     <div class="grid">
       <div class="card">
-        <h3>143 条清理规则，分三档</h3>
+        <h3>199 条清理规则，分三档</h3>
         <p>缓存、临时文件、更新残留这类按规则扫描。一档放心清，二档要你确认，三档只报告不动手。每条规则都写明清的是什么、删了有什么代价。</p>
       </div>
       <div class="card">
@@ -184,7 +184,7 @@
 
   <section>
     <h2>下载与反馈</h2>
-    <p class="sec-sub">安装包在 GitHub Releases 里，解压就能用。用着有问题，去仓库的 Issues 里提，反馈时附上软件目录里的 startup-crash.log 会更好定位。</p>
+    <p class="sec-sub">安装包在 GitHub Releases 里，解压就能用；需先装 .NET 8 桌面运行时（x64）才能运行，没装的话去微软官网装一次即可。用着有问题，可以用软件「关于」页里的一键反馈直接发（不用注册账号），也可以去仓库的 Issues 里提，反馈时附上软件目录里的 startup-crash.log 会更好定位。</p>
     <div class="actions" style="justify-content:flex-start;margin-top:4px">
       <a class="btn btn-primary" href="https://github.com/xiyanwanjiaa/jiqing/releases/latest">去下载</a>
       <a class="btn btn-ghost" href="https://github.com/xiyanwanjiaa/jiqing/issues">反馈问题</a>
