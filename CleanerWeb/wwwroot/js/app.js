@@ -132,16 +132,21 @@ const S = {
 };
 
 // ---------------- 多主题（v0.2.4） ----------------
-// 两维：配色家族 family（navy 藏青/ink 墨绿/graphite 石墨/wine 酒红，只换底色系
-// 与中性色）× 明暗模式 mode（dark/light/system 跟随系统）。html 的 data-theme
-// 永远写「实际生效」的明暗、data-family 写家族——CSS 变量按这两维拆分，品牌
-// 青绿与语义色（放心清绿/需确认橙/危险红/跳过蓝）只随明暗走、绝不随家族变。
+// 两维：配色家族 family × 明暗模式 mode（dark/light/system 跟随系统）。html 的
+// data-theme 永远写「实际生效」的明暗、data-family 写家族——CSS 变量按这两维
+// 拆分，语义色（放心清绿/需确认橙/危险红/信息蓝/已跳过橙）只随明暗走、绝不
+// 随家族变。老四套（藏青/墨绿/石墨/酒红）品牌青绿也只随明暗走；v0.3.10.0 新
+// 四套参考 Suwayomi 预设主题，其强调色随家族走（主色即主题身份，见 app.css）。
 // 家族名单与宿主 WebState.ThemeFamilies 对应；样本色只用于设置页预览块。
 const THEME_FAMILIES = [
   { id: 'navy', name: '藏青', nameEn: 'Navy', darkSf: '#162A47', lightBg: '#F2F5F9' },
   { id: 'ink', name: '墨绿', nameEn: 'Ink green', darkSf: '#183626', lightBg: '#EFF5F0' },
   { id: 'graphite', name: '石墨', nameEn: 'Graphite', darkSf: '#28292E', lightBg: '#F3F3F4' },
-  { id: 'wine', name: '酒红', nameEn: 'Wine red', darkSf: '#37222D', lightBg: '#F8F1F3' }
+  { id: 'wine', name: '酒红', nameEn: 'Wine red', darkSf: '#37222D', lightBg: '#F8F1F3' },
+  { id: 'suwayomi', name: '雾蓝', nameEn: 'Suwayomi', darkSf: '#1A1F3D', lightBg: '#F1F3FC' },
+  { id: 'lavender', name: '薰衣草', nameEn: 'Lavender', darkSf: '#1D193B', lightBg: '#EDE2FF' },
+  { id: 'forestdew', name: '林露', nameEn: 'Forest Dew', darkSf: '#14261D', lightBg: '#EDF5F0' },
+  { id: 'rosegold', name: '玫瑰金', nameEn: 'Rosegold', darkSf: '#2A1A1D', lightBg: '#F3EFEE' }
 ];
 function themeDark() {
   const t = S.theme;
@@ -909,7 +914,7 @@ function cardHtml(c) {
   const checkable = c.rows.some((r) => r.canCheck);
   const allChecked = checkable && c.rows.filter((r) => r.canCheck).every((r) => S.checked.has(r.ruleId));
   const rowsHtml = c.rows.filter((r) => r.hasContent).map((r) => `
-    <div class="crow wrap">
+    <div class="crow wrap${r.skipped ? ' skipped' : ''}">
       <span class="r-name">${esc(r.name)}</span>${r.skipped ? `<span class="badge skip">${esc(r.skipText || L('已跳过','Skipped'))}</span>` : badge(r.tier)}
       <span class="r-size">${r.skipped ? '' : (r.shader ? esc(fmtBytes(shaderEff(r).bytes)) + ' · ' + shaderEff(r).count + ' ' + L('个文件','file(s)') : esc(r.sizeText))}</span>
       <button class="link-btn" data-detail="${esc(r.ruleId)}">${icon('detail')}${L('明细','Details')}</button>
@@ -1960,6 +1965,7 @@ async function loadCamBox(noAdmin, ep) {
 // v0.3.8.2 起另有启动一次性轻量检查：有新版时本页按钮旁标「有新版」、
 // 首页挂一行可关的提示；下载永远是点按钮去发布页手动完成，不自动下载。
 const RELEASE_NOTES = [
+  ['v0.3.10.0', 'QQ群图片/视频/文档也能按日期清了：全部删除、仅删 30 天前（默认）、按月勾选，和着色器缓存同一套——只想清老群文件时不用再整包删。个人聊天图片和接收文件这次不动。「已跳过 · 程序正在运行」的徽标和提示行改成醒目的橙色，跟「需确认」一眼分得开，免得把同名的几行看串。配色新增四套（参考 Suwayomi 的预设主题）：雾蓝、薰衣草、林露、玫瑰金，原来的藏青保留。新装默认改为浅色；已经装过的，你存过的深浅选择一点不动。免责声明改口语版。规则仍是 199 条。', 'QQ group images/videos/files can now be cleaned by date — delete all, only files older than 30 days (default), or pick months — the same system as shader caches, so old group files no longer need an all-or-nothing wipe. Personal chat images and received files are not included this time. The "Skipped · program is running" badge and note are now a bold orange, clearly apart from "Needs confirmation", so look-alike rows are harder to mix up. Four new colour schemes adapted from Suwayomi presets: Suwayomi blue, Lavender, Forest Dew and Rosegold; Navy stays. Fresh installs now start in the light theme; if you already use JiQing, your saved light/dark choice is untouched. The disclaimer is reworded in plain language. Still 199 rules.'],
   ['v0.3.9.1', '修复「被遗忘的压缩包」误扫其他盘：这一项原先会把所有盘都扫一遍，多盘机器上既慢，又会把别的盘上的大压缩包也报出来（真机见过报到 800 多 GB）。现在只扫系统盘，其他盘一律不碰。规则仍是 199 条。', 'Fix: "Forgotten archives" used to sweep every drive — slow on multi-drive machines, and it reported big archives sitting on other drives (over 800 GB seen on a real machine). It now scans the system drive only and leaves the other drives alone. Still 199 rules.'],
   ['v0.3.9.0', '新增中英双语（设置里切换，切换后自动刷新）；着色器缓存可按三种方式清：全部删除、仅删 30 天前（默认）、按月勾选；新增「被遗忘的压缩包」只报告项（单个 ≥200 MB、半年没动过的压缩包/镜像，只报不删）；设置页保存按钮改底部常驻；清理报告改绿字；分析树文件夹图标修复（取不到原生图标时用黄色文件夹，不再双图叠加）。', 'Bilingual UI (switch in Settings, reloads automatically); shader cache can be cleaned three ways — delete all, only files older than 30 days (default), or pick months; new report-only item "Forgotten archives" (archives/images ≥ 200 MB untouched for six months — listed, never deleted); the settings save button now stays pinned at the bottom; the cleanup report is shown in green; folder icons in the analysis tree are fixed (yellow folder fallback, no more double images).'],
   ['v0.3.8.6', '隔离区能搬家了：在设置里改隔离区位置时，旧位置还有隔离文件会先问你——一起搬过去，还是只改位置不搬。搬的口径：同一个盘直接改名（瞬时）；跨盘逐个文件复制，再按隔离清单里记的哈希逐个校验，全对上了才删旧的、才切换；有一个对不上就整批停下、什么都不动、设置也不改。只改位置不搬的，旧文件留在旧位置，设置页和隔离区页会一直写明它们在哪，不会让你以为文件丢了。设置里另加了「恢复默认」按钮，一键把位置填回系统自动选的那个。搬迁全程有进度，搬的时候不能同时清理。规则仍是 198 条。', 'The quarantine can move house: when you change its location in Settings and the old location still holds quarantined files, you are asked first — move everything over, or just change the location. Moving: same drive = instant rename; across drives = copy file by file, verify each against the hashes in the quarantine manifest, and only then delete the old copies and switch; one mismatch stops the whole move and changes nothing. If you only change the location, old files stay put and both Settings and the Quarantine page keep saying where they are. Settings also gains a Restore default button for the location. Progress is shown throughout, and cleaning is blocked during a move. Still 198 rules.'],
@@ -1969,7 +1975,6 @@ const RELEASE_NOTES = [
   ['v0.3.8.2', '新增轻量更新提醒：每次启动时顺手查一次有没有新版（只问咱自己的 GitHub 发布页、只看版本号），有就在首页顶上挂一行小提示，点「查看」用浏览器打开下载页。不强制、不自动下载、不弹窗；把某个版本的提示关掉后，同一版本不再重复提，出了更新的版本才会再提示。查不到网就当没这回事，不报错、也不拖慢启动。规则仍是 159 条。', 'New lightweight update reminder: at startup the app checks once for a newer version (only our own GitHub releases, version number only); if there is one, a small bar appears at the top of Home and View opens the download page in your browser. Never forced, never auto-downloads, never pops up; dismissing a version silences that version only. No network = no message, no error, no slowdown. Still 159 rules.'],
   ['v0.3.8.1', '补课版：新增 8 条规则（共 159 条）——Dropbox 缓存、TeamViewer 本地缓存、Riot 崩溃报告、Photoshop 缓存与日志、iTunes 缓存库、微软商店状态缓存、Office 遥测缓存、操作中心缓存，全是评论区与开源社区双处对过路径才收的。再把去年 12 月代码审计攒下的老账清了一批：还原隔离文件改成先验哈希再落地（副本坏了先拦住、不往原路径放）；页面文件改设置时认不出的原有条目原样保留，不再被顺手抹掉；清理过程能中途取消了，也不会被重复点出两轮来；空间对比补了统计口径版本提示（旧快照口径不同会明说仅供参考）；设置与隔离清单改成原子写入，写一半断电也不坏账。', 'Catch-up release: 8 new rules (159 total) — Dropbox cache, TeamViewer local cache, Riot crash reports, Photoshop cache & logs, iTunes cache library, Microsoft Store state cache, Office telemetry cache and Action Center cache, each path cross-checked in both user comments and open-source sources. Also clears a backlog from last December’s code audit: restoring quarantined files now verifies hashes before landing (a damaged copy is stopped, never written back); page-file edits preserve unrecognised existing entries instead of wiping them; cleanup can be cancelled mid-run and can’t be started twice; space comparisons warn when an old snapshot used a different counting method; settings and the quarantine manifest are written atomically, so a power cut mid-write can’t corrupt the ledger.'],
   ['v0.3.8.0', '这一版专治「清了还是满」：空间分析新增「空间对账单」——把盘的已用逐项拆开（顶层文件夹、卷影存储、休眠/页面文件、元数据差额），文件夹加起来对不上的那一半到底是谁，一张账摆平；新增「回涨榜」——清完又涨回来的逐项标原因（缓存重建、聊天回写、休眠被重新打开……）和处置，不再是「治标不治本」。新增「删不掉会诊」页：查占用、查旧账户权限异常，给分级处置，绝不强杀进程。系统空间页补「卷影总账」：按卷列卷影占用与上限，上限可调（走系统命令、强确认）。残留识别新增「重装失败会诊」：CAD/Keil/SolidWorks/Veeam 这类卸不净的，文件夹侧归极清清、注册侧指官方出路。规则 149 → 151 条：WPS 云文档本地副本只报告（副本与本地独有分不清，不给删除入口）；QQ 拼音词库旧备份可清了（每 6 小时备份一份、旧的从不删的那个老毛病，只收时间戳备份、永远留最新 2 份）。', 'The “cleaned it but it’s still full” release: Space analysis gains a reconciliation statement — used space itemised (top-level folders, shadow storage, hibernation/page file, metadata gap) so the half that folders don’t add up to is accounted for; a rebound list — things that grew back after cleaning, each tagged with a cause (cache rebuild, chat re-sync, hibernation re-enabled…) and a remedy; a new Can’t-delete clinic page — checks locks and old-account permission problems and gives graded remedies, never force-killing processes. System space gains a shadow-storage ledger: per-volume usage and limits, adjustable via system commands with strong confirmation. Leftover finder gains a failed-reinstall clinic for CAD/Keil/SolidWorks/Veeam-type leftovers — folders handled by JiQing, registry pointed to the official route. Rules 149 → 151: WPS cloud-doc local copies are report-only (can’t tell copies from local-only files, so no delete entry); QQ Pinyin’s old dictionary backups are cleanable (it backs up every 6 hours and never deletes old ones — only timestamped backups are taken, the newest 2 are always kept).'],
-  ['v0.3.7.9', '新增 6 条规则（共 149 条）：腾讯会议、DaVinci Resolve、万兴喵影的日志可以清了（只收日志子目录，达芬奇不碰缓存与工程，喵影的临时文件挨着文档、定了二档加 30 天门槛）；iPhone/iPad 备份、Ollama 本地模型、剪映草稿这三项大的只报告大小、不给删除入口——都是你的数据，想清报告里写了正道。权限记录日志（CAM）专项清理补了收尾校验：清完确认系统服务真的重新跑起来了，没起来会明确提醒你重启电脑。', 'Six new rules (149 total): Tencent Meeting, DaVinci Resolve and MiaoYing logs are cleanable (log subfolders only — Resolve caches/projects untouched; MiaoYing temp files sit next to documents, so tier-2 plus a 30-day threshold); iPhone/iPad backups, Ollama local models and Jianying drafts are report-only — your data, with the proper way to clear them written in the report. The CAM permission-log cleanup gains a final check that the system service really restarted, and tells you plainly to reboot if it didn’t.'],
 ];
 function renderAbout() {
   const view = $('#view');
@@ -1992,7 +1997,7 @@ function renderAbout() {
     <div class="hint" style="line-height:1.75">${L('重要数据请自己先备份好。','Back up important data yourself first.')}</div>
     <div class="hint" style="line-height:1.75">${L('在极清里删掉的文件会先进隔离区，默认保留 7 天，这期间可以原样恢复；隔离区到期自动清掉的、还有少数不经过隔离区直接删除的项目，删了就找不回来了。','Files deleted in JiQing go to quarantine first, kept 7 days by default and restorable as-is during that time; items auto-cleared when quarantine expires, and the few items deleted directly without quarantine, cannot be recovered.')}</div>
     <div class="hint" style="line-height:1.75">${L('改系统设置（比如页面文件、休眠、组件存储的 ResetBase）之前，把每一项的说明和代价看完再决定，有些改完是撤不回来的。','Before changing system settings (page file, hibernation, component-store ResetBase, etc.), read each item’s explanation and cost — some changes cannot be undone.')}</div>
-    <div class="hint" style="line-height:1.75">${L('极清按现状提供，不对使用后果作担保。','JiQing is provided as-is, with no warranty for the consequences of use.')}</div>
+    <div class="hint" style="line-height:1.75">${L('极清是免费分享的个人作品，没法保证每台电脑上都万无一失；用之前先看清说明，发现问题可以在 GitHub 反馈，我都会看。','Jiqing is a free personal project and can\'t be guaranteed to work perfectly on every PC. Please read the notes first — if you run into a problem, report it on GitHub and I\'ll take a look.')}</div>
   </div>
   <div class="set-group about-group about-notes"><h2>${L('更新记录','Release notes')}</h2>
     ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span><span class="rel-text">${esc(L(r[1], r[2]))}</span></div>`).join('')}

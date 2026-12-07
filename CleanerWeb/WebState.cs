@@ -15,13 +15,18 @@ public sealed class AppSettings
     public double TempAgeHours { get; set; } = 48;
     public double LogAgeDays { get; set; } = 30;
     public bool DryRun { get; set; }
-    public bool DarkTheme { get; set; } = true;
+    // 默认值只在「从未保存过设置」（新装首启、或 settings.json 损坏回落）时
+    // 生效：v0.3.10.0 起新装默认浅色（用户定版）。已存文件里的值由反序列化
+    // 原样读入，老用户深/浅选择零影响（fixture 锁定这两条）。
+    public bool DarkTheme { get; set; } = false;
     // 多主题（v0.2.4 新增，新壳专用）：配色家族与明暗模式。WPF 版不认识这两个字段、
     // 反序列化时自动忽略，与老 settings.json 双向兼容。ThemeMode 存空串＝老文件从未
     // 写过——归一化时按 DarkTheme 推导（见 WebState.ThemeModeNormalized），不丢老用户
     // 原来的深/浅选择。DarkTheme 字段保留并在每次保存主题时同步为「当前实际生效的
     // 深/浅」，WPF 版读到的仍是用户眼睛看到的明暗。
-    /// <summary>配色家族：navy 藏青（默认）/ ink 墨绿 / graphite 石墨 / wine 酒红。</summary>
+    /// <summary>配色家族：navy 藏青（默认）/ ink 墨绿 / graphite 石墨 / wine 酒红；
+    /// v0.3.10.0 增四套 Suwayomi 参考配色：suwayomi 雾蓝 / lavender 薰衣草 /
+    /// forestdew 林露 / rosegold 玫瑰金（色值出处见 app.css 主题段注释）。</summary>
     public string ThemeFamily { get; set; } = "navy";
     /// <summary>明暗模式：dark / light / system（跟随 Windows）。空串＝未写过，按 DarkTheme 推导。</summary>
     public string ThemeMode { get; set; } = "";
@@ -92,7 +97,8 @@ public static class WebState
     // ---------------- 多主题（v0.2.4） ----------------
 
     /// <summary>合法配色家族集合，前后端共用同一份名单（前端 app.js THEME_FAMILIES 与此对应）。</summary>
-    public static readonly string[] ThemeFamilies = { "navy", "ink", "graphite", "wine" };
+    public static readonly string[] ThemeFamilies =
+        { "navy", "ink", "graphite", "wine", "suwayomi", "lavender", "forestdew", "rosegold" };
 
     /// <summary>配色家族归一化：未知值一律回落默认藏青 navy。</summary>
     public static string ThemeFamilyNormalized =>

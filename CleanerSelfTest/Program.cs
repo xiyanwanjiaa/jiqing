@@ -2801,6 +2801,15 @@ Check("shader-parsemode", ShaderCache.ParseMode("all") == ShaderCache.Mode.All
     && ShaderCache.ParseMode(null) == ShaderCache.Mode.Age30);
 Check("shader-isrule", ShaderCache.IsShaderRule("gpu.nvidia.cache") && ShaderCache.IsShaderRule("game.steam.shadercache")
     && !ShaderCache.IsShaderRule("gpu.nvidia.downloader") && !ShaderCache.IsShaderRule("temp.user"));
+// 日期三模式扩到 QQ 群（v0.3.10.0）：只上群这一项——QQ 个人聊天图片/视频、
+// QQ 接收文件、微信各行明确不在名单（用户拍板的范围红线，逐条钉死）
+var qqg = rules.First(r => r.Id == "qq.group");
+Check("datedmode-qqgroup-in", ShaderCache.IsShaderRule("qq.group")
+    && qqg.Tier == Tier.Two && !qqg.DefaultChecked && qqg.MinAgeHours == 0
+    && qqg.Description.Contains("仅删 30 天前") && qqg.DescriptionEn.Contains("30 days"));
+Check("datedmode-scope-lock", !ShaderCache.IsShaderRule("qq.media") && !ShaderCache.IsShaderRule("qq.files")
+    && !ShaderCache.IsShaderRule("wechat.media") && !ShaderCache.IsShaderRule("wechat.files")
+    && !ShaderCache.IsShaderRule("wechat.cache") && !ShaderCache.IsShaderRule("qq.cache"));
 
 // ---- 被遗忘的压缩包（引擎 SelectForgottenArchives） ----
 Check("archives-name", SpecialJudges.IsForgottenArchiveName("a.zip") && SpecialJudges.IsForgottenArchiveName("B.ISO")

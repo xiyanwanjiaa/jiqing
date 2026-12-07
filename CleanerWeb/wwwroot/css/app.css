@@ -7,29 +7,40 @@
 /* ---------- 主题变量体系（v0.2.4 多主题收口） ----------
    两维拆分，改一维不动另一维：
    · 明暗（html[data-theme]＝实际生效的 dark/light，跟随系统时由前端解析后写入）：
-     只管品牌强调色与语义色——青绿品牌色、放心清绿/需确认橙/危险红/跳过蓝
-     （--info）全产品统一，任何配色都不许换掉它们的语义（用户定版口径）。
-   · 配色家族（html[data-family]）：只管底色系与中性色（背景/表面/边框/文字
-     三档灰/输入底/滚动条），共 4 套 × 深浅 2 变体＝8 个块。
-   新增一套配色的成本＝照着任一家族块抄一份、改 13 个中性变量，零代码改动；
+     只管品牌强调色与语义色——青绿品牌色、放心清绿/需确认橙/危险红/信息蓝
+     （--info）与已跳过橙（--skip，v0.3.10.0）全产品统一，任何配色都不许
+     换掉它们的语义（用户定版口径）。
+   · 配色家族（html[data-family]）：管底色系与中性色（背景/表面/边框/文字
+     三档灰/输入底/滚动条），共 8 套 × 深浅 2 变体＝16 个块。老四套（藏青/
+     墨绿/石墨/酒红）强调色走全局品牌青绿；v0.3.10.0 新增四套参考
+     Suwayomi-WebUI 预设主题（出处：该仓库 src/features/theme/Themes.ts，
+     commit fa1a490）——Suwayomi 的主题身份就是主色，故新四套在家族块内
+     覆盖 --accent 系（主色/副色逐值取自源文件，on-accent 按主色亮度选
+     深/白字），底色在其给了 background 的主题（薰衣草/玫瑰金）逐值采用、
+     未给的（雾蓝/林露）按同法派生。语义色仍全产品统一，不随家族变。
+   新增一套配色的成本＝照着任一家族块抄一份、改变量，零代码改动；
    宿主侧边带底色由前端把 --bg 原色经 window.setTheme 传过去，宿主不认识色值。
-   :root 保留藏青深色全套作 JS 未跑起来前的首帧底色（与旧版默认外观一致）。 */
-:root, html[data-theme="dark"] {
+   :root 保留藏青浅色全套作 JS 未跑起来前的首帧底色（v0.3.10.0 起新装
+   默认浅色，首帧与新装默认外观一致；老用户首帧后由 init 按已存值纠正）。 */
+html[data-theme="dark"] {
   --accent: #00D9C9; --accent2: #2B7CD3; --accent-grad: linear-gradient(90deg, #00D9C9, #2B7CD3);
   --on-accent: #06231F;
   --ok: #3ECF8E; --warn: #F5B04C; --bad: #F26D6D; --info: #7FA8D9;
+  --skip: #FF9E45; --on-skip: #26160A; --skip-ink: #FFB066;
   --hover: rgba(255,255,255,.055); --selected: rgba(0,217,201,.13);
   --shadow: 0 10px 32px rgba(0,0,0,.45);
 }
-html[data-theme="light"] {
+:root, html[data-theme="light"] {
   --accent: #00A896; --accent2: #2B7CD3; --accent-grad: linear-gradient(90deg, #00BFA6, #2B7CD3);
   --on-accent: #FFFFFF;
   --ok: #1F9D66; --warn: #B97A1B; --bad: #D64545; --info: #2B6CB0;
+  --skip: #E07F24; --on-skip: #FFFFFF; --skip-ink: #B25F0B;
   --hover: rgba(27,36,64,.05); --selected: rgba(0,168,150,.12);
   --shadow: 0 10px 28px rgba(27,36,64,.16);
 }
-/* 藏青 navy（默认，v0.2.3 前的唯一深/浅配色，逐值沿用不许漂移） */
-:root, html[data-family="navy"][data-theme="dark"] {
+/* 藏青 navy（默认，v0.2.3 前的唯一深/浅配色，逐值沿用不许漂移；
+   v0.3.10.0 用户钉死保留为可选主题） */
+html[data-family="navy"][data-theme="dark"] {
   --bg: #0A1628; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(43,124,211,.20), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(0,217,201,.10), transparent 55%), #0A1628;
   --surface: #10203A; --surface2: #0D1B31; --card: linear-gradient(160deg, #162A47, #10203A);
   --border: #2B4D75; --border-soft: rgba(43,77,117,.55);
@@ -37,7 +48,7 @@ html[data-theme="light"] {
   --input-bg: #0B1A30;
   --scroll: #2B4D75;
 }
-html[data-family="navy"][data-theme="light"] {
+:root, html[data-family="navy"][data-theme="light"] {
   --bg: #F2F5F9; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(43,124,211,.10), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(0,184,169,.08), transparent 55%), #F2F5F9;
   --surface: #FFFFFF; --surface2: #EDF1F7; --card: linear-gradient(160deg, #FFFFFF, #F4F7FB);
   --border: #D7DFEC; --border-soft: #E2E9F3;
@@ -95,6 +106,95 @@ html[data-family="wine"][data-theme="light"] {
   --text: #2F1F26; --muted: #7C5F6C; --faint: #AF98A2;
   --input-bg: #FFFFFF;
   --scroll: #DBC2CC;
+}
+/* ---- v0.3.10.0 新增四套：参考 Suwayomi-WebUI 预设主题 ----
+   出处：Suwayomi/Suwayomi-WebUI 仓库 src/features/theme/Themes.ts
+   （commit fa1a490）。--accent＝其 primary、--accent2＝其 secondary，
+   逐值照搬；给了 background 的（薰衣草/玫瑰金）底色逐值采用，
+   未给的（雾蓝/林露）底色按本产品既有家族的派生法补齐。 */
+/* 雾蓝 suwayomi（Suwayomi「Default」：primary #5B74EF / secondary #EFD65B） */
+html[data-family="suwayomi"][data-theme="dark"] {
+  --accent: #5B74EF; --accent2: #EFD65B; --accent-grad: linear-gradient(90deg, #5B74EF, #EFD65B);
+  --on-accent: #FFFFFF; --selected: rgba(91,116,239,.18);
+  --bg: #11142B; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(91,116,239,.20), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(239,214,91,.07), transparent 55%), #11142B;
+  --surface: #1A1F3D; --surface2: #151936; --card: linear-gradient(160deg, #232A52, #1A1F3D);
+  --border: #3D4678; --border-soft: rgba(61,70,120,.55);
+  --text: #ECEEFB; --muted: #9AA3CC; --faint: #67719E;
+  --input-bg: #12152A;
+  --scroll: #3D4678;
+}
+html[data-family="suwayomi"][data-theme="light"] {
+  --accent: #5B74EF; --accent2: #EFD65B; --accent-grad: linear-gradient(90deg, #5B74EF, #EFD65B);
+  --on-accent: #FFFFFF; --selected: rgba(91,116,239,.14);
+  --bg: #F1F3FC; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(91,116,239,.10), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(239,214,91,.08), transparent 55%), #F1F3FC;
+  --surface: #FFFFFF; --surface2: #E8EBF9; --card: linear-gradient(160deg, #FFFFFF, #F4F6FD);
+  --border: #D3D9F2; --border-soft: #E0E5F7;
+  --text: #1C2140; --muted: #5A6285; --faint: #969DC0;
+  --input-bg: #FFFFFF;
+  --scroll: #C2CBEA;
+}
+/* 薰衣草 lavender（Suwayomi「Lavender」：浅 primary #6D41C8 / 深 #A076FD，底色逐值） */
+html[data-family="lavender"][data-theme="dark"] {
+  --accent: #A076FD; --accent2: #D2FD76; --accent-grad: linear-gradient(90deg, #A076FD, #D2FD76);
+  --on-accent: #FFFFFF; --selected: rgba(160,118,253,.16);
+  --bg: #111129; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(160,118,253,.18), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(210,253,118,.05), transparent 55%), #111129;
+  --surface: #1D193B; --surface2: #171433; --card: linear-gradient(160deg, #262050, #1D193B);
+  --border: #3E3670; --border-soft: rgba(62,54,112,.55);
+  --text: #EFEAFB; --muted: #A79BD0; --faint: #6F639E;
+  --input-bg: #140F2A;
+  --scroll: #3E3670;
+}
+html[data-family="lavender"][data-theme="light"] {
+  --accent: #6D41C8; --accent2: #9BC841; --accent-grad: linear-gradient(90deg, #6D41C8, #9BC841);
+  --on-accent: #FFFFFF; --selected: rgba(109,65,200,.13);
+  --bg: #EDE2FF; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(109,65,200,.10), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(155,200,65,.07), transparent 55%), #EDE2FF;
+  --surface: #E4D5F8; --surface2: #E2D0F7; --card: linear-gradient(160deg, #EBDCFA, #E4D5F8);
+  --border: #C9B2EE; --border-soft: #DACBF6;
+  --text: #2A1B4A; --muted: #6B5896; --faint: #9C8AC4;
+  --input-bg: #F4ECFF;
+  --scroll: #C4ABE9;
+}
+/* 林露 forestdew（Suwayomi「Forest Dew」：primary #53A584 / secondary #A55374） */
+html[data-family="forestdew"][data-theme="dark"] {
+  --accent: #53A584; --accent2: #A55374; --accent-grad: linear-gradient(90deg, #53A584, #A55374);
+  --on-accent: #FFFFFF; --selected: rgba(83,165,132,.15);
+  --bg: #0D1A14; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(83,165,132,.18), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(165,83,116,.07), transparent 55%), #0D1A14;
+  --surface: #14261D; --surface2: #101F17; --card: linear-gradient(160deg, #1B3327, #14261D);
+  --border: #2F5743; --border-soft: rgba(47,87,67,.55);
+  --text: #E9F4EE; --muted: #94BBA4; --faint: #648871;
+  --input-bg: #0E1D15;
+  --scroll: #2F5743;
+}
+html[data-family="forestdew"][data-theme="light"] {
+  --accent: #53A584; --accent2: #A55374; --accent-grad: linear-gradient(90deg, #53A584, #A55374);
+  --on-accent: #FFFFFF; --selected: rgba(83,165,132,.13);
+  --bg: #EDF5F0; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(83,165,132,.10), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(165,83,116,.06), transparent 55%), #EDF5F0;
+  --surface: #FFFFFF; --surface2: #E4EFE8; --card: linear-gradient(160deg, #FFFFFF, #F1F7F3);
+  --border: #CBDED2; --border-soft: #DEEBE1;
+  --text: #1C2B22; --muted: #57705F; --faint: #92A898;
+  --input-bg: #FFFFFF;
+  --scroll: #BCD2C2;
+}
+/* 玫瑰金 rosegold（Suwayomi「Rosegold」：浅 primary #C07F7A / 深 #E9A7A1，底色逐值） */
+html[data-family="rosegold"][data-theme="dark"] {
+  --accent: #E9A7A1; --accent2: #A1E3E9; --accent-grad: linear-gradient(90deg, #E9A7A1, #A1E3E9);
+  --on-accent: #33191B; --selected: rgba(233,167,161,.15);
+  --bg: #1D1214; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(233,167,161,.14), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(161,227,233,.06), transparent 55%), #1D1214;
+  --surface: #2A1A1D; --surface2: #231619; --card: linear-gradient(160deg, #382327, #2A1A1D);
+  --border: #5F3E42; --border-soft: rgba(95,62,66,.55);
+  --text: #F9EFEC; --muted: #C4A49D; --faint: #8F6F68;
+  --input-bg: #201215;
+  --scroll: #5F3E42;
+}
+html[data-family="rosegold"][data-theme="light"] {
+  --accent: #C07F7A; --accent2: #7ABBC0; --accent-grad: linear-gradient(90deg, #C07F7A, #7ABBC0);
+  --on-accent: #2E1512; --selected: rgba(192,127,122,.14);
+  --bg: #F3EFEE; --bg-grad: radial-gradient(1200px 600px at 85% -10%, rgba(192,127,122,.09), transparent 60%), radial-gradient(900px 500px at -10% 110%, rgba(122,187,192,.07), transparent 55%), #F3EFEE;
+  --surface: #EAE1E0; --surface2: #E3D7D5; --card: linear-gradient(160deg, #EFE6E4, #EAE1E0);
+  --border: #D8C4C0; --border-soft: #E6D8D5;
+  --text: #33211E; --muted: #7E655F; --faint: #AE9892;
+  --input-bg: #FAF6F5;
+  --scroll: #D3BCB7;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -171,7 +271,9 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .badge.t3 { color: var(--info); background: rgba(127,168,217,.15); }
 .badge.neutral { color: var(--muted); background: var(--hover); }
 /* 跳过态（v0.2.0.4）：因程序运行被跳过——独立文案与虚线边样式，绝不用「干净」的绿色 */
-.badge.skip { color: var(--info); background: rgba(127,168,217,.10); border: 1px dashed var(--info); }
+/* 已跳过（v0.3.10.0 改色）：实心橙填充，与需确认的浅橙描边徽标一眼分开——
+   QQ/微信同名近似行挨在一起时防看串行（用户真机反馈立项）。 */
+.badge.skip { color: var(--on-skip); background: var(--skip); font-weight: 700; }
 .chip { display: inline-block; padding: 1px 7px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 11px; font-family: Consolas, monospace; }
 .empty { text-align: center; color: var(--muted); padding: 52px 20px; font-size: 13.5px; }
 .empty .big { font-size: 15px; color: var(--text); margin-bottom: 6px; }
@@ -232,7 +334,7 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .card-check svg { width: 12px; height: 12px; }
 .card-size { font-size: 23px; font-weight: 700; margin-top: 9px; }
 .card-size.clean { color: var(--ok); font-size: 16px; padding: 3.5px 0; }
-.card-size.skip { color: var(--info); font-size: 16px; padding: 3.5px 0; }
+.card-size.skip { color: var(--skip-ink); font-size: 16px; padding: 3.5px 0; }
 .card-rows { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
 .crow { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
 /* 子项名（v0.2.3.2）：「通用着色器缓…」被省略号吃掉是用户实抓的案发现场——
@@ -241,6 +343,8 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .crow .r-name { flex: 1; min-width: 0; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .crow .r-size { font-weight: 600; color: var(--text); }
 .crow .r-note { flex-basis: 100%; color: var(--faint); font-size: 11.8px; white-space: normal; word-break: break-all; }
+/* 已跳过行的注意行随徽标同改警示橙（v0.3.10.0），与普通说明的灰字分开。 */
+.crow.skipped .r-note { color: var(--skip-ink); font-weight: 600; }
 .crow.wrap { flex-wrap: wrap; }
 .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
 /* 卡片描述（v0.2.3.2）：同卡片标题——描述是要读的说明文字（如着色器卡的

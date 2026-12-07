@@ -25,7 +25,7 @@ Jiqing is a drive-C cleanup tool for Windows. Before cleaning anything, it spell
 
 | Home | Residue detection |
 | --- | --- |
-| ![Home](docs/img/home.png) | ![Residue detection](docs/img/residue.png) |
+| ![Home](docs/screenshots/home.png) | ![Residue detection](docs/screenshots/residue.png) |
 
 > Screenshots are illustrative mock-ups — no real user data. The app UI switches between English and 中文 in Settings.
 
@@ -63,7 +63,7 @@ The main program is CleanerWeb (极清.exe); the engine's self-tests live in Cle
 - Back up important data yourself.
 - Files Jiqing removes go to a quarantine area first (kept for 7 days by default) and can be restored during that time; items purged when the quarantine expires, and the few items deleted directly, cannot be recovered.
 - Before changing system settings (page file, hibernation, component store ResetBase, and the like), read each item's explanation and its cost first — some changes cannot be undone.
-- Jiqing is provided as-is, with no warranty for the consequences of using it.
+- Jiqing is a free personal project and can't be guaranteed to work perfectly on every PC. Please read the notes first — if you run into a problem, report it on GitHub and I'll take a look.
 
 ---
 

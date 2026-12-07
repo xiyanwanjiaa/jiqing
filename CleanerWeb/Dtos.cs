@@ -43,7 +43,8 @@ public sealed class RowDto
     public List<string> Warnings { get; set; } = new();
     public List<string> ReportLines { get; set; } = new();
     public List<FileSampleDto> Files { get; set; } = new();
-    /// <summary>着色器缓存三模式数据（v0.3.9.0）：仅五条着色器规则有值，其余为 null。
+    /// <summary>日期三模式数据（v0.3.9.0 为着色器立，v0.3.10.0 起含 QQ 群文件）：
+    /// 仅 ShaderCache.RuleIds 名单内的规则有值，其余为 null。
     /// 前端据此渲染模式切换与月份勾选，并按当前模式算展示大小；清理执行时
     /// 前端把模式回传 clean.execute，宿主用引擎同一判定（ShaderCache.Filter）裁剪。</summary>
     public ShaderDto? Shader { get; set; }

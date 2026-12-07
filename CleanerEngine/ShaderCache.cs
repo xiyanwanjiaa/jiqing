@@ -1,19 +1,24 @@
 namespace CleanerEngine;
 
 /// <summary>
-/// 着色器缓存的三种清理模式（v0.3.9.0，用户口径修正）：全部删除（整树清，
-/// 与旧行为一致）/ 仅删 30 天前的文件（默认——最近玩过的游戏不触发重新
-/// 编译）/ 按月清理（按文件最后修改时间分桶，用户勾选月份）。判定全是纯
-/// 函数：月份按本地时间归桶（用户眼里的「几月」是本地月份），30 天边界
-/// 按 UTC 时刻算（LastWriteUtc 与 utcNow 同轴）。宿主扫描侧只管把文件收
-/// 齐，选哪种模式由前端传回、宿主在执行前用 Filter 裁剪——扫描结果
-/// 本身永远是全量，模式切换不重扫。
+/// 按日期的三种清理模式（v0.3.9.0 为着色器缓存立，用户口径修正；v0.3.10.0
+/// 起 QQ 群文件同享）：全部删除（整树清，与旧行为一致）/ 仅删 30 天前的
+/// 文件（默认——着色器侧是最近玩过的游戏不触发重新编译，群文件侧是只清
+/// 老群文件）/ 按月清理（按文件最后修改时间分桶，用户勾选月份）。判定
+/// 全是纯函数：月份按本地时间归桶（用户眼里的「几月」是本地月份），30 天
+/// 边界按 UTC 时刻算（LastWriteUtc 与 utcNow 同轴）。宿主扫描侧只管把
+/// 文件收齐，选哪种模式由前端传回、宿主在执行前用 Filter 裁剪——扫描
+/// 结果本身永远是全量，模式切换不重扫。类名沿用 ShaderCache（首批适用
+/// 对象），名单以 RuleIds 为准。
 /// </summary>
 public static class ShaderCache
 {
-    /// <summary>适用本模式的五条着色器规则（宿主 DTO 与执行过滤共用同一份名单）。</summary>
+    /// <summary>适用日期三模式的规则（宿主 DTO 与执行过滤共用同一份名单）：
+    /// 着色器五条＋QQ 群图片/视频/文档（v0.3.10.0，用户拍板只上群这一项，
+    /// QQ 个人聊天图片/接收文件与微信各行不在名单内）。</summary>
     public static readonly string[] RuleIds =
-        { "gpu.nvidia.cache", "gpu.amd.cache", "gpu.intel.cache", "gpu.d3d.cache", "game.steam.shadercache" };
+        { "gpu.nvidia.cache", "gpu.amd.cache", "gpu.intel.cache", "gpu.d3d.cache", "game.steam.shadercache",
+          "qq.group" };
 
     public static bool IsShaderRule(string? ruleId) => ruleId != null && RuleIds.Contains(ruleId);
 

@@ -160,8 +160,9 @@ public static class CardCatalog
             Warnings = item.Warnings.ToList(),
             ReportLines = item.ReportLines.Take(200).ToList(),
         };
-        // 着色器缓存三模式（v0.3.9.0）：分桶与默认模式子集量随行下发，
-        // 前端按当前所选模式渲染大小；清理时回传模式，宿主同口径裁剪。
+        // 日期三模式（v0.3.9.0 着色器立、v0.3.10.0 扩 QQ 群文件）：分桶与
+        // 默认模式子集量随行下发，前端按当前所选模式渲染大小；清理时
+        // 回传模式，宿主同口径裁剪。名单以引擎 ShaderCache.RuleIds 为准。
         if (ShaderCache.IsShaderRule(rule.Id) && item.Files.Count > 0)
             row.Shader = BuildShaderDto(item);
         if ((rule.Special is "big-logs" or "big-dumps") && item.Files.Count > 0)
