@@ -128,7 +128,8 @@ const S = {
   ai: null, uf: null, ufChecked: new Set(), ufText: '',
   // 残留识别（v0.3.4）：res＝最近一次扫描结果，resChecked＝本次勾选，
   // resText＝AI 讲解原文；解锁口径与用户文件区一致（讲解成功才解锁、关软件失效）
-  res: null, resChecked: new Set(), resText: '', resScanning: false, resSending: false, ufSending: false
+  res: null, resChecked: new Set(), resText: '', resScanning: false, resSending: false, ufSending: false,
+  clinicBusy: false, migrating: false
 };
 
 // ---------------- 多主题（v0.2.4） ----------------
@@ -215,6 +216,41 @@ function renderAdmin() {
     };
   }
 }
+// 小极（v0.3.13.0）：五态都是真动画 WebP（透明底、无缝循环），动作由素材
+// 本体承担，CSS 位移动画已撤（无 mascotFloat/mascotSway）。纯展示、锁死
+// 不可交互、图下无名签（CSS 已 pointer-events:none，这里只管换图）。
+// 五态（v0.3.15.3 起，优先级从高到低）：清理刚完成=剪刀手停 4 秒；
+// 空间分析运行中=戴耳机听歌（xiaoji-music.webp）；扫描/清理中=抱大枕头
+// （素材文件名仍叫 xiaoji-broom.webp，内容是抱大枕头）；在「历史」页=
+// 揉眼打哈欠（xiaoji-rubeye.webp）；空闲=抱鱼摸鱼。页面态最弱：干活时
+// 不被它抢，离开历史页由 switchView 调 mascotSync 自动回落。
+// 状态源：完成态看 mascotDoneUntil；分析态只认 AnalysisView.isAnalyzing
+// （空间分析页自己的运行信号，绝不拿全盘扫描冒充）；页面态看 S.view；
+// 扫描完成不触发剪刀手。干活态是全应用同一个信号源（v0.3.15.3 盘齐）：
+// S.scanning（首页扫描）/ S.cleaning（首页清理）/ S.resScanning（残留
+// 扫描）/ S.resSending（残留送清理的收集）/ S.ufSending（用户文件送清理
+// 的收集）/ S.clinicBusy（会诊与移入隔离区）/ S.migrating（隔离区搬迁），
+// 每个成员都在自己的置真/置假点顺手调 mascotSync，不另立状态机。
+let mascotDoneUntil = 0;
+['img/xiaoji-broom.webp', 'img/xiaoji-peace.webp', 'img/xiaoji-music.webp', 'img/xiaoji-rubeye.webp'].forEach((u) => { const i = new Image(); i.src = u; });
+function mascotSync() {
+  const box = $('.sb-mascot'); if (!box) return;
+  const img = $('img', box); if (!img) return;
+  const busy = !!(S.scanning || S.cleaning || S.resScanning || S.resSending || S.ufSending || S.clinicBusy || S.migrating);
+  box.classList.toggle('busy', busy);
+  const analyzing = !!(window.AnalysisView && AnalysisView.isAnalyzing && AnalysisView.isAnalyzing());
+  const want = Date.now() < mascotDoneUntil ? 'img/xiaoji-peace.webp'
+    : analyzing ? 'img/xiaoji-music.webp'
+    : busy ? 'img/xiaoji-broom.webp'
+    : S.view === 'history' ? 'img/xiaoji-rubeye.webp'
+    : 'img/xiaoji.webp';
+  if (!img.src.endsWith(want)) img.src = want;
+}
+function mascotCleanDone() {
+  mascotDoneUntil = Date.now() + 4000;
+  mascotSync();
+  setTimeout(mascotSync, 4200);
+}
 // 给 Promise 加超时：桥接请求「永不落定」是最危险的哑火形态（v0.2.0 的根因就是
 // app.init 挂死、初始化代码一行不跑、整页空白还没日志）。快速的本地调用统一套
 // 超时，超时按失败处理、落到错误态，不许无限干等。
@@ -250,6 +286,7 @@ function epochAlive(ep) { return ep === _viewEpoch; }
 function switchView(v) {
   S.view = v;
   _viewEpoch++;
+  mascotSync();   // 页面态（历史页揉眼）随切页进出（v0.3.15.3）
   const viewEl = $('#view');
   if (viewEl) viewEl.classList.remove('fill');   // 分析页的整高填充模式由它自己进页时加，离页必撤
   $$('#nav .nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
@@ -660,6 +697,8 @@ function renderClinic() {
     if (!path) { toast(L('先填一个路径，或用右边的按钮选。','Enter a path first, or pick one with the buttons.')); return; }
     const box = $('#clinicResult');
     box.innerHTML = '<div class="ai-note">' + L('正在查占用与权限…','Checking locks and permissions…') + '</div>';
+    S.clinicBusy = true;
+    mascotSync();
     try {
       const d = await B.call('clinic.diagnose', { path });
       if (!epochAlive(ep)) return;
@@ -680,15 +719,20 @@ function renderClinic() {
         if (!ok) return;
         const st = $('#clinicQState'); if (st) st.textContent = L('正在移动…','Moving…');
         qb.disabled = true;
+        S.clinicBusy = true;
+        mascotSync();
         try {
           const r = await B.call('clinic.quarantine', { path: d.path });
           if (st) st.textContent = '';
           await alertDlg(L('移入隔离区','Move to quarantine'), r.message);
         } catch (e) { if (st) st.textContent = ''; await alertDlg(L('移入隔离区','Move to quarantine'), e.message); }
-        finally { qb.disabled = false; }
+        finally { qb.disabled = false; S.clinicBusy = false; mascotSync(); }
       };
     } catch (e) {
-      if (epochAlive(ep)) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+      if (epochAlive(ep)) { box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`; }
+    } finally {
+      S.clinicBusy = false;
+      mascotSync();
     }
   };
 }
@@ -719,6 +763,7 @@ async function doResidueScan() {
   const body = $('#resBody');
   if (!body || S.resScanning) return;
   S.resScanning = true;
+  mascotSync();
   const btn = $('#btnResScan'); if (btn) { btn.disabled = true; btn.textContent = L('扫描中…','Scanning…'); }
   body.style.display = '';
   body.innerHTML = '<div class="ai-note" id="resProg">' + L('正在逐个认亲…','Matching owners one by one…') + '</div>';
@@ -729,9 +774,10 @@ async function doResidueScan() {
     S.resText = '';
     if (epochAlive(ep)) paintResidue();
   } catch (e) {
-    if (epochAlive(ep)) body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    if (epochAlive(ep)) { body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`; }
   } finally {
     S.resScanning = false;
+    mascotSync();
     if (btn) { btn.disabled = false; btn.textContent = L('重新扫描残留','Rescan for leftovers'); }
   }
 }
@@ -856,6 +902,7 @@ async function doResidueSend() {
   // 收集走后台线程（v0.3.7.1 假死修复）：大文件夹要逐个量文件，可能等一会儿，
   // 期间界面照常能动，进度显示在按钮旁，可随时取消。
   S.resSending = true;
+  mascotSync();
   const btn = $('#btnResSend'); if (btn) { btn.disabled = true; btn.textContent = L('正在收集文件…','Collecting files…'); }
   const cc = $('#btnResSendCancel'); if (cc) cc.style.display = '';
   const st = $('#resSendState'); if (st) st.textContent = L('正在逐个收集勾选文件夹的文件…','Collecting files from the ticked folders…');
@@ -869,6 +916,7 @@ async function doResidueSend() {
   } catch (e) { toast(e.message); }
   finally {
     S.resSending = false;
+    mascotSync();
     const b2 = $('#btnResSend'); if (b2) { b2.disabled = false; b2.textContent = L('把勾选的送去清理','Send ticked items to cleanup'); }
     const c2 = $('#btnResSendCancel'); if (c2) c2.style.display = 'none';
     const s2 = $('#resSendState'); if (s2) s2.textContent = '';
@@ -885,6 +933,7 @@ async function doUfSend() {
   });
   if (!ok) return;
   S.ufSending = true;
+  mascotSync();
   try {
     const sd = await B.call('userfiles.sendToClean', { paths });
     toast(`${L('已送去清理（共 ','Sent to cleanup (')}${sd.count}${L(' 个文件），在上面的列表里勾选后清理。',' file(s) in total) — tick it in the list above to clean.')}`);
@@ -894,7 +943,7 @@ async function doUfSend() {
     refreshCardsAndBar();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (e) { toast(e.message); }
-  finally { S.ufSending = false; }
+  finally { S.ufSending = false; mascotSync(); }
 }
 
 function cardsHtml() {
@@ -1129,6 +1178,7 @@ function bindSelbar(view) {
 async function doScan() {
   if (S.scanning) return;
   S.scanning = true;
+  mascotSync();
   const btn = $('#btnScan'); if (btn) { btn.disabled = true; btn.innerHTML = icon('scan') + L('扫描中…','Scanning…'); }
   const prog = $('#scanProg');
   try {
@@ -1140,6 +1190,7 @@ async function doScan() {
     if (e.message !== L('已取消。','Cancelled.')) toast(L('扫描出错：','Scan error: ') + e.message);
   } finally {
     S.scanning = false;
+    mascotSync();
     if (S.view === 'home') renderHome();
   }
 }
@@ -1333,6 +1384,7 @@ async function doClean() {
   });
   if (!ok) return;
   S.cleaning = true;
+  mascotSync();
   refreshCardsAndBar(); // 重渲染选择栏：清理钮禁用＋「取消清理」钮出现（F13）
   try {
     const shaderModes = {};
@@ -1341,12 +1393,14 @@ async function doClean() {
     S.report = report;
     S.checked.clear();
     S.home = await B.call('app.getHome');
+    if (!h.dryRun) mascotCleanDone();
     toast(h.dryRun ? L('演习清理完成。','Dry run complete.') : L('清理完成。','Cleanup complete.'));
   } catch (e) {
     if (e.message && e.message.startsWith(L('清理已取消','Cleanup cancelled'))) toast(e.message);
     else if (S.view === 'home') await alertDlg(L('极清','JiQing'), L('清理出错：','Cleanup error: ') + e.message);
   } finally {
     S.cleaning = false;
+    mascotSync();
     if (S.view === 'home') renderHome();
   }
 }
@@ -1596,10 +1650,12 @@ async function renderSettings() {
         if (!choice || choice === 'cancel') return null;
         if (choice === 'move') {
           migrating = true;
+          S.migrating = true;
+          mascotSync();
           const msgEl = $('#sMsg'); if (msgEl) msgEl.textContent = L('正在搬迁隔离区…','Moving the quarantine…');
           const mc = $('#sMigCancel'); if (mc) mc.style.display = '';
           try { return await B.call('quarantine.migrate', payload); }
-          finally { migrating = false; const mc2 = $('#sMigCancel'); if (mc2) mc2.style.display = 'none'; }
+          finally { migrating = false; S.migrating = false; mascotSync(); const mc2 = $('#sMigCancel'); if (mc2) mc2.style.display = 'none'; }
         }
       }
     }
@@ -1975,16 +2031,16 @@ async function loadCamBox(noAdmin, ep) {
 // v0.3.8.2 起另有启动一次性轻量检查：有新版时本页按钮旁标「有新版」、
 // 首页挂一行可关的提示；下载永远是点按钮去发布页手动完成，不自动下载。
 const RELEASE_NOTES = [
-  ['v0.3.11.2', '小修一版，只改程序图标的颜色：上一版图标是绿到玫红的整幅渐变，缩到任务栏里玫红那头太抢眼，看着不像绿的。这一版照着软件里侧栏那个标志的实际样子重做——就是一块近乎纯林露绿的圆角方加白色图案（弧线＋星芒，一笔没改），和你在软件里看到的一模一样，任务栏、桌面、资源管理器里都是它。其他什么都没动。规则仍是 199 条。', 'A tiny fix, icon colour only: the previous program icon ran the full green-to-rose gradient, and shrunk down in the taskbar the rose end shouted so loud it no longer read as green. The icon is now redrawn to match what the logo actually looks like inside the app — a rounded square in near-solid Forest Dew green with the same white symbol (arc and star, untouched) — so the taskbar, desktop and Explorer show exactly the mark you see in the sidebar. Nothing else changes. Still 199 rules.'],
-  ['v0.3.11.1', '图标配色跟上主题：界面里侧栏和标题栏的极清标志不再是写死的蓝青渐变，改成跟着你选的主题走——用什么主题，它就是什么颜色（比如林露就是绿到玫红）。任务栏、桌面上的程序图标也重做了：以前是深色底，缩在任务栏里像块黑砖；现在换成透明底加林露绿渐变圆角标，白色图案还是原来那个。规则仍是 199 条。', 'Icon colors now follow your theme: the JiQing logo in the sidebar and title bar is no longer a fixed blue-teal gradient — it takes the colors of whichever theme you pick (Forest Dew gives it the green-to-rose gradient). The program icon on the taskbar and desktop was redrawn too: it used to sit on a near-black square, a dark brick in the taskbar; it is now a rounded mark with a transparent background and the Forest Dew gradient, with the same white symbol as before. Still 199 rules.'],
-  ['v0.3.11.0', '新增「一键反馈」：在「关于」页点开，不用注册 GitHub、不用开浏览器，就能把问题直接发到项目的问题区。发送前会把全部内容先给你看一遍——只有极清版本、Windows 版本、最近一次扫描/清理的汇总数字、诊断日志尾部（已去掉你的 Windows 用户名），外加你自愿填的一句话；你不亲手点「确认发送」，它一个字都不往外发，没有任何自动上传。发送经项目自己的中继转发，失败会明说原因、可以重试。规则仍是 199 条。', 'New: in-app feedback. From the About page you can now send a problem straight to the project’s issue tracker — no GitHub account, no browser. Before anything is sent you see the full content first: only the JiQing version, your Windows version, summary figures from the latest scan/cleanup, the tail of the diagnostic log (with your Windows user name removed), plus a line you may add yourself. Nothing leaves your PC until you press Send yourself; there is no automatic upload of any kind. Sending goes through the project’s own relay; if it fails, it says why in plain words and you can retry. Still 199 rules.'],
-  ['v0.3.10.3', '这一版没动功能，就是给分发包减肥：随包字体从三件减到两件（去掉用得最少的那个字重），包从 18.3 MB 瘦到约 12.6 MB，下载快不少。界面上只有分析表头字的粗细跟其他标题看齐了；另外「已跳过」下面的注意提示行改回了橙色（徽标还是蓝灰）；新装第一次打开默认是「林露」浅色，老用户已存的配色不变。其他一切照旧。规则仍是 199 条。', 'No feature changes — this one puts the package on a diet: the bundled font drops from three weights to two (the least-used weight goes), shrinking the package from 18.3 MB to about 12.6 MB, so downloads are noticeably quicker. The only visible touches are the analysis table header now matching the weight of the other headings, and the note line under skipped items going back to orange (the badge stays slate blue). Fresh installs now open in the light Forest Dew scheme by default; saved colour choices are untouched. Everything else is unchanged. Still 199 rules.'],
-  ['v0.3.10.2', '就一处小改：「已跳过 · 程序正在运行」的徽标换成蓝灰了——原先的实心橙太扎眼，现在是淡蓝灰底、深蓝灰粗字，下面的提示行也跟着换成蓝灰，跟整体配色顺多了。跟「需确认」（暖黄底）还是分得清，不会看混。其他一切不动。规则仍是 199 条。', 'One small change: the "Skipped · program is running" badge is now blue-grey — the solid orange was too loud, so it gets a pale blue-grey background with deep blue-grey bold text, and the note line under it follows suit, sitting much better with the overall palette. It still reads apart from "Needs confirmation" (warm yellow), so the two cannot be mixed up. Nothing else changes. Still 199 rules.'],
-  ['v0.3.10.1', '小修一版，专治看串行：QQ 专项的四行现在各有各的颜色——缓存是蓝灰、聊天图片/视频是玫红、群图片/视频/文档是青绿、接收文件是紫色，标题和行首小竖条同色，扫一眼就分得清是哪一行，免得把个人聊天图片看成群文件误勾。聊天图片/视频给的是最醒目的玫红，因为它最不能误点。微信专项的缓存、聊天图片/视频、接收文件也同法同色。上一版的「已跳过」橙色徽标保留不动。规则仍是 199 条。', 'A small corrective release against look-alike rows: the four QQ rows now each carry their own colour — cache in slate blue-grey, chat images/videos in rose red, group images/videos/files in teal green, received files in violet — on both the title and a small bar at the left of the row, so each row is identifiable at a glance and personal chat images cannot be mistaken for group files and ticked by accident. Chat images/videos get the loudest colour, rose red, because they are the one row that must never be ticked by mistake. For WeChat, the cache, chat images/videos and received files use the same colours for the same meanings. The orange "Skipped" badge from the previous release stays as it was. Still 199 rules.'],
-  ['v0.3.10.0', 'QQ群图片/视频/文档也能按日期清了：全部删除、仅删 30 天前（默认）、按月勾选，和着色器缓存同一套——只想清老群文件时不用再整包删。个人聊天图片和接收文件这次不动。「已跳过 · 程序正在运行」的徽标和提示行改成醒目的橙色，跟「需确认」一眼分得开，免得把同名的几行看串。配色新增四套（参考 Suwayomi 的预设主题）：雾蓝、薰衣草、林露、玫瑰金，原来的藏青保留。新装默认改为浅色；已经装过的，你存过的深浅选择一点不动。免责声明改口语版。规则仍是 199 条。', 'QQ group images/videos/files can now be cleaned by date — delete all, only files older than 30 days (default), or pick months — the same system as shader caches, so old group files no longer need an all-or-nothing wipe. Personal chat images and received files are not included this time. The "Skipped · program is running" badge and note are now a bold orange, clearly apart from "Needs confirmation", so look-alike rows are harder to mix up. Four new colour schemes adapted from Suwayomi presets: Suwayomi blue, Lavender, Forest Dew and Rosegold; Navy stays. Fresh installs now start in the light theme; if you already use JiQing, your saved light/dark choice is untouched. The disclaimer is reworded in plain language. Still 199 rules.'],
-  ['v0.3.9.1', '修复「被遗忘的压缩包」误扫其他盘：这一项原先会把所有盘都扫一遍，多盘机器上既慢，又会把别的盘上的大压缩包也报出来（真机见过报到 800 多 GB）。现在只扫系统盘，其他盘一律不碰。规则仍是 199 条。', 'Fix: "Forgotten archives" used to sweep every drive — slow on multi-drive machines, and it reported big archives sitting on other drives (over 800 GB seen on a real machine). It now scans the system drive only and leaves the other drives alone. Still 199 rules.'],
-  ['v0.3.9.0', '新增中英双语（设置里切换，切换后自动刷新）；着色器缓存可按三种方式清：全部删除、仅删 30 天前（默认）、按月勾选；新增「被遗忘的压缩包」只报告项（单个 ≥200 MB、半年没动过的压缩包/镜像，只报不删）；设置页保存按钮改底部常驻；清理报告改绿字；分析树文件夹图标修复（取不到原生图标时用黄色文件夹，不再双图叠加）。', 'Bilingual UI (switch in Settings, reloads automatically); shader cache can be cleaned three ways — delete all, only files older than 30 days (default), or pick months; new report-only item "Forgotten archives" (archives/images ≥ 200 MB untouched for six months — listed, never deleted); the settings save button now stays pinned at the bottom; the cleanup report is shown in green; folder icons in the analysis tree are fixed (yellow folder fallback, no more double images).'],
-  ['v0.3.8.6', '隔离区能搬家了：在设置里改隔离区位置时，旧位置还有隔离文件会先问你——一起搬过去，还是只改位置不搬。搬的口径：同一个盘直接改名（瞬时）；跨盘逐个文件复制，再按隔离清单里记的哈希逐个校验，全对上了才删旧的、才切换；有一个对不上就整批停下、什么都不动、设置也不改。只改位置不搬的，旧文件留在旧位置，设置页和隔离区页会一直写明它们在哪，不会让你以为文件丢了。设置里另加了「恢复默认」按钮，一键把位置填回系统自动选的那个。搬迁全程有进度，搬的时候不能同时清理。规则仍是 198 条。', 'The quarantine can move house: when you change its location in Settings and the old location still holds quarantined files, you are asked first — move everything over, or just change the location. Moving: same drive = instant rename; across drives = copy file by file, verify each against the hashes in the quarantine manifest, and only then delete the old copies and switch; one mismatch stops the whole move and changes nothing. If you only change the location, old files stay put and both Settings and the Quarantine page keep saying where they are. Settings also gains a Restore default button for the location. Progress is shown throughout, and cleaning is blocked during a move. Still 198 rules.'],
+  ['v0.3.15.7', '小修一版，例行打磨，没有动功能。规则仍是 217 条。', 'A small routine-polish build; no feature changes. Still 217 rules.', true],
+  ['v0.3.15.6', '小修一版，例行打磨，没有动功能。规则仍是 217 条。', 'A small routine-polish build; no feature changes. Still 217 rules.', true],
+  ['v0.3.15.5', '小修一版，只做细节打磨。规则仍是 217 条。', 'A small build, detail polish only. Still 217 rules.', true],
+  ['v0.3.15.4', '小修一版，例行维护，没有动功能。规则仍是 217 条。', 'A small routine-maintenance build; no feature changes. Still 217 rules.', true],
+  ['v0.3.15.3', '小极又多了两个样子：空间分析跑起来时她戴上耳机听歌，分析完自动换回去；切到「历史」页时她揉眼睛打哈欠，离开那页就恢复。扫描清理时还是抱大枕头，优先级在页面样子之上，干活时不会被抢；残留扫描以前不算干活、她不跟着动，这次一并接齐了。另外，更新记录里从 v0.3.12.0 起、只做过测试没正式发布的版本，版本号旁加了个小小的「测试」标记，和正式版分清。规则仍是 217 条。', 'Xiaoji gains two more moods: while a space analysis runs she puts on her headphones and listens to music, switching back on her own when it ends; on the History page she rubs her eyes and yawns, and recovers when you leave. Scanning and cleaning still outrank the page mood — the big cushion stays while she works; a leftover scan now counts as work too and she switches along, which she previously did not. Also, release-note entries from v0.3.12.0 on that were only ever test builds and never formally released now carry a small "Test" tag next to the version, so they are not confused with official releases. Still 217 rules.', true],
+  ['v0.3.15.2', '改主意了：上一版给「已删文件残留」列表加的内部小滚动条撤掉——空间分析页改成整页一条外面的拖动条。对账单、回涨榜、与上次对比、残留这几节全部按本来高度排开，往下拉整页就能看全，不用再在一个小框里滚。页面滚动条也加粗到 12px，颜色跟着主题走，鼠标悬停还会变色，提醒你这条能抓。规则仍是 217 条。', 'Changed my mind: the little inner scrollbar added to the Deleted-file residue list in the last build is gone — the Space Analysis page now has one outer drag bar for the whole page. The reconciliation, regrowth, comparison and residue sections all lay out at their natural height; scroll the page itself to see everything instead of rolling inside a small box. The page scrollbar is chunkier too — 12px, coloured after your theme, and it changes colour on hover to show it can be grabbed. Still 217 rules.', true],
+  ['v0.3.15.1', '小修一版，只改一个地方：空间分析页的「已删文件残留」展开后列表太长，会把下面的大文件榜和按扩展名统计顶出屏幕，不收起就看不见。现在给这个列表自己加了高度上限和滚动条——内容一条没少，在列表里往下拉就能看全，下面的东西也随时够得着。规则仍是 217 条。', 'One small fix in one place: on the Space Analysis page the Deleted-file residue list grew so long when expanded that it pushed the large-file chart and the by-extension stats off the screen unless you collapsed it. The list now has its own height cap and scrollbar — nothing is removed, just scroll inside the list to see it all, and everything below stays within reach. Still 217 rules.', true],
+  ['v0.3.15.0', '补上一批规则：一档新增 Cursor 编辑器缓存；二档新增 QQ音乐本地缓存（挂了很久的 Local 侧这次补上了）、新版 Teams 缓存、ToDesk 日志、虚幻引擎派生缓存，VS Code 缓存也补上 Insiders 版。再加五条只报不动手的大块头：WSL 和 Docker 的虚拟磁盘、Windows 安装包缓存、Visual Studio 安装包缓存、Discord 的 Clips 录像——都是删错就出大事的东西，只报大小、讲清代价，删不删你自己定。规则 207 条增至 217 条。', 'A rule batch: Cursor editor cache joins tier one; tier two gains QQ Music\u2019s local cache (the long-missing Local side), the new Teams cache, ToDesk logs and Unreal Engine\u2019s derived data cache, and the VS Code item now covers the Insiders build too. Plus five report-only heavyweights — the WSL and Docker virtual disks, the Windows installer Package Cache, Visual Studio\u2019s package cache and Discord\u2019s Clips recordings — all things that break badly if deleted wrongly, so they only report sizes and explain the cost; whether to touch them is your call. Rules grow from 207 to 217.', true],
+  ['v0.3.14.0', '新增一批仅报告项，只报不动手：千问的缓存与更新包、必剪缓存、虎牙卸载残留、Foxit 插件安装残留、NVIDIA App 的日志、虚幻引擎的崩溃日志、微信小程序缓存、WeGame 录制目录——都是只有单个来源的路径情报，能删的规则要双源互证，仅报告不给删除入口，所以先这样转正；AI 模型存储也补上了 ComfyUI。规则 199 条增至 207 条。', 'A new batch of report-only items — sizes only, never a delete entry: Qianwen caches and updater packages, Bcut cache, Huya uninstall leftovers, Foxit add-on install leftovers, NVIDIA App logs, Unreal Engine crash logs, WeChat mini-program cache and the WeGame recordings folder. These paths each rest on a single source; deletable rules need two, but report-only items give no delete entry, so they graduate on this basis. AI model storage also covers ComfyUI now. Rules grow from 199 to 207.', true],
+  ['v0.3.13.0', '小极换成真动画了：不再是静态贴图，她会真的动——平时抱着鱼摸鱼，扫描和清理时抱着大枕头，清理完比个剪刀手。其他什么都没动。规则仍是 199 条。', 'Xiaoji is properly animated now: instead of still pictures she really moves — hugging her fish pillow when idle, hugging the big cushion while a scan or cleanup runs, and flashing a peace sign when a cleanup finishes. Nothing else changes. Still 199 rules.', true],
 ];
 function renderAbout() {
   const view = $('#view');
@@ -2011,7 +2067,7 @@ function renderAbout() {
     <div class="hint" style="line-height:1.75">${L('极清是免费分享的个人作品，没法保证每台电脑上都万无一失；用之前先看清说明，发现问题可以在 GitHub 反馈，我都会看。','Jiqing is a free personal project and can\'t be guaranteed to work perfectly on every PC. Please read the notes first — if you run into a problem, report it on GitHub and I\'ll take a look.')}</div>
   </div>
   <div class="set-group about-group about-notes"><h2>${L('更新记录','Release notes')}</h2>
-    ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span><span class="rel-text">${esc(L(r[1], r[2]))}</span></div>`).join('')}
+    ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span>${r[3] ? `<span class="rel-test">${L('测试','Test')}</span>` : ''}<span class="rel-text">${esc(L(r[1], r[2]))}</span></div>`).join('')}
   </div>
   <div class="set-group about-group"><h2>${L('鸣谢','Credits')}</h2>
     <div class="hint" style="line-height:1.75">${L('部分清理规则的路径参考了肥鱼清理、winapp2、BleachBit 等公开资料，均经交叉核对后收录；规则的取舍、分档与安全边界由极清自定，代码与规则组织为原创。另感谢外部 AI 交叉验证对 v0.3.4.6 规则修订的贡献。','Some cleanup-rule paths reference public sources such as Feiyu Cleanup, winapp2 and BleachBit, cross-checked before inclusion; rule selection, tiering and safety boundaries are JiQing’s own, and the code and rule organisation are original. Thanks also to external AI cross-checking that contributed to the v0.3.4.6 rule revisions.')}</div>

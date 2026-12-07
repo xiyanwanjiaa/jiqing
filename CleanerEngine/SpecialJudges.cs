@@ -606,6 +606,70 @@ public static class SpecialJudges
         return (hits, blacklisted, programArea);
     }
 
+    // ---------- v0.3.14.0：单源情报仅报告转正批的候选合成（三档仅报告） ----------
+    // 本批路径情报均为单源——双源互证门槛是给「能删」的规则定的；仅
+    // 报告、不给任何删除入口，才允许单源转正。候选合成全是纯函数，存在
+    // 性由宿主 SelectReportDirs 再验；写错一处最多是扫不到，不会误伤。
+
+    /// <summary>千问（通义千问 PC 版）只报告候选（纯函数）：更新器目录
+    /// %LocalAppData%\tongyi-desktop-updater（纯更新安装包）＋ %AppData%\
+    /// tongyi 下点名的四个缓存/日志子目录。根目录本身永不进候选——那里
+    /// 混着登录状态与对话数据（Local Storage/IndexedDB），是禁区；Dawn*
+    /// 缓存子目录名不写死，由宿主枚举 tongyi 根下实际出现的 Dawn 开头
+    /// 子目录后用 IsDawnCacheDirName 判定再补。</summary>
+    public static List<(string Label, string Dir)> QianwenReportCandidates(
+        string? roamingAppDataDir, string? localAppDataDir)
+    {
+        var list = new List<(string Label, string Dir)>();
+        string roaming = (roamingAppDataDir ?? "").Trim().TrimEnd('\\');
+        string local = (localAppDataDir ?? "").Trim().TrimEnd('\\');
+        if (local.Length > 0) list.Add(("千问更新安装包目录", local + @"\tongyi-desktop-updater"));
+        if (roaming.Length > 0)
+        {
+            list.Add(("千问缓存", roaming + @"\tongyi\Cache"));
+            list.Add(("千问代码缓存", roaming + @"\tongyi\Code Cache"));
+            list.Add(("千问 GPU 缓存", roaming + @"\tongyi\GPUCache"));
+            list.Add(("千问日志", roaming + @"\tongyi\logs"));
+        }
+        return list;
+    }
+
+    /// <summary>目录名是不是 Chromium 的 Dawn 系缓存（DawnCache /
+    /// DawnGraphiteCache / DawnWebGPUCache 等）：只认 Dawn 前缀，大小写
+    /// 不敏感；空名与 null 一律不认。</summary>
+    public static bool IsDawnCacheDirName(string? name)
+        => !string.IsNullOrEmpty(name) && name.StartsWith("Dawn", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>目录名是不是虎牙直播的数据目录：%LocalAppData% 下 huya
+    /// 开头的文件夹（单人实测的卸载残留即此形态）。只认前缀——名字中间
+    /// 带 huya 的普通文件夹不算。</summary>
+    public static bool IsHuyaDirName(string? name)
+        => !string.IsNullOrEmpty(name) && name.StartsWith("huya", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>ComfyUI 模型目录候选（纯函数）：ComfyUI 没有统一的默认
+    /// 安装位置（便携版解压在哪就是哪），候选只从两处来——注册表卸载
+    /// 登记的安装位置（宿主读出后传入）各补 \models（登记的已是 models
+    /// 目录时不重复补），以及约定俗成的用户目录克隆位 %USERPROFILE%\
+    /// ComfyUI\models。存在性由宿主 SelectReportDirs 再验，扫不到就是
+    /// 扫不到，不放宽通配去别处猜。</summary>
+    public static List<(string Label, string Dir)> ComfyUiModelDirCandidates(
+        IEnumerable<string> installLocations, string? userProfileDir)
+    {
+        var list = new List<(string Label, string Dir)>();
+        foreach (var loc in installLocations)
+        {
+            if (string.IsNullOrWhiteSpace(loc)) continue;
+            var baseDir = loc.Trim().Trim('"').TrimEnd('\\');
+            if (baseDir.Length == 0) continue;
+            list.Add(("ComfyUI 模型目录", baseDir.EndsWith("models", StringComparison.OrdinalIgnoreCase)
+                ? baseDir
+                : baseDir + @"\models"));
+        }
+        var profile = (userProfileDir ?? "").Trim().TrimEnd('\\');
+        if (profile.Length > 0) list.Add(("ComfyUI 模型目录", profile + @"\ComfyUI\models"));
+        return list;
+    }
+
     /// <summary>路径里是否有 AppData 段（规范化路径按段比对，不误伤
     /// 名字里带 AppData 字样的普通文件夹——段相等才算）。</summary>
     private static bool HasAppDataSegment(string normalizedPath)

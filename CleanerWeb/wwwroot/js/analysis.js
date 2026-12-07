@@ -49,7 +49,7 @@ window.AnalysisView = (function () {
     const ep = viewEpoch();
     A._epoch = ep;
     const view = $('#view');
-    view.classList.add('fill');   // 整高填充模式（v0.2.2）：面板随窗口拉伸，离页时 app.js switchView 撤掉
+    view.classList.add('fill');   // 分析页标记（v0.2.2 的整高填充模式已于 v0.3.15.2 改判整页滚动，.fill 现只管本页滚动口径与放大态，见 app.css）；离页时 app.js switchView 撤掉
     A.zoomed = null;
     view.classList.remove('zoom-dirs'); view.classList.remove('zoom-map');
     // 骨架先行（v0.3.7.4）：进页第一件事是把页面本体写出来并绑好所有交互，
@@ -323,6 +323,7 @@ window.AnalysisView = (function () {
       return;
     }
     A.analyzing = true;
+    if (typeof mascotSync === 'function') mascotSync();
     $('#anStart').disabled = true;
     $('#anCancel').style.display = '';
     $('#anRoute').textContent = L('正在分析 ','Analyzing ') + drive + L(' …（大盘可能要一会儿）',' … (a large drive may take a while)');
@@ -346,6 +347,7 @@ window.AnalysisView = (function () {
       }
     } finally {
       A.analyzing = false;
+      if (typeof mascotSync === 'function') mascotSync();
       const b = $('#anStart'); if (b) b.disabled = false;
       const c = $('#anCancel'); if (c) c.style.display = 'none';
     }
@@ -547,6 +549,8 @@ window.AnalysisView = (function () {
   // 整盘直读 MFT 时顺带盘点到的已删文件残留：纯只读报告——这里只有数字
   // 和分布，没有、也不提供任何针对残留的动作。非整盘 MFT 路线没有这份
   // 数据（hasData=false），整节不出现。
+  // v0.3.15.2：v0.3.15.1 给列表加的 .res-scroll 限高内滚已撤销——用户改判
+  // 整页外拖动条，残留表回到普通 .cmp-scroll，纵向自然高度、滚动归页面。
   async function loadResidue() {
     const ep = A._epoch;
     const box = $('#anResidue');
@@ -1119,5 +1123,10 @@ window.AnalysisView = (function () {
   // 主题切换时 app.js 调这里：画布在场才重绘（布局数据 treemapItems 现成，只重画底色）
   function onThemeChanged() { if ($('#treemapCanvas')) drawTreemap(); }
 
-  return { render, onThemeChanged };
+  // 分析运行信号只读出口（v0.3.15.3）：侧栏小极的「听歌」态只认本页自己的
+  // analyzing，绝不拿全盘扫描（S.scanning）冒充——信号源头就在 startAnalysis
+  // 的置真与 finally 的置假两处，并同步通知 mascotSync 换图。
+  function isAnalyzing() { return A.analyzing; }
+
+  return { render, onThemeChanged, isAnalyzing };
 })();

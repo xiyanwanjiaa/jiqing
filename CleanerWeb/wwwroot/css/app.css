@@ -210,9 +210,15 @@ body {
 svg.ic, .nav-item svg, .tb-btn svg { width: 18px; height: 18px; flex: none; }
 button { font-family: inherit; font-size: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 input, select { font-family: inherit; font-size: inherit; color: var(--text); }
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
-::-webkit-scrollbar-track { background: transparent; }
+/* 全局滚动条（v0.3.15.2 加粗收口）：旧版 10px 宽、滑块被 2px 透明边削到
+   约 6px、轨道全透明——用户真机反映外面没个能抓的拖动条。现整条 12px
+   常显：轨道铺 --surface2 低调打底，滑块用 --scroll 本色（16 个家族×明暗
+   块各有定义、深浅都成立）＋2px 同轨道色边留缝，悬停换 --accent 表明
+   可抓。页面级（#view）与各内部滚动区共用这一套。 */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 6px; border: 2px solid var(--surface2); }
+::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+::-webkit-scrollbar-track { background: var(--surface2); }
 
 #app { display: flex; flex-direction: column; height: 100vh; }
 
@@ -244,6 +250,10 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .nav-item:hover { background: var(--hover); color: var(--text); }
 .nav-item.active { background: var(--selected); color: var(--text); font-weight: 600; }
 .nav-item.active::before { content: ""; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--accent-grad); }
+/* 看板娘贴纸卡（v0.3.12.0）：素材是白底图，一律装进白色圆角卡里像贴纸贴在侧栏上，
+   八套主题下都成立；卡内文字用固定深灰（卡面恒白，不随主题变）。 */
+.sb-mascot { flex: none; margin-top: 12px; text-align: center; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.sb-mascot img { display: block; width: 100%; height: auto; max-height: 168px; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
 .sb-spacer { flex: 1; }
 .sb-admin { padding: 10px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface); margin-bottom: 10px; }
 .sb-admin .adm-line { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
@@ -433,6 +443,7 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .rel-row { display: flex; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; align-items: baseline; }
 .rel-row:last-child { border-bottom: none; }
 .rel-ver { flex: none; width: 72px; font-weight: 600; }
+.rel-test { flex: none; align-self: center; padding: 1px 7px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .rel-text { flex: 1; min-width: 0; color: var(--muted); line-height: 1.6; }
 .set-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
 .set-row > label:not(.switch) { width: 168px; flex: none; color: var(--muted); }
@@ -504,18 +515,15 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
    被裁、还没有滚动条可救（填充模式 overflow:hidden）。现两列都允许缩到 0，
    表格自身的最小宽由面板内的 .grid-scroll 横向滚动兜底，页面本身永不超宽。 */
 .an-panel { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; overflow: hidden; min-width: 0; }
-/* 整高填充模式（v0.2.2）：分析页进页给 #view 加 .fill，三块面板随窗口高度拉伸
-   填满——旧版各面板写死高度（树表 430/文件榜 300/扩展名 330/树图 300），
-   大窗口下半截整块空白（用户全宽截图为据）。填充模式下 #view 不再整页滚动，
-   滚动收进各面板内部；窗口变矮时面板内部滚动，不挤压内容。 */
-#view.fill { overflow: hidden; display: flex; flex-direction: column; }
-#view.fill .view-head, #view.fill .an-toolbar, #view.fill .an-customrow { flex: none; }
-#view.fill .an-grid { flex: 1.15; min-height: 170px; align-items: stretch; }
-#view.fill .an-bottom { flex: 1; min-height: 150px; }
-#view.fill .an-panel { display: flex; flex-direction: column; min-height: 0; }
-#view.fill .an-panel .p-head { flex: none; }
-#view.fill .grid-scroll { flex: 1; max-height: none; min-height: 0; }
-#view.fill #treemapCanvas { flex: 1; height: auto; min-height: 130px; }
+/* 分析页滚动口径（v0.3.15.2 改版）：.fill 类自 v0.2.2 起是分析页的标记
+   （进页加、离页撤），旧整高填充模式把 #view 锁成 flex 拉伸、滚动收进
+   各面板内部。v0.3.15.2 用户改判：不要区块内部的小滚动条，整页一条外
+   拖动条——#view 恢复整页纵向滚动，各板块按自然高度排开；三块主表回
+   到 .grid-scroll 的整页模式口径（430px，与窄屏模式一直以来的行为一
+   致）。大窗口下页面未必铺满，换来的是全页只有一条能抓的滚动条。
+   例外：面板放大（zoom-dirs/zoom-map）仍独占整高，拉伸规则收在下方
+   放大节里、只对放大态生效。 */
+#view.fill { overflow-y: auto; }
 .an-panel .p-head { padding: 9px 13px; font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 9px; border-bottom: 1px solid var(--border-soft); min-width: 0; }
 .an-panel .p-head .right { margin-left: auto; display: flex; gap: 7px; align-items: center; flex: none; }
 /* 面板头里的日期说明可省略、按钮永不被挤出（v0.3.7.3）：「与上次对比」头
@@ -571,15 +579,13 @@ table.grid th.nm-cell, table.grid td.nm-cell { min-width: 165px; }
    大文件榜拿其余空间，两边都不憋。 */
 .an-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 30%); gap: 12px; margin-top: 12px; }
 /* 窄宽堆叠（v0.3.7.3 排版收口）：视口不够宽时目录表/占用图改上下排、底部
-   两榜改单列，填充模式随之恢复整页纵向滚动——旧版两列硬撑是整页横向
-   溢出的主因之一。断点按视口算（含左侧导航约 230px，内容区约 ≤950px 时
-   触发），宽屏行为一字不变。 */
+   两榜改单列——旧版两列硬撑是整页横向溢出的主因之一。断点按视口算
+   （含左侧导航约 230px，内容区约 ≤950px 时触发）。整页纵向滚动自
+   v0.3.15.2 起是全宽常态，本断点只管堆叠与画布高。 */
 @media (max-width: 1180px) {
   .an-grid { grid-template-columns: 1fr; }
   .an-bottom { grid-template-columns: 1fr; }
-  #view.fill { overflow-y: auto; }
-  #view.fill .an-grid, #view.fill .an-bottom { flex: none; }
-  #view.fill #treemapCanvas { flex: none; height: 260px; }
+  #view.fill #treemapCanvas { height: 260px; }
 }
 .check-line { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .ext-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
@@ -614,14 +620,15 @@ table.grid td.pct-cell { max-width: none; overflow: visible; text-overflow: clip
 tr.more-row td { color: var(--accent); cursor: pointer; font-size: 12.5px; }
 tr.more-row:hover td { text-decoration: underline; }
 
-/* 空间对比（v0.2.5）：工具栏与目录占用之间的一块面板。填充模式下高度封顶、
-   内部滚动，不抢三块主面板的空间；非填充模式同口径。变化量是关键数字，
-   与扩展名表同规矩：永不截断（max-width:none），让位的是名称列。 */
+/* 空间对比（v0.2.5）：工具栏与目录占用之间的一块面板。变化量是关键数字，
+   与扩展名表同规矩：永不截断（max-width:none），让位的是名称列。
+   高度口径（v0.3.15.2）：旧版 .cmp-body 写死 340px 封顶、整块（说明＋
+   列表）内部滚；用户改判整页外拖动条后封顶撤销，四节（对账单/回涨榜/
+   对比/残留）一律自然高度排开，滚动归页面。 */
 .an-compare { margin-bottom: 12px; container-type: inline-size; }
-#view.fill .an-compare { flex: none; }
 .cmp-hint { background: var(--card); border: 1px dashed var(--border); border-radius: 12px; padding: 10px 13px; color: var(--muted); font-size: 12.5px; }
 .cmp-dates { color: var(--faint); font-weight: 400; font-size: 12px; }
-.cmp-body { padding: 11px 13px 13px; max-height: 340px; overflow-y: auto; overflow-x: hidden; }
+.cmp-body { padding: 11px 13px 13px; overflow-x: hidden; }
 .cmp-note { color: var(--warn); font-size: 12px; margin-bottom: 8px; }
 /* 对账单行内副文案（v0.3.8）：这是什么＋能不能动，两句人话跟在账目名下 */
 .led-sub { color: var(--muted); font-size: 12px; font-weight: 400; margin-top: 2px; white-space: normal; }
@@ -633,6 +640,10 @@ tr.more-row:hover td { text-decoration: underline; }
 @container (max-width: 900px) { .cmp-cols { grid-template-columns: 1fr; } }
 .cmp-col-h { font-weight: 600; font-size: 12.5px; margin-bottom: 4px; }
 .cmp-scroll { overflow-x: auto; min-width: 0; }
+/* 已删残留列表的 .res-scroll 限高内滚（v0.3.15.1 加）已于 v0.3.15.2 撤销：
+   用户试用后改判整页外拖动条——残留表回到普通 .cmp-scroll（只有横向
+   滚动），纵向随 .cmp-body 自然高度、滚动归页面。类已从 analysis.js
+   摘除，此处不留规则。 */
 .cmp-grid { min-width: 0; }
 .cmp-grid .nm-cell { min-width: 0; }
 .cmp-grid td.num, .cmp-grid .cmp-trans { max-width: none; overflow: visible; text-overflow: clip; }
@@ -668,7 +679,17 @@ tr.more-row:hover td { text-decoration: underline; }
 #view.zoom-dirs .an-bottom, #view.zoom-map .an-bottom { display: none; }
 #view.zoom-dirs .tm-panel, #view.zoom-map .dirs-panel { display: none; }
 #view.zoom-dirs .an-grid, #view.zoom-map .an-grid { grid-template-columns: 1fr; }
-#view.fill.zoom-dirs .an-grid, #view.fill.zoom-map .an-grid { flex: 1; }
+/* 放大态的整高拉伸（v0.3.15.2 收口）：常态改整页滚动后，旧填充模式的拉伸
+   规则只保留在放大态——#view 临时切回 flex 整高、主网格吃满剩余高度，
+   树表/画布随之全宽全高；退出放大即回整页滚动。 */
+#view.fill.zoom-dirs, #view.fill.zoom-map { overflow: hidden; display: flex; flex-direction: column; }
+#view.fill.zoom-dirs .view-head, #view.fill.zoom-dirs .an-toolbar, #view.fill.zoom-dirs .an-customrow,
+#view.fill.zoom-map .view-head, #view.fill.zoom-map .an-toolbar, #view.fill.zoom-map .an-customrow { flex: none; }
+#view.fill.zoom-dirs .an-grid, #view.fill.zoom-map .an-grid { flex: 1; min-height: 0; align-items: stretch; }
+#view.fill.zoom-dirs .an-panel, #view.fill.zoom-map .an-panel { display: flex; flex-direction: column; min-height: 0; }
+#view.fill.zoom-dirs .an-panel .p-head, #view.fill.zoom-map .an-panel .p-head { flex: none; }
+#view.fill.zoom-dirs .grid-scroll, #view.fill.zoom-map .grid-scroll { flex: 1; max-height: none; min-height: 0; }
+#view.fill.zoom-dirs #treemapCanvas, #view.fill.zoom-map #treemapCanvas { flex: 1; height: auto; min-height: 130px; }
 
 /* 窗口缩放边缘不在前端实现（v0.2.0.4 已删旧 .rz 死元素）：缩放由宿主窗体自有
    边带＋原生 WM_NCHITTEST 处理，见 MainForm 的 ResizeBand 说明。 */

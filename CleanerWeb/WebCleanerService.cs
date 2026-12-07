@@ -70,6 +70,19 @@ public static class WebCleanerService
                         "lol-highlights" => ScanLolHighlights(rule, ct),
                         "big-videos" => ScanBigVideos(rule, ct),
                         "ai-model-storage" => ScanAiModelStorage(rule, ct),
+                        "qianwen-report" => ScanQianwenReport(rule, ct),
+                        "bcut-report" => ScanBcutReport(rule, ct),
+                        "huya-report" => ScanHuyaReport(rule, ct),
+                        "foxit-addon-report" => ScanFoxitAddonReport(rule, ct),
+                        "nvidia-applogs-report" => ScanNvidiaAppLogs(rule, ct),
+                        "crashreportclient-report" => ScanCrashReportClient(rule, ct),
+                        "wegame-recordings-report" => ScanWeGameRecordings(rule, ct),
+                        "wechat-radium-report" => ScanWechatRadium(rule, ct),
+                        "wsl-vhdx-report" => ScanWslVhdx(rule, ct),
+                        "docker-vhdx-report" => ScanDockerVhdx(rule, ct),
+                        "packagecache-report" => ScanPackageCacheReport(rule, ct),
+                        "vs-packages-report" => ScanVsPackagesReport(rule, ct),
+                        "discord-clips-report" => ScanDiscordClips(rule, ct),
                         "offline-videos" => ScanOfflineVideos(rule, ct),
                         "stale-downloads" => ScanStaleDownloads(rule, ct),
                         "forgotten-archives" => ScanForgottenArchives(rule, ct),
@@ -450,7 +463,9 @@ public static class WebCleanerService
     /// 其他 AI 模型存储只报告（v0.3.8.5，三档）：候选由引擎 AiModelDirCandidates
     /// 按各家默认落点＋环境变量合成（Jan 的数据目录由宿主从它自己的
     /// settings.json 读出），收敛与计量走 ScanReportDirs 通道。模型权重是
-    /// 用户资产——只进 ReportBytes，永远不给删除入口。
+    /// 用户资产——只进 ReportBytes，永远不给删除入口。v0.3.14.0 补
+    /// ComfyUI：候选由 ComfyUiModelDirCandidates 按卸载登记的安装位置
+    /// ＋用户目录约定克隆位合成后并入同一通道。
     /// </summary>
     private static ItemScanResult ScanAiModelStorage(CleanRule rule, CancellationToken ct)
     {
@@ -463,8 +478,301 @@ public static class WebCleanerService
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             ReadJanDataDir());
+        // ComfyUI（v0.3.14.0 补）：没有统一安装位置，候选从注册表卸载
+        // 登记的安装位置＋用户目录约定克隆位来，合成在引擎纯函数里。
+        var comfyLocations = new List<string>();
+        foreach (var e in ReadUninstallEntries())
+        {
+            if (!e.DisplayName.Contains("ComfyUI", StringComparison.OrdinalIgnoreCase)) continue;
+            var dir = e.InstallLocation;
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                var exe = SpecialJudges.ExtractExePath(e.UninstallString);
+                dir = exe != null ? Path.GetDirectoryName(exe) ?? "" : "";
+            }
+            if (!string.IsNullOrWhiteSpace(dir)) comfyLocations.Add(dir.Trim().Trim('"'));
+        }
+        candidates.AddRange(SpecialJudges.ComfyUiModelDirCandidates(comfyLocations,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
         return ScanReportDirs(rule, candidates,
-            Loc.T("这些是本地 AI 工具下载的模型权重（Hugging Face / LM Studio / GPT4All / Jan / ModelScope / Whisper / PyTorch Hub），是你的资产、不是缓存——极清只报大小、不给删除入口。要清请在对应工具里删模型，或自行删除对应目录；Ollama 的模型另有单独一条。", "These are model weights downloaded by local AI tools (Hugging Face / LM Studio / GPT4All / Jan / ModelScope / Whisper / PyTorch Hub) — your assets, not cache. JiQing only reports sizes. Delete models inside the tool itself, or remove the folders yourself; Ollama models have their own separate item."), ct);
+            Loc.T("这些是本地 AI 工具下载的模型权重（Hugging Face / LM Studio / GPT4All / Jan / ComfyUI / ModelScope / Whisper / PyTorch Hub），是你的资产、不是缓存——极清只报大小、不给删除入口。要清请在对应工具里删模型，或自行删除对应目录；Ollama 的模型另有单独一条。", "These are model weights downloaded by local AI tools (Hugging Face / LM Studio / GPT4All / Jan / ComfyUI / ModelScope / Whisper / PyTorch Hub) — your assets, not cache. JiQing only reports sizes. Delete models inside the tool itself, or remove the folders yourself; Ollama models have their own separate item."), ct);
+    }
+
+    // ---------------- v0.3.14.0：单源情报仅报告转正批（三档） ----------------
+    // 本批 8 条路径情报均为单源——双源互证门槛是给「能删」的规则定的，
+    // 仅报告才转正。全部只进 ReportBytes 展示口径：不给 Files、永不给
+    // 删除入口；清理执行对三档整项跳过，是数据层之外的第二重保险。
+
+    /// <summary>千问缓存与更新包只报告：候选由引擎 QianwenReportCandidates
+    /// 合成（更新器目录＋tongyi 下点名的缓存子目录），Dawn* 子目录由宿主
+    /// 枚举 tongyi 根下实际出现的再补。tongyi 根目录混登录态与对话数据，
+    /// 永不进候选。</summary>
+    private static ItemScanResult ScanQianwenReport(CleanRule rule, CancellationToken ct)
+    {
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = SpecialJudges.QianwenReportCandidates(roaming, local);
+        var tongyi = Path.Combine(roaming, "tongyi");
+        if (Directory.Exists(tongyi))
+        {
+            try
+            {
+                foreach (var sub in Directory.EnumerateDirectories(tongyi))
+                    if (SpecialJudges.IsDawnCacheDirName(Path.GetFileName(sub)))
+                        candidates.Add(("千问 Dawn 缓存", sub));
+            }
+            catch { }
+        }
+        return ScanReportDirs(rule, candidates,
+            Loc.T("千问（通义）的更新安装包与浏览器内核缓存。这批路径目前只有单方实测来源，极清只报大小、不提供删除入口；同一根目录里的登录状态和对话数据不在计量范围内。要清缓存请在千问自己的设置里操作。", "Qianwen's updater packages and browser-kernel caches. These paths rest on a single field report so far — JiQing only reports sizes and offers no delete entry; your sign-in state and chat data under the same root are never measured. Clear the cache from Qianwen's own settings."), ct);
+    }
+
+    /// <summary>必剪缓存只报告：%AppData%\BCUT\Cache 单目录。%LocalAppData%\
+    /// BCUT 是配置与本地工程（同源实测明确标的禁区），不在候选里。</summary>
+    private static ItemScanResult ScanBcutReport(CleanRule rule, CancellationToken ct)
+    {
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("必剪缓存目录", Path.Combine(roaming, @"BCUT\Cache")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("必剪 PC 版的缓存（路径为单方实测，极清只报大小、不提供删除入口）。注意：%LocalAppData%\\BCUT 是必剪的配置与本地工程，千万别当缓存删；要清请在必剪设置里操作。", "The Bcut PC app's cache (single field report — JiQing only reports the size and offers no delete entry). Note: %LocalAppData%\\BCUT holds Bcut's settings and local projects — never treat it as cache. Clear it from Bcut's settings."), ct);
+    }
+
+    /// <summary>虎牙残留只报告：枚举 %LocalAppData% 下 huya 开头的目录
+    /// （单人实测的卸载残留形态），判定在引擎 IsHuyaDirName。</summary>
+    private static ItemScanResult ScanHuyaReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)>();
+        if (Directory.Exists(local))
+        {
+            try
+            {
+                foreach (var sub in Directory.EnumerateDirectories(local))
+                    if (SpecialJudges.IsHuyaDirName(Path.GetFileName(sub)))
+                        candidates.Add(("虎牙直播数据目录", sub));
+            }
+            catch { }
+        }
+        return ScanReportDirs(rule, candidates,
+            Loc.T("虎牙直播 PC 端的数据目录（来源为单人实测，极清只报大小、不提供删除入口）。虎牙还装着时这是它在用的数据；确认已卸载再考虑处理，或到「残留识别」里看归属。", "The Huya PC app's data folders (single field report — JiQing only reports sizes and offers no delete entry). While Huya is installed this is its live data; if you have uninstalled it, see Residue Detection for ownership before doing anything."), ct);
+    }
+
+    /// <summary>Foxit 插件安装残留只报告：Addon\Foxit PDF Editor\Install
+    /// 单目录（winapp2 单源）。</summary>
+    private static ItemScanResult ScanFoxitAddonReport(CleanRule rule, CancellationToken ct)
+    {
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("Foxit 插件安装残留目录", Path.Combine(roaming, @"Foxit Software\Addon\Foxit PDF Editor\Install")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("Foxit 插件/组件安装时解压留下的安装文件，装完就没用了（路径来自 winapp2 单源，极清只报大小、不提供删除入口）。", "Installer files unpacked while Foxit add-ons and components were installed — useless once installation finished (path from winapp2 alone; JiQing only reports the size and offers no delete entry)."), ct);
+    }
+
+    /// <summary>NVIDIA App 日志与 CEF 缓存只报告：CefCache 整目录＋程序
+    /// 根部的 *.log* 文件（winapp2 FileKey 口径：根部一层，不递归）。</summary>
+    private static ItemScanResult ScanNvidiaAppLogs(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var root = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            @"NVIDIA Corporation\NVIDIA App");
+        long total = 0;
+        var cef = Path.Combine(root, "CefCache");
+        if (Directory.Exists(cef))
+        {
+            long b = MeasureDirBytes(cef, ct);
+            if (b > 0) { total += b; item.ReportLines.Add($"CEF 缓存：{cef}｜{Format.Bytes(b)}"); }
+        }
+        if (Directory.Exists(root))
+        {
+            long logBytes = 0; int logCount = 0;
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(root, "*.log*"))
+                {
+                    try { logBytes += new FileInfo(f).Length; logCount++; } catch { }
+                }
+            }
+            catch { }
+            if (logBytes > 0)
+            {
+                total += logBytes;
+                item.ReportLines.Add($"日志文件：{root} 根部 *.log* 共 {logCount} 个｜{Format.Bytes(logBytes)}");
+            }
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("NVIDIA App 本体的日志与内嵌浏览器缓存（路径来自 winapp2 单源，极清只报大小、不提供删除入口）。驱动更新包残留另有专条。", "The NVIDIA App's own logs and embedded-browser cache (paths from winapp2 alone; JiQing only reports sizes and offers no delete entry). Driver update packages have their own item.");
+        }
+        return item;
+    }
+
+    /// <summary>CrashReportClient 崩溃日志只报告：%LocalAppData%\
+    /// CrashReportClient\Saved\Logs 单目录（winapp2 单源）。</summary>
+    private static ItemScanResult ScanCrashReportClient(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("CrashReportClient 日志目录", Path.Combine(local, @"CrashReportClient\Saved\Logs")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("虚幻引擎通用崩溃报告组件的日志（路径来自 winapp2 单源，极清只报大小、不提供删除入口）。", "Logs of Unreal Engine's shared crash-reporting component (path from winapp2 alone; JiQing only reports the size and offers no delete entry)."), ct);
+    }
+
+    /// <summary>WeGame 录制目录只报告：传闻默认落点 D:\GameVideos 单目录
+    /// （单来源转述）。录像是用户成果——只报大小，处置指路 WeGame 设置。</summary>
+    private static ItemScanResult ScanWeGameRecordings(CleanRule rule, CancellationToken ct)
+    {
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("WeGame 录制目录", @"D:\GameVideos"),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("WeGame 游戏录制的默认落点（单来源转述）。录像是你的成果，极清只报大小、不提供删除入口——要清请到 WeGame 的录制设置里删，或自己打开文件夹挑。", "WeGame's reported default recordings folder (single second-hand source). Recordings are your own work — JiQing only reports the size and offers no delete entry. Clear them from WeGame's recording settings, or open the folder and pick through it yourself."), ct);
+    }
+
+    /// <summary>微信 radium 只报告：枚举 %USERPROFILE%\xwechat_files 下
+    /// 各账号目录的 radium 子目录（与现行微信规则同一根口径）。子目录
+    /// 结构待真机核对，只量 radium 本层整体。</summary>
+    private static ItemScanResult ScanWechatRadium(CleanRule rule, CancellationToken ct)
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var root = Path.Combine(profile, "xwechat_files");
+        var candidates = new List<(string Label, string Dir)>();
+        if (Directory.Exists(root))
+        {
+            try
+            {
+                foreach (var acc in Directory.EnumerateDirectories(root))
+                {
+                    var radium = Path.Combine(acc, "radium");
+                    if (Directory.Exists(radium))
+                        candidates.Add(($"微信小程序运行时（{Path.GetFileName(acc)}）", radium));
+                }
+            }
+            catch { }
+        }
+        return ScanReportDirs(rule, candidates,
+            Loc.T("微信小程序运行时 radium 的缓存（小程序运行缓存、网页档案与代码缓存）。子目录结构尚待真机核对，极清只报大小、不提供删除入口；聊天记录不在这里。", "The WeChat mini-program runtime (radium) caches — runtime caches, web profiles and code caches. The subfolder layout still awaits a real-machine check, so JiQing only reports sizes and offers no delete entry; your chat history is not in here."), ct);
+    }
+
+    // ---------------- v0.3.15.0：大体量仅报告四件 + Discord Clips ----------------
+    // 与历批仅报告规则同一红线：只进 ReportLines/ReportBytes 展示，
+    // 永远不给 Files、永远没有删除入口；清理执行对三档整项跳过。
+
+    /// <summary>WSL 发行版虚拟磁盘只报告：枚举 %LocalAppData%\Packages
+    /// 各包 LocalState 下的 ext4.vhdx 文件本体计量（不是目录）。磁盘里
+    /// 就是整个发行版的文件系统，删了等于删掉发行版——只报大小，
+    /// 处置指路官方瘦身法（optimize-vhd / wsl --manage 稀疏）。</summary>
+    private static ItemScanResult ScanWslVhdx(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var packages = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
+        long total = 0;
+        if (Directory.Exists(packages))
+        {
+            List<string> pkgDirs;
+            try { pkgDirs = Directory.EnumerateDirectories(packages).ToList(); }
+            catch { pkgDirs = new List<string>(); }
+            foreach (var pkg in pkgDirs)
+            {
+                ct.ThrowIfCancellationRequested();
+                var vhdx = Path.Combine(pkg, @"LocalState\ext4.vhdx");
+                long bytes = 0;
+                try { if (File.Exists(vhdx)) bytes = new FileInfo(vhdx).Length; } catch { }
+                if (bytes <= 0) continue;
+                total += bytes;
+                item.ReportLines.Add($"WSL 发行版磁盘（{Path.GetFileName(pkg)}）：{vhdx}｜{Format.Bytes(bytes)}");
+            }
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("这些是 WSL 发行版的整个文件系统，极清只报大小、不提供删除入口——删了等于删掉整个发行版。想瘦身：先在终端里跑 wsl --shutdown，再用系统自带的 optimize-vhd 压缩磁盘文件，或用 wsl --manage 把磁盘设成稀疏模式。", "These are the entire file systems of your WSL distros. JiQing only reports sizes and offers no delete entry — deleting one deletes the whole distro. To slim them down: run wsl --shutdown first, then compact the disk file with the built-in optimize-vhd, or set the disk to sparse mode with wsl --manage.");
+        }
+        return item;
+    }
+
+    /// <summary>Docker 虚拟磁盘只报告：新版 wsl\disk\docker_data.vhdx
+    /// 与旧版 wsl\data\ext4.vhdx 两处固定落点，文件本体计量。全部镜像、
+    /// 容器与卷都在这块盘里——只报大小，处置指路 Docker 内 prune 与
+    /// Docker Desktop 自带回收。</summary>
+    private static ItemScanResult ScanDockerVhdx(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string File)>
+        {
+            ("Docker 虚拟磁盘（新版）", Path.Combine(local, @"Docker\wsl\disk\docker_data.vhdx")),
+            ("Docker 虚拟磁盘（旧版）", Path.Combine(local, @"Docker\wsl\data\ext4.vhdx")),
+        };
+        long total = 0;
+        foreach (var (label, file) in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            long bytes = 0;
+            try { if (File.Exists(file)) bytes = new FileInfo(file).Length; } catch { }
+            if (bytes <= 0) continue;
+            total += bytes;
+            item.ReportLines.Add($"{label}：{file}｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("这是 Docker 的全部镜像、容器与卷所在的一块虚拟磁盘，极清只报大小、不提供删除入口——删了等于清空整个 Docker。想回收：先在 Docker 里删掉不用的镜像与容器（docker system prune），再用 Docker Desktop 自带的磁盘回收功能。", "This is the single virtual disk holding all your Docker images, containers and volumes. JiQing only reports its size and offers no delete entry — deleting it wipes your whole Docker. To reclaim space: remove unused images and containers inside Docker first (docker system prune), then use Docker Desktop's own disk reclaim.");
+        }
+        return item;
+    }
+
+    /// <summary>安装包缓存 Package Cache 只报告：%ProgramData%\
+    /// Package Cache 整根计量。删了会让相关软件修复/改装/卸载找不到
+    /// 安装源——只报大小，不给删除入口（drivers.residue 收的是
+    /// %ProgramData%\Intel 下的子目录，与本根不是同一处）。</summary>
+    private static ItemScanResult ScanPackageCacheReport(CleanRule rule, CancellationToken ct)
+    {
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("安装包缓存目录", Path.Combine(programData, "Package Cache")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("很多软件安装时在这里留了一份安装包。它看着像垃圾，但删了之后那些软件修复、改装或卸载时会找不到安装源——极清只报大小、不提供删除入口。想腾空间，先正规卸载不用的软件，这里的对应缓存会跟着清掉一部分。", "Many installers keep a copy of their package here. It looks like junk, but once deleted those programs can no longer find their installer source when repaired, modified or uninstalled. JiQing only reports the size and offers no delete entry. Uninstall programs you no longer use properly, and their entries here go away with them."), ct);
+    }
+
+    /// <summary>Visual Studio 安装包缓存只报告：%ProgramData%\
+    /// Microsoft\VisualStudio\Packages 整根计量。删后修改/修复/增删
+    /// 工作负载要重新下载——只报大小，处置指路 VS Installer。</summary>
+    private static ItemScanResult ScanVsPackagesReport(CleanRule rule, CancellationToken ct)
+    {
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("Visual Studio 安装包缓存目录", Path.Combine(programData, @"Microsoft\VisualStudio\Packages")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("Visual Studio 安装与更新时下载的工作负载安装包。删了不影响已经装好的 VS，但日后修改、修复或增删工作负载时要重新下载——极清只报大小、不提供删除入口，可以在 Visual Studio Installer 里处理。", "Workload packages Visual Studio downloaded while installing and updating. Deleting them does not affect the VS you already have, but changing workloads later means downloading them again. JiQing only reports the size and offers no delete entry; handle it from the Visual Studio Installer."), ct);
+    }
+
+    /// <summary>Discord Clips 只报告：默认落点为「视频」文件夹下的
+    /// Clips（SpecialFolder 跟随用户对视频库的重定向，与 Game Bar
+    /// 候选同法）。位置可在 Discord 设置里改，改过即扫不到；录像是
+    /// 用户成果——只报大小。</summary>
+    private static ItemScanResult ScanDiscordClips(CleanRule rule, CancellationToken ct)
+    {
+        var videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        var candidates = new List<(string Label, string Dir)>();
+        if (videos.Length > 0)
+            candidates.Add(("Discord Clips 录像目录", Path.Combine(videos, "Clips")));
+        return ScanReportDirs(rule, candidates,
+            Loc.T("这些是 Discord 的 Clips 功能录下的游戏片段（默认位置；你若在 Discord 设置里改过保存位置，这里就扫不到）。录像是你的成果，极清只报大小、不提供删除入口——要清请在 Discord 里删，或自己打开这个文件夹挑。", "These are game clips recorded by Discord's Clips feature (default location; if you changed the save location in Discord's settings, nothing shows up here). Recordings are your own work — JiQing only reports the size and offers no delete entry. Clear them inside Discord, or open the folder and pick through it yourself."), ct);
     }
 
     /// <summary>Jan 的数据目录：读它自己的 settings.json 里的 data_folder

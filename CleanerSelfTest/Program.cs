@@ -201,7 +201,20 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["ai.models.storage"] = (3, false), ["media.offlinevideos"] = (3, false),
     ["downloads.stale"] = (3, false), ["dev.project-artifacts"] = (3, false),
     // v0.3.9.0 新增：被遗忘的压缩包（三档仅报告，Special 按类型兜底）
-    ["archives.forgotten"] = (3, false)
+    ["archives.forgotten"] = (3, false),
+    // v0.3.14.0 新增：单源情报仅报告转正批 8 条（全部三档仅报告、默认不勾；
+    // 模拟器与 Ollama 早在 v0.3.7.0/.7.9 已有，本批不重复立项）
+    ["app.qianwen.report"] = (3, false), ["app.bcut.cache"] = (3, false),
+    ["app.huya.residue"] = (3, false), ["app.foxit.addon"] = (3, false),
+    ["gpu.nvidia.applogs"] = (3, false), ["dev.crashreportclient.logs"] = (3, false),
+    ["game.wegame.recordings"] = (3, false), ["wechat.radium"] = (3, false),
+    // v0.3.15.0 新增：立项批 5 条（Cursor 一档；QQ音乐 Local/新 Teams/ToDesk/
+    // 虚幻 DDC 二档）＋大体量仅报告 4 件＋Discord Clips（三档仅报告）
+    ["dev.cursor.cache"] = (1, true), ["media.qqmusic.localcache"] = (2, false),
+    ["social.teams.new"] = (2, false), ["app.todesk.logs"] = (2, false),
+    ["dev.unreal.ddc"] = (2, false), ["sys.wsl.vhdx"] = (3, false),
+    ["dev.docker.vhdx"] = (3, false), ["sys.packagecache"] = (3, false),
+    ["dev.vs.packages"] = (3, false), ["social.discord.clips"] = (3, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -2259,11 +2272,14 @@ Console.WriteLine("[v0.3.8.1]");
 // ---- 规则：总数与档位分布（v0.3.8.1 立 159 = 80/71/8；v0.3.8.4 录屏报告批
 // 全进三档后同步为 166 = 一档 80 / 二档 71 / 三档 15；v0.3.8.5 路径情报批
 // （16 一档＋12 二档＋4 三档）后同步为 198 = 一档 96 / 二档 83 / 三档 19；
-// v0.3.9.0 被遗忘的压缩包进三档后同步为 199 = 一档 96 / 二档 83 / 三档 20） ----
-Check("rules-tier-dist-199", rules.Count == 199
-    && rules.Count(r => r.Tier == Tier.One) == 96
-    && rules.Count(r => r.Tier == Tier.Two) == 83
-    && rules.Count(r => r.Tier == Tier.Three) == 20,
+// v0.3.9.0 被遗忘的压缩包进三档后同步为 199 = 一档 96 / 二档 83 / 三档 20；
+// v0.3.14.0 单源情报仅报告转正批 8 条全进三档后同步为 207 = 96 / 83 / 28；
+// v0.3.15.0 立项批 5 条（一档 1＋二档 4）＋仅报告 5 条全进三档后同步为
+// 217 = 97 / 87 / 33） ----
+Check("rules-tier-dist-217", rules.Count == 217
+    && rules.Count(r => r.Tier == Tier.One) == 97
+    && rules.Count(r => r.Tier == Tier.Two) == 87
+    && rules.Count(r => r.Tier == Tier.Three) == 33,
     $"total={rules.Count} t1={rules.Count(r => r.Tier == Tier.One)} t2={rules.Count(r => r.Tier == Tier.Two)} t3={rules.Count(r => r.Tier == Tier.Three)}");
 
 // ---- 新规则形状与边界 ----
@@ -2853,6 +2869,115 @@ Check("archives-system-drive-only", arcDOnly.Count == 0 && arcDBlack == 0 && arc
 var (arcRootD, _, _) = SpecialJudges.SelectForgottenArchives(arcEntries, arcNow, arcProg, @"D:\");
 Check("archives-root-follows-param", arcRootD.Count == 2 && arcRootD.All(h => h.FullPath.StartsWith("D:")),
     $"n={arcRootD.Count}");
+
+// ============ 20. v0.3.14.0：单源情报仅报告转正批（8 条三档） + ComfyUI 补入 ============
+Console.WriteLine("[v0.3.14.0 Report-Only Intel]");
+// ---- 8 条新规则形状：三档 + Special 对位 + 零路径目标 + 默认不勾
+// （删除入口从数据层就不存在，与历批仅报告规则同一口径） ----
+var report14 = new Dictionary<string, string>
+{
+    ["app.qianwen.report"] = "qianwen-report",
+    ["app.bcut.cache"] = "bcut-report",
+    ["app.huya.residue"] = "huya-report",
+    ["app.foxit.addon"] = "foxit-addon-report",
+    ["gpu.nvidia.applogs"] = "nvidia-applogs-report",
+    ["dev.crashreportclient.logs"] = "crashreportclient-report",
+    ["game.wegame.recordings"] = "wegame-recordings-report",
+    ["wechat.radium"] = "wechat-radium-report",
+};
+foreach (var (id, special) in report14)
+{
+    var r = rules.First(x => x.Id == id);
+    Check($"report14-{id}-shape", r.Tier == Tier.Three && r.Special == special && r.Targets.Count == 0 && !r.DefaultChecked);
+}
+// 千问根目录是禁区（登录态/对话）：候选只许含更新器目录与点名的缓存
+// 子目录，tongyi 根与 Local Storage/IndexedDB 一律不许出现
+var qwCands = SpecialJudges.QianwenReportCandidates(@"C:\Users\x\AppData\Roaming", @"C:\Users\x\AppData\Local");
+Check("qianwen-candidates-count", qwCands.Count == 5, $"n={qwCands.Count}");
+Check("qianwen-candidates-no-root", qwCands.All(c => !c.Dir.Equals(@"C:\Users\x\AppData\Roaming\tongyi", StringComparison.OrdinalIgnoreCase)
+    && !c.Dir.Contains("Local Storage") && !c.Dir.Contains("IndexedDB"))
+    && qwCands.Any(c => c.Dir.EndsWith(@"tongyi-desktop-updater"))
+    && qwCands.Any(c => c.Dir.EndsWith(@"tongyi\Cache")));
+// Dawn/虎牙目录名判定：只认前缀
+Check("dawn-name-gate", SpecialJudges.IsDawnCacheDirName("DawnCache") && SpecialJudges.IsDawnCacheDirName("DawnWebGPUCache")
+    && !SpecialJudges.IsDawnCacheDirName("Cache") && !SpecialJudges.IsDawnCacheDirName("") && !SpecialJudges.IsDawnCacheDirName(null));
+Check("huya-name-gate", SpecialJudges.IsHuyaDirName("huya") && SpecialJudges.IsHuyaDirName("HuyaLive")
+    && !SpecialJudges.IsHuyaDirName("myhuya") && !SpecialJudges.IsHuyaDirName("") && !SpecialJudges.IsHuyaDirName(null));
+// ComfyUI 候选：安装位置补 \models（已是 models 不重复补）、空位置跳过、
+// 用户目录约定克隆位兜底
+var comfyCands = SpecialJudges.ComfyUiModelDirCandidates(
+    new[] { @"D:\ComfyUI_windows_portable\ComfyUI", "", @"E:\foo\models" }, @"C:\Users\x");
+Check("comfyui-candidates", comfyCands.Count == 3
+    && comfyCands.Any(c => c.Dir == @"D:\ComfyUI_windows_portable\ComfyUI\models")
+    && comfyCands.Any(c => c.Dir == @"E:\foo\models")
+    && comfyCands.Any(c => c.Dir == @"C:\Users\x\ComfyUI\models"),
+    $"n={comfyCands.Count}");
+// ai.models.storage 已补 ComfyUI 口径
+var aiStorage = rules.First(r => r.Id == "ai.models.storage");
+Check("ai-storage-comfyui", aiStorage.Description.Contains("ComfyUI") && aiStorage.DescriptionEn.Contains("ComfyUI"));
+
+// ============ 21. v0.3.15.0：立项批 5 条 + 大体量仅报告 4 件 + Discord Clips ============
+Console.WriteLine("[v0.3.15.0 Rule Batch R2]");
+// ---- 仅报告 5 条形状：三档 + Special 对位 + 零路径目标 + 默认不勾
+// （删除入口从数据层就不存在，与历批仅报告规则同一口径） ----
+var report15 = new Dictionary<string, string>
+{
+    ["sys.wsl.vhdx"] = "wsl-vhdx-report",
+    ["dev.docker.vhdx"] = "docker-vhdx-report",
+    ["sys.packagecache"] = "packagecache-report",
+    ["dev.vs.packages"] = "vs-packages-report",
+    ["social.discord.clips"] = "discord-clips-report",
+};
+foreach (var (id, special) in report15)
+{
+    var r = rules.First(x => x.Id == id);
+    Check($"report15-{id}-shape", r.Tier == Tier.Three && r.Special == special && r.Targets.Count == 0 && !r.DefaultChecked);
+}
+// ---- Cursor：一档 6 个点名缓存子目录，User 目录（设置/聊天）绝不入选 ----
+var cursorRule = rules.First(r => r.Id == "dev.cursor.cache");
+Check("cursor-shape", cursorRule.Tier == Tier.One && cursorRule.DefaultChecked
+    && cursorRule.Targets.Count == 6
+    && cursorRule.Targets.All(t => t.Root == @"%AppData%\Cursor")
+    && cursorRule.SkipIfProcessRunning.Contains("Cursor.exe"));
+Check("cursor-no-user-dir", cursorRule.Targets.All(t =>
+    new[] { "Cache", "Code Cache", "GPUCache", "CachedData", "CachedExtensionVSIXs", "logs" }.Contains(t.Sub)
+    && !t.Sub.Contains("User")));
+// ---- QQ音乐 Local 侧：二档，只收 Cache 与 Log 两个子目录 ----
+var qqmLocal = rules.First(r => r.Id == "media.qqmusic.localcache");
+Check("qqmusic-local-shape", qqmLocal.Tier == Tier.Two && !qqmLocal.DefaultChecked
+    && qqmLocal.Targets.Count == 2
+    && qqmLocal.Targets.All(t => t.Root == @"%LocalAppData%\Tencent\QQMusic")
+    && qqmLocal.Targets.Select(t => t.Sub).OrderBy(s => s).SequenceEqual(new[] { "Cache", "Log" }));
+// ---- 新版 Teams：二档，只许 EBWebView 下的缓存类子目录＋logs/tmp，
+// 登录态（Cookie/Local Storage）与 EBWebView 整根绝不入选 ----
+var teamsNew = rules.First(r => r.Id == "social.teams.new");
+Check("teamsnew-shape", teamsNew.Tier == Tier.Two && !teamsNew.DefaultChecked
+    && teamsNew.Targets.Count == 5
+    && teamsNew.Targets.All(t => t.Root.EndsWith(@"LocalCache\Microsoft\MSTeams"))
+    && teamsNew.SkipIfProcessRunning.Contains("ms-teams.exe"));
+Check("teamsnew-no-login-state", teamsNew.Targets.All(t =>
+    new[] { @"EBWebView\*\Cache", @"EBWebView\*\Code Cache", @"EBWebView\*\GPUCache", "logs", "tmp" }.Contains(t.Sub)
+    && !t.Sub.Contains("Local Storage") && !t.Sub.Contains("Cookies") && !t.Sub.Contains("Network")));
+// ---- ToDesk 日志：二档 3 落点（PF x86/PF/Local），PF 侧需管理员 ----
+var todeskRule = rules.First(r => r.Id == "app.todesk.logs");
+Check("todesk-shape", todeskRule.Tier == Tier.Two && !todeskRule.DefaultChecked && todeskRule.NeedsAdmin
+    && todeskRule.Targets.Count == 3 && todeskRule.Targets.All(t => t.Sub == "Logs")
+    && todeskRule.Targets.Any(t => t.Root == @"%ProgramFiles(x86)%\ToDesk")
+    && todeskRule.Targets.Any(t => t.Root == @"%LocalAppData%\ToDesk"));
+// ---- 虚幻 DDC：二档，只收 DerivedDataCache 与 Zen ----
+var unrealDdc = rules.First(r => r.Id == "dev.unreal.ddc");
+Check("unreal-ddc-shape", unrealDdc.Tier == Tier.Two && !unrealDdc.DefaultChecked
+    && unrealDdc.Targets.Count == 2
+    && unrealDdc.Targets.All(t => t.Root == @"%LocalAppData%\UnrealEngine\Common")
+    && unrealDdc.Targets.Select(t => t.Sub).OrderBy(s => s).SequenceEqual(new[] { "DerivedDataCache", "Zen" }));
+// ---- VS Code 补 Insiders：目标 6 → 12，Insiders 根同名子目录一套，
+// User/workspaceStorage 不随之放大（仍只限原 6 个点名子目录） ----
+var vscodeRule = rules.First(r => r.Id == "dev.vscode.cache");
+Check("vscode-insiders", vscodeRule.Targets.Count == 12
+    && vscodeRule.Targets.Count(t => t.Root == @"%AppData%\Code - Insiders") == 6
+    && vscodeRule.Targets.Where(t => t.Root == @"%AppData%\Code - Insiders").Select(t => t.Sub)
+        .OrderBy(s => s).SequenceEqual(vscodeRule.Targets.Where(t => t.Root == @"%AppData%\Code").Select(t => t.Sub).OrderBy(s => s))
+    && vscodeRule.Description.Contains("Insiders"));
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
