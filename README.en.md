@@ -117,7 +117,8 @@ jiqing/
 | Settings & history | `CDiskCleanerData\` next to the program (falls back to `%LocalAppData%\CDiskCleaner\` when that folder is not writable) |
 | Quarantine | By default `CDiskCleanerQuarantine\` at the root of the first non-system drive (e.g. `D:\CDiskCleanerQuarantine`); location, retention days, and size cap are all adjustable in Settings |
 | AI API key | Stored only on this machine, encrypted with DPAPI |
-| Network activity | Only two things: a silent once-at-startup check of this repository's Releases for a newer version, and — only when you actively use the AI features — requests to the endpoint you filled in yourself. No telemetry, no account, no uploads of your data |
+| Network activity | Three things, all out in the open: a silent once-at-startup check of this repository's Releases for a newer version; requests to the endpoint you filled in yourself, only when you actively use the AI features; and the in-app feedback, only when you press Send yourself, carrying exactly what the preview showed. No telemetry, no account, and nothing else is ever uploaded |
+| In-app feedback | Only sent when you press "Send" in the app yourself — and you see the full content before it goes. It contains only: the JiQing version, your Windows version, summary figures from the latest scan/cleanup, the tail of the diagnostic log (with your Windows user name removed), plus a line you may add yourself. Nothing is ever uploaded automatically |
 
 Delete the data folder and the quarantine folder above to remove everything the app leaves behind; the program itself is unzip-and-run, with no installation residue.
 
@@ -125,7 +126,7 @@ Delete the data folder and the quarantine folder above to remove everything the 
 
 ## Reporting issues
 
-If something goes wrong, open an issue via [Issues](https://github.com/xiyanwanjiaa/jiqing/issues) using the template. If there is a startup-crash.log in the app folder, attach it too — it saves a lot of back-and-forth.
+If something goes wrong, the easiest way is the in-app feedback on the About page (no account needed, and you see everything before sending); you can also open an issue via [Issues](https://github.com/xiyanwanjiaa/jiqing/issues) using the template. If there is a startup-crash.log in the app folder, attach it too — it saves a lot of back-and-forth.
 
 ## Acknowledgements
 

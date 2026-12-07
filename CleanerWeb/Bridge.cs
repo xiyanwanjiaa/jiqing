@@ -190,6 +190,8 @@ public sealed class Bridge
         "app.stage" => StageLog(p),
         "app.openUrl" => OpenExternalUrl(p),
         "app.dismissUpdate" => UpdateService.Dismiss(PS(p, "tag")),
+        "feedback.preview" => FeedbackService.Preview(PS(p, "note")),
+        "feedback.send" => await FeedbackService.SendAsync(PS(p, "note")),
         "app.getHome" => GetHome(),
         "app.relaunchAdmin" => RelaunchAdmin(),
         "window.minimize" => WindowOp(() => Ui(() => _form.WindowState = FormWindowState.Minimized)),

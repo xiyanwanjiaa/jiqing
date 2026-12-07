@@ -122,7 +122,7 @@ function showMenu(x, y, items) {
 const S = {
   init: null, home: null, cards: [], checked: new Set(), shaderSel: {},
   scanning: false, cleaning: false, view: 'home', report: null,
-  theme: { family: 'navy', mode: 'dark', systemDark: false },
+  theme: { family: 'forestdew', mode: 'light', systemDark: false },
   // 内置 AI（v0.3.0）：ai＝配置状态；uf＝用户文件区数据，ufChecked＝本次勾选，
   // ufText＝AI 讲解原文（解锁后保留展示，看着讲解挑文件）
   ai: null, uf: null, ufChecked: new Set(), ufText: '',
@@ -1521,7 +1521,7 @@ async function renderSettings() {
   <div class="set-savebar"><button class="btn primary" id="sSave">${L('保存设置','Save settings')}</button><button class="btn small" id="sMigCancel" style="display:none">${L('取消搬迁','Cancel move')}</button><span class="hint" id="sMsg"></span></div>
   </div>`;
   // 进设置页先以宿主回读刷新主题状态（老版本/WPF 版可能刚改过同一份设置）
-  S.theme = { family: s.themeFamily || 'navy', mode: s.themeMode || 'dark', systemDark: !!s.systemDark };
+  S.theme = { family: s.themeFamily || 'forestdew', mode: s.themeMode || 'light', systemDark: !!s.systemDark };
   // 开关旁的开/关状态字随拨动即时同步（v0.2.2）：状态一眼可见，不靠猜滑块位置。
   $$('.switch input', view).forEach((inp) => {
     const st = inp.closest('.set-row') ? inp.closest('.set-row').querySelector('.sw-state') : null;
@@ -1975,6 +1975,9 @@ async function loadCamBox(noAdmin, ep) {
 // v0.3.8.2 起另有启动一次性轻量检查：有新版时本页按钮旁标「有新版」、
 // 首页挂一行可关的提示；下载永远是点按钮去发布页手动完成，不自动下载。
 const RELEASE_NOTES = [
+  ['v0.3.11.0', '新增「一键反馈」：在「关于」页点开，不用注册 GitHub、不用开浏览器，就能把问题直接发到项目的问题区。发送前会把全部内容先给你看一遍——只有极清版本、Windows 版本、最近一次扫描/清理的汇总数字、诊断日志尾部（已去掉你的 Windows 用户名），外加你自愿填的一句话；你不亲手点「确认发送」，它一个字都不往外发，没有任何自动上传。发送经项目自己的中继转发，失败会明说原因、可以重试。规则仍是 199 条。', 'New: in-app feedback. From the About page you can now send a problem straight to the project’s issue tracker — no GitHub account, no browser. Before anything is sent you see the full content first: only the JiQing version, your Windows version, summary figures from the latest scan/cleanup, the tail of the diagnostic log (with your Windows user name removed), plus a line you may add yourself. Nothing leaves your PC until you press Send yourself; there is no automatic upload of any kind. Sending goes through the project’s own relay; if it fails, it says why in plain words and you can retry. Still 199 rules.'],
+  ['v0.3.10.3', '这一版没动功能，就是给分发包减肥：随包字体从三件减到两件（去掉用得最少的那个字重），包从 18.3 MB 瘦到约 12.6 MB，下载快不少。界面上只有分析表头字的粗细跟其他标题看齐了；另外「已跳过」下面的注意提示行改回了橙色（徽标还是蓝灰）；新装第一次打开默认是「林露」浅色，老用户已存的配色不变。其他一切照旧。规则仍是 199 条。', 'No feature changes — this one puts the package on a diet: the bundled font drops from three weights to two (the least-used weight goes), shrinking the package from 18.3 MB to about 12.6 MB, so downloads are noticeably quicker. The only visible touches are the analysis table header now matching the weight of the other headings, and the note line under skipped items going back to orange (the badge stays slate blue). Fresh installs now open in the light Forest Dew scheme by default; saved colour choices are untouched. Everything else is unchanged. Still 199 rules.'],
+  ['v0.3.10.2', '就一处小改：「已跳过 · 程序正在运行」的徽标换成蓝灰了——原先的实心橙太扎眼，现在是淡蓝灰底、深蓝灰粗字，下面的提示行也跟着换成蓝灰，跟整体配色顺多了。跟「需确认」（暖黄底）还是分得清，不会看混。其他一切不动。规则仍是 199 条。', 'One small change: the "Skipped · program is running" badge is now blue-grey — the solid orange was too loud, so it gets a pale blue-grey background with deep blue-grey bold text, and the note line under it follows suit, sitting much better with the overall palette. It still reads apart from "Needs confirmation" (warm yellow), so the two cannot be mixed up. Nothing else changes. Still 199 rules.'],
   ['v0.3.10.1', '小修一版，专治看串行：QQ 专项的四行现在各有各的颜色——缓存是蓝灰、聊天图片/视频是玫红、群图片/视频/文档是青绿、接收文件是紫色，标题和行首小竖条同色，扫一眼就分得清是哪一行，免得把个人聊天图片看成群文件误勾。聊天图片/视频给的是最醒目的玫红，因为它最不能误点。微信专项的缓存、聊天图片/视频、接收文件也同法同色。上一版的「已跳过」橙色徽标保留不动。规则仍是 199 条。', 'A small corrective release against look-alike rows: the four QQ rows now each carry their own colour — cache in slate blue-grey, chat images/videos in rose red, group images/videos/files in teal green, received files in violet — on both the title and a small bar at the left of the row, so each row is identifiable at a glance and personal chat images cannot be mistaken for group files and ticked by accident. Chat images/videos get the loudest colour, rose red, because they are the one row that must never be ticked by mistake. For WeChat, the cache, chat images/videos and received files use the same colours for the same meanings. The orange "Skipped" badge from the previous release stays as it was. Still 199 rules.'],
   ['v0.3.10.0', 'QQ群图片/视频/文档也能按日期清了：全部删除、仅删 30 天前（默认）、按月勾选，和着色器缓存同一套——只想清老群文件时不用再整包删。个人聊天图片和接收文件这次不动。「已跳过 · 程序正在运行」的徽标和提示行改成醒目的橙色，跟「需确认」一眼分得开，免得把同名的几行看串。配色新增四套（参考 Suwayomi 的预设主题）：雾蓝、薰衣草、林露、玫瑰金，原来的藏青保留。新装默认改为浅色；已经装过的，你存过的深浅选择一点不动。免责声明改口语版。规则仍是 199 条。', 'QQ group images/videos/files can now be cleaned by date — delete all, only files older than 30 days (default), or pick months — the same system as shader caches, so old group files no longer need an all-or-nothing wipe. Personal chat images and received files are not included this time. The "Skipped · program is running" badge and note are now a bold orange, clearly apart from "Needs confirmation", so look-alike rows are harder to mix up. Four new colour schemes adapted from Suwayomi presets: Suwayomi blue, Lavender, Forest Dew and Rosegold; Navy stays. Fresh installs now start in the light theme; if you already use JiQing, your saved light/dark choice is untouched. The disclaimer is reworded in plain language. Still 199 rules.'],
   ['v0.3.9.1', '修复「被遗忘的压缩包」误扫其他盘：这一项原先会把所有盘都扫一遍，多盘机器上既慢，又会把别的盘上的大压缩包也报出来（真机见过报到 800 多 GB）。现在只扫系统盘，其他盘一律不碰。规则仍是 199 条。', 'Fix: "Forgotten archives" used to sweep every drive — slow on multi-drive machines, and it reported big archives sitting on other drives (over 800 GB seen on a real machine). It now scans the system drive only and leaves the other drives alone. Still 199 rules.'],
@@ -1982,9 +1985,6 @@ const RELEASE_NOTES = [
   ['v0.3.8.6', '隔离区能搬家了：在设置里改隔离区位置时，旧位置还有隔离文件会先问你——一起搬过去，还是只改位置不搬。搬的口径：同一个盘直接改名（瞬时）；跨盘逐个文件复制，再按隔离清单里记的哈希逐个校验，全对上了才删旧的、才切换；有一个对不上就整批停下、什么都不动、设置也不改。只改位置不搬的，旧文件留在旧位置，设置页和隔离区页会一直写明它们在哪，不会让你以为文件丢了。设置里另加了「恢复默认」按钮，一键把位置填回系统自动选的那个。搬迁全程有进度，搬的时候不能同时清理。规则仍是 198 条。', 'The quarantine can move house: when you change its location in Settings and the old location still holds quarantined files, you are asked first — move everything over, or just change the location. Moving: same drive = instant rename; across drives = copy file by file, verify each against the hashes in the quarantine manifest, and only then delete the old copies and switch; one mismatch stops the whole move and changes nothing. If you only change the location, old files stay put and both Settings and the Quarantine page keep saying where they are. Settings also gains a Restore default button for the location. Progress is shown throughout, and cleaning is blocked during a move. Still 198 rules.'],
   ['v0.3.8.5', '规则涨到 198 条：新增一批小众浏览器（2345/UC/搜狗/Arc/Helium/Zen 与 Floorp 等 Gecko 系）与 Electron 应用（Codex/Figma/Obsidian/Notion/Postman/Signal 等）的缓存，还有 Playwright/Puppeteer 等开发工具的下载缓存；微信直播版 OBS 的日志并入 OBS 那条。再加 4 条「只报告」：其他 AI 工具的模型目录、腾讯/优酷/爱奇艺的离线下载视频（读客户端自己的下载记录定位你自选的目录，只报大小）、下载目录里躺了 7 天以上的未完成残件、源码项目的构建产物（带 git 闸门：被 git 跟踪的一律不报）。更新检查换了通道：原先问的接口在部分网络下会被限流挡回（403），改走发布页的订阅源，提醒口径不变。顺手两件界面事：空间分析的「目录占用＋占用图」挪到最顶上，对账单紧随其后；目录与文件行换成资源管理器同款系统图标（文件夹就是黄色那个），取不到时回退原来的线条图标。', 'Rules grow to 198: caches for more niche browsers (2345/UC/Sogou/Arc/Helium/Zen, Floorp and other Gecko builds) and Electron apps (Codex/Figma/Obsidian/Notion/Postman/Signal), plus Playwright/Puppeteer download caches; WeChat Live OBS logs merge into the OBS rule. Four new report-only items: other AI tools’ model folders, Tencent/Youku/iQIYI offline downloads (located via each client’s own download records — size only), unfinished downloads sitting 7+ days, and build outputs in source projects (git gate: anything git-tracked is never reported). Update checks switch channels — the old API was rate-limited (403) on some networks, now the release feed is used; the notify-only policy is unchanged. Two UI touches: Space analysis puts folder usage + chart on top with the reconciliation right after; folders and files use Explorer-style system icons (yellow folder), falling back to the line icons.'],
   ['v0.3.8.4', '新增 7 条「只报告」规则（共 166 条），专盯录屏/录像在 C 盘的堆积：Steam 游戏录制、Xbox Game Bar 录像、AMD ReLive 录像、Bandicam 录像、英雄联盟回放与精彩集锦，再加一条全盘兜底——单个 ≥ 1 GB 的大视频文件单独报出来（专项规则已报过的目录不重复计）。录屏都是你的成果，所以这批只报大小、永不给删除入口，报告里写了各自的正道清法。起因是评论区有人发现光 Steam 录屏就占了 30 GB，自己还不知道。', 'Seven new report-only rules (166 total) targeting recordings piling up on C: Steam game recordings, Xbox Game Bar captures, AMD ReLive, Bandicam, League of Legends replays/highlights, plus a drive-wide catch-all reporting any single video file ≥ 1 GB (folders already covered are not double-counted). Recordings are your own work, so these only report size — never a delete entry — and each report names the proper way to clear it. Prompted by a commenter who found 30 GB of Steam recordings they didn’t know about.'],
-  ['v0.3.8.3', '联网搜索加了谷歌：不认识的文件/文件夹右键「联网搜索」，除了百度、必应，现在也能用谷歌搜——有些东西国内搜不到、谷歌能搜到。还是老规矩：只拿文件名去搜，完整路径和用户名绝不带出去。规则仍是 159 条。', 'Online search gains Google: right-click an unknown file/folder → Search online — besides Baidu and Bing you can now search Google, which finds things domestic search misses. Same rule as always: only the file name is searched; full paths and usernames never leave the PC. Still 159 rules.'],
-  ['v0.3.8.2', '新增轻量更新提醒：每次启动时顺手查一次有没有新版（只问咱自己的 GitHub 发布页、只看版本号），有就在首页顶上挂一行小提示，点「查看」用浏览器打开下载页。不强制、不自动下载、不弹窗；把某个版本的提示关掉后，同一版本不再重复提，出了更新的版本才会再提示。查不到网就当没这回事，不报错、也不拖慢启动。规则仍是 159 条。', 'New lightweight update reminder: at startup the app checks once for a newer version (only our own GitHub releases, version number only); if there is one, a small bar appears at the top of Home and View opens the download page in your browser. Never forced, never auto-downloads, never pops up; dismissing a version silences that version only. No network = no message, no error, no slowdown. Still 159 rules.'],
-  ['v0.3.8.1', '补课版：新增 8 条规则（共 159 条）——Dropbox 缓存、TeamViewer 本地缓存、Riot 崩溃报告、Photoshop 缓存与日志、iTunes 缓存库、微软商店状态缓存、Office 遥测缓存、操作中心缓存，全是评论区与开源社区双处对过路径才收的。再把去年 12 月代码审计攒下的老账清了一批：还原隔离文件改成先验哈希再落地（副本坏了先拦住、不往原路径放）；页面文件改设置时认不出的原有条目原样保留，不再被顺手抹掉；清理过程能中途取消了，也不会被重复点出两轮来；空间对比补了统计口径版本提示（旧快照口径不同会明说仅供参考）；设置与隔离清单改成原子写入，写一半断电也不坏账。', 'Catch-up release: 8 new rules (159 total) — Dropbox cache, TeamViewer local cache, Riot crash reports, Photoshop cache & logs, iTunes cache library, Microsoft Store state cache, Office telemetry cache and Action Center cache, each path cross-checked in both user comments and open-source sources. Also clears a backlog from last December’s code audit: restoring quarantined files now verifies hashes before landing (a damaged copy is stopped, never written back); page-file edits preserve unrecognised existing entries instead of wiping them; cleanup can be cancelled mid-run and can’t be started twice; space comparisons warn when an old snapshot used a different counting method; settings and the quarantine manifest are written atomically, so a power cut mid-write can’t corrupt the ledger.'],
 ];
 function renderAbout() {
   const view = $('#view');
@@ -1999,6 +1999,7 @@ function renderAbout() {
     <div class="set-row"><label>${L('制作','Made by')}</label><span>${L('戏言玩家 与 Muse 好大儿 共同制作','Made by Xiyan Wanjia & Muse Haodaer')}</span></div>
     <div class="set-row"><label>${L('项目地址','Project')}</label><button class="link-btn" id="abRepo">github.com/xiyanwanjiaa/jiqing</button></div>
     <div class="set-row"><label>${L('检查更新','Check for updates')}</label><button class="btn small" id="abUpdate">${L('打开最新版发布页','Open the latest release page')}</button><span class="upd-mark" id="abUpdateMark" style="display:${S.update && S.update.hasUpdate ? '' : 'none'}">${L('有新版 ','New version ')}${esc((S.update && S.update.latestTag) || '')}</span><span class="hint" id="abUrlMsg">${L('点一下用浏览器打开最新版发布页；启动时程序会顺手查一次有没有新版，只提醒，不自动下载。','Click to open the latest release page in your browser; at startup the app checks once for a newer version — it only notifies, never downloads automatically.')}</span></div>
+    <div class="set-row"><label>${L('问题反馈','Report a problem')}</label><button class="btn small" id="abFeedback">${L('一键反馈','Send feedback')}</button><span class="hint">${L('不用注册 GitHub、不用开浏览器：点开先看清会发送哪些内容，确认后在软件里直接发到项目的问题区。只在你亲手点发送时才联网。','No GitHub account, no browser needed: see exactly what will be sent first, then send it right from the app to the project’s issue tracker. It only goes online when you press Send yourself.')}</span></div>
     <div class="set-row"><label>${L('开源协议','License')}</label><span>${L('GPLv3（GNU 通用公共许可证第 3 版）','GPLv3 (GNU General Public License v3)')}</span></div>
     <div class="set-row"><label>${L('运行前置','Requirements')}</label><span class="hint">${L('需要 .NET 8 桌面运行时（框架依赖发布）；缺失时双击会有系统提示，照提示去微软官网装一次即可。','Requires the .NET 8 desktop runtime (framework-dependent build); if it is missing, Windows will prompt on launch — follow the prompt to install it once from Microsoft.')}</span></div>
   </div>
@@ -2025,6 +2026,91 @@ function renderAbout() {
   };
   const repo = $('#abRepo'); if (repo) repo.onclick = () => open('https://github.com/xiyanwanjiaa/jiqing');
   const upd = $('#abUpdate'); if (upd) upd.onclick = () => open('https://github.com/xiyanwanjiaa/jiqing/releases/latest');
+  const fb = $('#abFeedback'); if (fb) fb.onclick = () => openFeedback();
+}
+
+// 一键反馈弹窗（v0.3.11.0）：点开先看全「将要发送的全部内容」→ 可选填
+// 一句话（填了预览实时跟着变）→ 亲手点发送。失败在弹窗内明示并可重试，
+// 绝不静默关窗假装成功。发送走 feedback.send → 宿主 FeedbackService →
+// 中继 Worker → GitHub Issue；成功给出 Issue 地址（走 app.openUrl）。
+function openFeedback() {
+  const root = $('#modalRoot');
+  root.innerHTML = `
+  <div class="modal-mask">
+  <div class="modal wide">
+  <div class="modal-h">${esc(L('一键反馈', 'Send feedback'))}</div>
+  <div class="modal-b plain">
+  <div style="color:var(--muted);margin-bottom:7px">${esc(L('下面就是将要发送的全部内容，先看清再发。发送后会出现在项目的 GitHub 问题区，作者会看。', 'Everything that will be sent is shown below — read it first. It will appear in the project’s GitHub issues, where the author will see it.'))}</div>
+  <textarea id="fbNote" class="fb-note" maxlength="500" placeholder="${esc(L('想补充一句：哪里不对、你当时在做什么（可不填）', 'Add a line if you like: what went wrong, what you were doing (optional)'))}"></textarea>
+  <div class="fb-sec">${esc(L('将要发送的内容', 'What will be sent'))}</div>
+  <pre class="fb-preview" id="fbPreview">${esc(L('正在组装…', 'Preparing…'))}</pre>
+  <div class="fb-err" id="fbErr" style="display:none"></div>
+  </div>
+  <div class="modal-f">
+  <button class="btn" data-act="cancel">${esc(L('取消', 'Cancel'))}</button>
+  <button class="btn primary" data-act="send">${esc(L('确认发送', 'Send'))}</button>
+  </div>
+  </div>
+  </div>`;
+  const noteEl = $('#fbNote', root);
+  const prevEl = $('#fbPreview', root);
+  const errEl = $('#fbErr', root);
+  const sendBtn = $('[data-act="send"]', root);
+  const close = () => { root.innerHTML = ''; };
+  $('[data-act="cancel"]', root).onclick = close;
+  $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(); });
+
+  // 预览：进弹窗先组装一次；改了补充句就重新组装，保证所见即所发。
+  let previewSeq = 0;
+  const refreshPreview = async () => {
+    const seq = ++previewSeq;
+    try {
+      const r = await B.call('feedback.preview', { note: noteEl.value });
+      if (seq !== previewSeq || !document.body.contains(prevEl)) return;
+      prevEl.textContent = (r && r.body) || '';
+    } catch (e) {
+      if (seq !== previewSeq) return;
+      prevEl.textContent = L('组装失败：', 'Could not prepare the preview: ') + ((e && e.message) || e);
+    }
+  };
+  let debounce = null;
+  noteEl.addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(refreshPreview, 400); });
+  refreshPreview();
+
+  sendBtn.onclick = async () => {
+    errEl.style.display = 'none';
+    sendBtn.disabled = true;
+    sendBtn.textContent = L('发送中…', 'Sending…');
+    try {
+      const r = await B.call('feedback.send', { note: noteEl.value });
+      if (r && r.ok) {
+        // 成功态留在弹窗里明示，给出 Issue 地址（点开走 app.openUrl 白名单）
+        root.innerHTML = `
+  <div class="modal-mask">
+  <div class="modal">
+  <div class="modal-h">${esc(L('反馈已发送', 'Feedback sent'))}</div>
+  <div class="modal-b">${esc(L('谢谢，已经发到项目的问题区了，作者会看。', 'Thanks — it has been posted to the project’s issue tracker, and the author will see it.'))}</div>
+  <div class="modal-f">
+  ${r.issueUrl ? `<button class="btn" data-act="open">${esc(L('打开这条反馈', 'Open this feedback'))}</button>` : ''}
+  <button class="btn primary" data-act="ok">${esc(L('知道了', 'Got it'))}</button>
+  </div>
+  </div>
+  </div>`;
+        $('[data-act="ok"]', root).onclick = close;
+        const openBtn = $('[data-act="open"]', root);
+        if (openBtn) openBtn.onclick = async () => { try { await B.call('app.openUrl', { url: r.issueUrl }); } catch (_) {} };
+        return;
+      }
+      // 后端回的失败（ok=false）：把人话错误亮在弹窗里，可直接重试
+      errEl.textContent = (r && r.error) || L('发送失败，可以重试。', 'Sending failed — you can retry.');
+      errEl.style.display = '';
+    } catch (e) {
+      errEl.textContent = ((e && e.message) || L('发送失败，可以重试。', 'Sending failed — you can retry.'));
+      errEl.style.display = '';
+    }
+    sendBtn.disabled = false;
+    sendBtn.textContent = L('重试发送', 'Retry sending');
+  };
 }
 
 // ---------------- 启动 ----------------
@@ -2060,7 +2146,7 @@ async function boot() {
     // window 上供空间分析页进页同步直填——不依赖任何异步桥接往返。
     window.SysInitDrives = { drives: S.init.drives || [], defaultDrive: S.init.defaultDrive || null };
     S.theme = {
-      family: S.init.themeFamily || 'navy',
+      family: S.init.themeFamily || 'forestdew',
       mode: S.init.themeMode || (S.init.darkTheme ? 'dark' : 'light'),
       systemDark: !!S.init.systemDark
     };

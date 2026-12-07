@@ -24,10 +24,13 @@ public sealed class AppSettings
     // 写过——归一化时按 DarkTheme 推导（见 WebState.ThemeModeNormalized），不丢老用户
     // 原来的深/浅选择。DarkTheme 字段保留并在每次保存主题时同步为「当前实际生效的
     // 深/浅」，WPF 版读到的仍是用户眼睛看到的明暗。
-    /// <summary>配色家族：navy 藏青（默认）/ ink 墨绿 / graphite 石墨 / wine 酒红；
+    /// <summary>配色家族：navy 藏青 / ink 墨绿 / graphite 石墨 / wine 酒红；
     /// v0.3.10.0 增四套 Suwayomi 参考配色：suwayomi 雾蓝 / lavender 薰衣草 /
-    /// forestdew 林露 / rosegold 玫瑰金（色值出处见 app.css 主题段注释）。</summary>
-    public string ThemeFamily { get; set; } = "navy";
+    /// forestdew 林露 / rosegold 玫瑰金（色值出处见 app.css 主题段注释）。
+    /// 默认值只在「从未保存过设置」时生效：v0.3.10.3 起新装默认林露；
+    /// 老文件没有这个字段的（WPF 时代）由 LoadSettings 钉回 navy（他们眼里
+    /// 一直是藏青），已存了家族的老用户反序列化原样读入、零影响。</summary>
+    public string ThemeFamily { get; set; } = "forestdew";
     /// <summary>明暗模式：dark / light / system（跟随 Windows）。空串＝未写过，按 DarkTheme 推导。</summary>
     public string ThemeMode { get; set; } = "";
     /// <summary>提权策略：ask（每次先问）/ auto（自动以管理员身份重启）/ never（不用管理员权限）。
@@ -100,7 +103,8 @@ public static class WebState
     public static readonly string[] ThemeFamilies =
         { "navy", "ink", "graphite", "wine", "suwayomi", "lavender", "forestdew", "rosegold" };
 
-    /// <summary>配色家族归一化：未知值一律回落默认藏青 navy。</summary>
+    /// <summary>配色家族归一化：未知值一律回落藏青 navy（新装默认林露只走
+    /// AppSettings 默认值与 LoadSettings 的老文件口径，不经这里）。</summary>
     public static string ThemeFamilyNormalized =>
         Array.IndexOf(ThemeFamilies, Settings.ThemeFamily) >= 0 ? Settings.ThemeFamily : "navy";
 
@@ -286,7 +290,18 @@ public static class WebState
         try
         {
             if (File.Exists(SettingsPath))
-                Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath)) ?? new AppSettings();
+            {
+                var raw = File.ReadAllText(SettingsPath);
+                Settings = JsonSerializer.Deserialize<AppSettings>(raw) ?? new AppSettings();
+                // 老文件（WPF 时代）没有 ThemeFamily 字段：他们实际生效的一直是
+                // 藏青，不许被 v0.3.10.3 的新装默认值（林露）顺手换掉——文件里
+                // 没写这个键就钉回 navy。文件缺失/损坏走 new AppSettings()，
+                // 那才是真·没存过设置，按新装默认 forestdew。
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    !doc.RootElement.TryGetProperty("ThemeFamily", out _))
+                    Settings.ThemeFamily = "navy";
+            }
         }
         catch { Settings = new AppSettings(); }
     }
