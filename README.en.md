@@ -25,7 +25,7 @@ Jiqing is a drive-C cleanup tool for Windows. Before cleaning anything, it spell
 
 | Home | Residue detection |
 | --- | --- |
-| ![Home](docs/screenshots/home.png) | ![Residue detection](docs/screenshots/residue.png) |
+| ![Home](docs/img/home.png) | ![Residue detection](docs/img/residue.png) |
 
 > Screenshots are illustrative mock-ups — no real user data. The app UI switches between English and 中文 in Settings.
 

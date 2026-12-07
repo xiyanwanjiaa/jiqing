@@ -26,7 +26,7 @@
 
 | 首页 | 残留识别 |
 | --- | --- |
-| ![首页](docs/screenshots/home.png) | ![残留识别](docs/screenshots/residue.png) |
+| ![首页](docs/img/home.png) | ![残留识别](docs/img/residue.png) |
 
 > 截图为示意模拟图，不含真实用户数据。软件界面支持中文 / English 切换（设置里改）。
 
