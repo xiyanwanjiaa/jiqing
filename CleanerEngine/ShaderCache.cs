@@ -1,10 +1,13 @@
 namespace CleanerEngine;
 
 /// <summary>
-/// 按日期的三种清理模式（v0.3.9.0 为着色器缓存立，用户口径修正；v0.3.10.0
-/// 起 QQ 群文件同享）：全部删除（整树清，与旧行为一致）/ 仅删 30 天前的
-/// 文件（默认——着色器侧是最近玩过的游戏不触发重新编译，群文件侧是只清
-/// 老群文件）/ 按月清理（按文件最后修改时间分桶，用户勾选月份）。判定
+/// 按日期的四种清理模式（v0.3.9.0 为着色器缓存立，用户口径修正；v0.3.10.0
+/// 起 QQ 群文件同享；v0.3.24.0 补第四种「不删除」，用户 15:53 亲点——想
+/// 单独清图片或视频时，把另一边设成不删除即可）：全部删除（整树清，与
+/// 旧行为一致）/ 仅删 30 天前的文件（默认——着色器侧是最近玩过的游戏不
+/// 触发重新编译，群文件侧是只清老群文件）/ 按月清理（按文件最后修改时
+/// 间分桶，用户勾选月份）/ 不删除（整项跳过：过滤结果恒为空，宿主侧
+/// 合计与确认弹窗天然不出现这一项）。判定
 /// 全是纯函数：月份按本地时间归桶（用户眼里的「几月」是本地月份），30 天
 /// 边界按 UTC 时刻算（LastWriteUtc 与 utcNow 同轴）。宿主扫描侧只管把
 /// 文件收齐，选哪种模式由前端传回、宿主在执行前用 Filter 裁剪——扫描
@@ -14,24 +17,33 @@ namespace CleanerEngine;
 public static class ShaderCache
 {
     /// <summary>适用日期三模式的规则（宿主 DTO 与执行过滤共用同一份名单）：
-    /// 着色器五条＋QQ 群图片/视频/文档（v0.3.10.0，用户拍板只上群这一项，
-    /// QQ 个人聊天图片/接收文件与微信各行不在名单内）。</summary>
+    /// 着色器五条＋QQ 群图片/群视频（v0.3.10.0 群项入名单；v0.3.17.0 群内容
+    /// 拆三挡后由 qq.group.images/qq.group.videos 两条继承，群文件/文档转
+    /// 三档仅报告、不给删除入口故不入名单——它的按月分布走报告行呈现）。
+    /// v0.3.18.0 专项大改：QQ 私聊图片/视频（qq.chat.images/qq.chat.videos）
+    /// 与微信聊天图片/视频（wechat.chat.images/wechat.chat.videos）同形态
+    /// 入名单——聊天图视频按月堆积，卡面自带模式下拉＋按月勾选。
+    /// v0.3.21.0：QQ NT 图片/视频（qq.nt.images/qq.nt.videos）同形态入
+    /// 名单——NT 的 nt_data 本就按月分夹（YYYY-MM），与按月模式天然对齐。</summary>
     public static readonly string[] RuleIds =
         { "gpu.nvidia.cache", "gpu.amd.cache", "gpu.intel.cache", "gpu.d3d.cache", "game.steam.shadercache",
-          "qq.group" };
+          "qq.group.images", "qq.group.videos",
+          "qq.chat.images", "qq.chat.videos", "wechat.chat.images", "wechat.chat.videos",
+          "qq.nt.images", "qq.nt.videos" };
 
     public static bool IsShaderRule(string? ruleId) => ruleId != null && RuleIds.Contains(ruleId);
 
     /// <summary>「仅删 30 天前」的年龄门槛（天）。</summary>
     public const int AgeDays = 30;
 
-    public enum Mode { All, Age30, Months }
+    public enum Mode { All, Age30, Months, None }
 
-    /// <summary>模式字符串解析（前端传 all/age30/months；未知值回落默认 Age30，宁可少清）。</summary>
+    /// <summary>模式字符串解析（前端传 all/age30/months/none；未知值回落默认 Age30，宁可少清）。</summary>
     public static Mode ParseMode(string? s) => s switch
     {
         "all" => Mode.All,
         "months" => Mode.Months,
+        "none" => Mode.None,
         _ => Mode.Age30
     };
 
@@ -75,6 +87,8 @@ public static class ShaderCache
         var list = files as List<FileHit> ?? files.ToList();
         switch (mode)
         {
+            case Mode.None:
+                return new List<FileHit>();
             case Mode.All:
                 return new List<FileHit>(list);
             case Mode.Months:

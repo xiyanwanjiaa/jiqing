@@ -83,13 +83,26 @@ public static class CensusService
         {
             long caches = lastScan.Where(i => i.Rule.Group is "应用缓存" or "浏览器" or "显卡缓存").Sum(i => i.TotalSize);
             data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("软件缓存（上次清理扫描合计）", "App caches (total from the last cleanup scan)"), Loc.T("上次扫描结果汇总", "Summed from the last scan"), caches, true));
-            long chat = lastScan.Where(i => i.Rule.Id is "wechat.media" or "wechat.files" or "qq.media" or "qq.files" or "qq.group").Sum(i => i.TotalSize);
-            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("聊天附件（上次清理扫描合计）", "Chat attachments (total from the last cleanup scan)"), Loc.T("上次扫描结果汇总", "Summed from the last scan"), chat, true));
         }
         else
         {
             data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("软件缓存（尚未做过清理扫描，本次未统计）", "App caches (no cleanup scan yet — not counted this time)"), "", 0, false));
-            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("聊天附件（尚未做过清理扫描，本次未统计）", "Chat attachments (no cleanup scan yet — not counted this time)"), "", 0, false));
+        }
+        // B9（v0.3.23.0）：聊天附件改从 LastChatScan 按现行专清族 Id 求和。
+        // 旧实现对 LastScan 按早已改名/退役的 "wechat.media"/"qq.media"/
+        // "qq.group" 求和——且专清族自 v0.3.19.0 起根本不进 LastScan，
+        // 这一项永远是 0 还标着「已统计」，是给 AI 喂的假数。
+        var lastChat = WebState.LastChatScan;
+        if (lastChat.Count > 0)
+        {
+            long chat = lastChat.Where(i => i.Rule.Id is "qq.chat.images" or "qq.chat.videos"
+                or "qq.group.images" or "qq.group.videos" or "qq.nt.images" or "qq.nt.videos"
+                or "wechat.chat.images" or "wechat.chat.videos" or "qq.files" or "wechat.files").Sum(i => i.TotalSize);
+            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("聊天附件（上次专清扫描合计）", "Chat attachments (total from the last QQ/WeChat scan)"), Loc.T("上次专清扫描结果汇总", "Summed from the last QQ/WeChat scan"), chat, true));
+        }
+        else
+        {
+            data.FocusItems.Add(new AiAdvisor.CensusMeasure(Loc.T("聊天附件（尚未做过专清扫描，本次未统计）", "Chat attachments (no QQ/WeChat scan yet — not counted this time)"), "", 0, false));
         }
 
         // ---- 系统大头单列（模板第 7 条，不混进三堆） ----

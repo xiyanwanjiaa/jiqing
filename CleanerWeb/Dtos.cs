@@ -11,6 +11,16 @@ public sealed class FileSampleDto
     public string Icon { get; set; } = "other";
 }
 
+/// <summary>按账号出数的一行（v0.3.18.0）：命中文件按 FileHit.Account 聚合，
+/// 只有存在账号归属时才非空；前端在卡面行与详情里把各账号的大小分开摆。</summary>
+public sealed class AccountDto
+{
+    public string Name { get; set; } = "";
+    public long Bytes { get; set; }
+    public int Count { get; set; }
+    public string SizeText { get; set; } = "";
+}
+
 public sealed class RowDto
 {
     public string RuleId { get; set; } = "";
@@ -42,6 +52,17 @@ public sealed class RowDto
     public bool NoQuarantine { get; set; }
     public List<string> Warnings { get; set; } = new();
     public List<string> ReportLines { get; set; } = new();
+    /// <summary>默认路径不存在（v0.3.17.0）：本规则全部目标目录（含用户添加
+    /// 路径）一个都不存在——详情里明说「默认路径不存在，可能已更改存储
+    /// 位置」，与「没有文件清单」区分开。</summary>
+    public bool PathsMissing { get; set; }
+    /// <summary>用户给本规则添加的替代根目录清单（v0.3.17.0），详情里可看可删。</summary>
+    public List<string> ExtraRoots { get; set; } = new();
+    /// <summary>本规则是否开放手动添加路径（v0.3.17.0）：普通规则与群文件
+    /// 报告项开放；其余 Special 处理器自带落点逻辑，填了不生效，故不开放。</summary>
+    public bool CanAddPath { get; set; }
+    /// <summary>按账号聚合的命中量（v0.3.18.0），字节降序；无账号归属时为空。</summary>
+    public List<AccountDto> Accounts { get; set; } = new();
     public List<FileSampleDto> Files { get; set; } = new();
     /// <summary>日期三模式数据（v0.3.9.0 为着色器立，v0.3.10.0 起含 QQ 群文件）：
     /// 仅 ShaderCache.RuleIds 名单内的规则有值，其余为 null。
@@ -68,6 +89,23 @@ public sealed class ShaderDto
     public int Age30Count { get; set; }
     public long TotalBytes { get; set; }
     public int TotalCount { get; set; }
+    /// <summary>用户上次选定的清理模式（v0.3.18.0 持久化）：all/age30/months；
+    /// 从未选过时为空串，前端回落默认（仅删 30 天前）。</summary>
+    public string SavedMode { get; set; } = "";
+    /// <summary>「按月清理」模式下上次勾选的月份键（yyyy-MM）。</summary>
+    public List<string> SavedMonths { get; set; } = new();
+}
+
+/// <summary>
+/// 专清页三区卡片（v0.3.19.0）：QQ 可清卡、仅报告卡、微信卡分开下发，
+/// 前端按区分区渲染——报告卡与可清卡视觉分开，免得用户把「只报大小」
+/// 的聊天数据库误当成能勾的清理项。卡片本身仍是 CardDto，与首页同构。
+/// </summary>
+public sealed class ChatCardsDto
+{
+    public List<CardDto> QqCards { get; set; } = new();
+    public List<CardDto> ReportCards { get; set; } = new();
+    public List<CardDto> WechatCards { get; set; } = new();
 }
 
 public sealed class CardDto
@@ -92,6 +130,9 @@ public sealed class CardDto
     public bool HasSkipped { get; set; }
     /// <summary>整卡无内容且成员全被跳过时，大字区显示的跳过文案。</summary>
     public string? SkipText { get; set; }
+    /// <summary>卡内各行按账号聚合后的汇总（v0.3.18.0），字节降序；
+    /// 专项卡在卡面把「哪个账号占了多少」直接摆出来。</summary>
+    public List<AccountDto> Accounts { get; set; } = new();
     public List<RowDto> Rows { get; set; } = new();
 }
 
@@ -418,6 +459,26 @@ public sealed class ClinicDto
     public bool CanTryQuarantine { get; set; }
     /// <summary>查到的占用进程名（去重，最多 5 个），前端列出来给用户看。</summary>
     public List<string> Lockers { get; set; } = new();
+}
+
+/// <summary>浏览器 File System 无名占用的身份卡（v0.3.16.0）：全部文案由
+/// 宿主按当前语言现拼（与 AnalysisSession.BrowserIdentityLines 同口径），
+/// 前端只渲染、不判断。注意：没有、也永远不会有删除相关的字段/动作。</summary>
+public sealed class BrowserIdentityDto
+{
+    public bool Found { get; set; }
+    public string Browser { get; set; } = "";
+    public string Profile { get; set; } = "";
+    public string Path { get; set; } = "";
+    public long Size { get; set; }
+    public string SizeText { get; set; } = "";
+    public string LastWriteText { get; set; } = "";
+    public string FormatText { get; set; } = "";
+    public string? ZipFirstEntry { get; set; }
+    public List<string> Origins { get; set; } = new();
+    public string FileSystemTotalText { get; set; } = "";
+    public string Cause { get; set; } = "";
+    public string Guidance { get; set; } = "";
 }
 
 public sealed class TreemapItemDto

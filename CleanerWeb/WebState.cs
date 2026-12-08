@@ -12,6 +12,10 @@ public sealed class AppSettings
     public string QuarantineRoot { get; set; } = "";
     public int RetentionDays { get; set; } = 7;
     public double QuarantineCapGB { get; set; } = 20;
+    /// <summary>隔离区密码锁（v0.3.16.0）：只存 PBKDF2 哈希与盐（Base64），
+    /// 绝不存明文；两字段为空＝锁未开启（默认关）。WPF 版不认识、自动忽略。</summary>
+    public string QuarantineLockSalt { get; set; } = "";
+    public string QuarantineLockHash { get; set; } = "";
     public double TempAgeHours { get; set; } = 48;
     public double LogAgeDays { get; set; } = 30;
     public bool DryRun { get; set; }
@@ -45,6 +49,10 @@ public sealed class AppSettings
     public int WindowX { get; set; }
     public int WindowY { get; set; }
     public bool WindowMaximized { get; set; }
+    /// <summary>专清页进页说明弹窗的「不再提示」（v0.3.22.0，新壳专用）：
+    /// true＝用户在说明窗里勾过不再提示，进专清页不再弹；设置页行为组
+    /// 可重置。WPF 版不认识、反序列化自动忽略。</summary>
+    public bool ChatIntroDismissed { get; set; }
     // 内置 AI（v0.3.0 新增，新壳专用，WPF 版不认识、反序列化自动忽略）：
     // 接口地址与模型名由用户自填（DeepSeek 兼容/OpenAI 格式），不预置 Key、
     // 不代填。API Key 只存 DPAPI（当前用户）加密后的 Base64——明文从不落盘、
@@ -71,6 +79,26 @@ public sealed class AppSettings
     // "zh" 中文（默认）/ "en" English。空串与未知值一律按 zh（Loc.Set 归一化）。
     /// <summary>界面语言："zh" / "en"，默认 zh。</summary>
     public string Language { get; set; } = "zh";
+    // 规则手动添加路径（v0.3.17.0 新增，新壳专用，WPF 版不认识、反序列化自动忽略）：
+    // 规则 Id → 用户添加的「替代根目录」清单（如把 QQ 数据挪到的 D:\Tencent Files）。
+    // 与其余设置同存 settings.json、升级不丢；引擎扫描＝默认路径＋这些根
+    // （替代根展开口径见引擎 ExtraRoots）。未知/已删规则的残留键由扫描侧
+    // 与呈现侧一律忽略，绝不因此崩。
+    /// <summary>每条规则的用户添加路径（替代根目录）。</summary>
+    public Dictionary<string, List<string>> RuleExtraRoots { get; set; } = new();
+    // 日期三模式的按规则记忆（v0.3.18.0 新增，新壳专用，WPF 版不认识、
+    // 反序列化自动忽略）：规则 Id → 上次选定的模式与按月勾选。选过一次
+    // 就记住，免得每次打开卡片都回默认「仅删 30 天前」。
+    /// <summary>每条日期三模式规则的用户选定模式。</summary>
+    public Dictionary<string, ShaderModePref> ShaderModes { get; set; } = new();
+}
+
+/// <summary>一条规则的日期三模式记忆（v0.3.18.0）：Mode＝all/age30/months，
+/// Months＝按月模式下勾选的月份键（yyyy-MM）。</summary>
+public sealed class ShaderModePref
+{
+    public string Mode { get; set; } = "";
+    public List<string> Months { get; set; } = new();
 }
 
 /// <summary>
@@ -86,6 +114,10 @@ public static class WebState
     public static List<CleanRule> Rules { get; private set; } = new();
     public static string RulesSource { get; private set; } = "";
     public static List<ItemScanResult> LastScan { get; set; } = new();
+    /// <summary>QQ/微信专清页的最近一次单独扫描结果（v0.3.19.0）：与首页
+    /// LastScan 完全分开存——专清族不进 LastScan（首页不扫、不计数），
+    /// 首页结果也不进这里；两边各自扫描、各自清理，互不串账。</summary>
+    public static List<ItemScanResult> LastChatScan { get; set; } = new();
     public static CleanReport? LastReport { get; set; }
     public static bool SessionElevationOk { get; set; }
     /// <summary>本次是否由提权重启拉起（命令行带 /elevated）。新壳自有概念（WPF 版无此
@@ -171,6 +203,8 @@ public static class WebState
             {
                 Rules = RuleLoader.Load(Path.Combine(exeDir, "rules.json"), out var src);
                 RulesSource = src;
+                foreach (var rej in RuleLoader.LastExternalRejections)
+                    StartupLog.Stage($"[规则] 外置 rules.json 拒收一条：{rej}");
             }
             catch (Exception ex)
             {
@@ -301,6 +335,28 @@ public static class WebState
                 if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                     !doc.RootElement.TryGetProperty("ThemeFamily", out _))
                     Settings.ThemeFamily = "navy";
+                // v0.3.18.0 专项大改的规则改名迁移：qq.media / wechat.media
+                // 拆成图片/视频两条，旧 Id 名下存过的替代根并入两条新规则，
+                // 不让用户白填。ShaderModes 的旧 Id 不迁移（模式回落默认即可）。
+                bool migrated = false;
+                foreach (var (oldId, newIds) in new[]
+                {
+                    ("qq.media", new[] { "qq.chat.images", "qq.chat.videos" }),
+                    ("wechat.media", new[] { "wechat.chat.images", "wechat.chat.videos" }),
+                })
+                {
+                    if (!Settings.RuleExtraRoots.TryGetValue(oldId, out var roots) || roots.Count == 0) continue;
+                    foreach (var nid in newIds)
+                    {
+                        if (!Settings.RuleExtraRoots.TryGetValue(nid, out var list))
+                            Settings.RuleExtraRoots[nid] = list = new List<string>();
+                        foreach (var r in roots)
+                            if (!list.Contains(r, StringComparer.OrdinalIgnoreCase)) list.Add(r);
+                    }
+                    Settings.RuleExtraRoots.Remove(oldId);
+                    migrated = true;
+                }
+                if (migrated) SaveSettings();
             }
         }
         catch { Settings = new AppSettings(); }
@@ -310,7 +366,10 @@ public static class WebState
     {
         // F22-a（v0.3.8.1）：原子替换（tmp＋Move）——直写中途崩溃会把 settings.json
         // 写坏，读回时整份设置（含 AI Key 密文、隔离区位置）静默回落默认。
-        var tmp = SettingsPath + ".tmp";
+        // B7（v0.3.23.0）：tmp 名带进程内唯一后缀——旧版固定名，两路保存
+        // 并发（设置页保存与主题切换的 fire-and-forget）会撞同一 tmp：
+        // 一方 Move 走后另一方 WriteAllText/Move 抛错，设置静默没存上。
+        var tmp = SettingsPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true }));
         File.Move(tmp, SettingsPath, overwrite: true);
         Quarantine = new QuarantineStore(Settings.QuarantineRoot);

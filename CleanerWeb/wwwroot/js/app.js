@@ -82,6 +82,52 @@ function promptDlg(title, label, initial) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(input.value); if (e.key === 'Escape') close(null); });
   });
 }
+// 密码输入框（v0.3.16.0，隔离区密码锁专用）：promptDlg 的密码版——
+// type=password 不回显，errText 非空时在框下红字显示（输错重试时把宿主
+// 的明确报错带回来，不做惩罚性锁定，取消＝resolve(null)）。
+function passwordDlg(title, label, errText) {
+  return new Promise((resolve) => {
+    const root = $('#modalRoot');
+    root.innerHTML = `
+      <div class="modal-mask">
+        <div class="modal">
+          <div class="modal-h">${icon('warn')}${esc(title)}</div>
+          <div class="modal-b plain"><div style="color:var(--muted);margin-bottom:7px">${esc(label)}</div>
+            <input type="password" id="pwdInput" autocomplete="off">
+            ${errText ? `<div style="color:var(--danger);margin-top:7px">${esc(errText)}</div>` : ''}</div>
+          <div class="modal-f">
+            <button class="btn" data-act="cancel">${L('取消','Cancel')}</button>
+            <button class="btn primary" data-act="ok">${L('确定','OK')}</button>
+          </div>
+        </div>
+      </div>`;
+    const input = $('#pwdInput', root);
+    input.focus();
+    const close = (v) => { root.innerHTML = ''; resolve(v); };
+    $('[data-act="cancel"]', root).onclick = () => close(null);
+    $('[data-act="ok"]', root).onclick = () => close(input.value);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(input.value); if (e.key === 'Escape') close(null); });
+    $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(null); });
+  });
+}
+// 受锁动作的统一过闸（v0.3.16.0）：锁没开（Q_LOCK=false）直通；开了先
+// 问密码、随动作一起发给宿主校验。输错不锁死：把宿主报错带回输入框
+// 再问一次；用户取消＝返回 null，调用方收手不执行。解锁只活在本次
+// 调用里，不留任何免输状态。
+let Q_LOCK = false;
+async function qLockedCall(method, params) {
+  if (!Q_LOCK) return B.call(method, params);
+  let err = '';
+  for (;;) {
+    const pwd = await passwordDlg(L('隔离区密码锁', 'Quarantine password lock'), L('隔离区密码锁已开启：彻底删除、恢复和改隔离区设置要先输密码。输错了不会锁死，再试就行。', 'The quarantine password lock is on: permanent deletion, restore and changing quarantine settings need the password first. A wrong try never locks you out — just try again.'), err);
+    if (pwd == null) return null;
+    try { return await B.call(method, { ...params, password: pwd }); }
+    catch (e) {
+      if (e.message && (e.message.indexOf('密码不对') >= 0 || e.message.indexOf('Wrong password') >= 0)) { err = e.message; continue; }
+      throw e;
+    }
+  }
+}
 // 多选对话框（v0.3.8.6）：buttons = [{id, text, primary?, danger?}]，点哪个
 // resolve 哪个 id；点遮罩/关不掉（没有右上角叉）一律 resolve(null) 当取消。
 // showModal 只有确定/取消两键，隔离区改址这种「搬 / 不搬 / 取消」三选走这里。
@@ -129,7 +175,11 @@ const S = {
   // 残留识别（v0.3.4）：res＝最近一次扫描结果，resChecked＝本次勾选，
   // resText＝AI 讲解原文；解锁口径与用户文件区一致（讲解成功才解锁、关软件失效）
   res: null, resChecked: new Set(), resText: '', resScanning: false, resSending: false, ufSending: false,
-  clinicBusy: false, migrating: false
+  clinicBusy: false, migrating: false,
+  // QQ/微信专清页（v0.3.19.0）：与首页完全分开的一套状态——chatSections 是
+  // 宿主下发的三区卡片（QQ/仅报告/微信），chatCards 是三区拍平（绑定与
+  // 查找用），chatChecked 是本页勾选，chatReport 是本页最近一次清理报告。
+  chatSections: null, chatCards: [], chatChecked: new Set(), chatScanning: false, chatReport: null
 };
 
 // ---------------- 多主题（v0.2.4） ----------------
@@ -227,7 +277,8 @@ function renderAdmin() {
 // 状态源：完成态看 mascotDoneUntil；分析态只认 AnalysisView.isAnalyzing
 // （空间分析页自己的运行信号，绝不拿全盘扫描冒充）；页面态看 S.view；
 // 扫描完成不触发剪刀手。干活态是全应用同一个信号源（v0.3.15.3 盘齐）：
-// S.scanning（首页扫描）/ S.cleaning（首页清理）/ S.resScanning（残留
+// S.scanning（首页扫描）/ S.cleaning（清理，首页与专清共用同一执行段）/
+// S.chatScanning（专清扫描，v0.3.19.0 接入）/ S.resScanning（残留
 // 扫描）/ S.resSending（残留送清理的收集）/ S.ufSending（用户文件送清理
 // 的收集）/ S.clinicBusy（会诊与移入隔离区）/ S.migrating（隔离区搬迁），
 // 每个成员都在自己的置真/置假点顺手调 mascotSync，不另立状态机。
@@ -236,7 +287,7 @@ let mascotDoneUntil = 0;
 function mascotSync() {
   const box = $('.sb-mascot'); if (!box) return;
   const img = $('img', box); if (!img) return;
-  const busy = !!(S.scanning || S.cleaning || S.resScanning || S.resSending || S.ufSending || S.clinicBusy || S.migrating);
+  const busy = !!(S.scanning || S.cleaning || S.chatScanning || S.resScanning || S.resSending || S.ufSending || S.clinicBusy || S.migrating);
   box.classList.toggle('busy', busy);
   const analyzing = !!(window.AnalysisView && AnalysisView.isAnalyzing && AnalysisView.isAnalyzing());
   const want = Date.now() < mascotDoneUntil ? 'img/xiaoji-peace.webp'
@@ -284,6 +335,7 @@ function viewEpoch() { return _viewEpoch; }
 function epochAlive(ep) { return ep === _viewEpoch; }
 
 function switchView(v) {
+  const enteringChat = v === 'chatclean' && S.view !== 'chatclean';
   S.view = v;
   _viewEpoch++;
   mascotSync();   // 页面态（历史页揉眼）随切页进出（v0.3.15.3）
@@ -296,6 +348,7 @@ function switchView(v) {
   const t0 = performance.now();
   const run = () => {
     if (v === 'home') return renderHome();
+    if (v === 'chatclean') return renderChatClean();
     if (v === 'analysis') return window.AnalysisView.render();
     if (v === 'sysspace') return renderSysSpace();
     if (v === 'residue') return renderResidue();
@@ -304,12 +357,31 @@ function switchView(v) {
     if (v === 'history') return renderHistory();
     if (v === 'settings') return renderSettings();
     if (v === 'about') return renderAbout();
+    if (v === 'guide') return renderGuide();
   };
   // 各页内部已有自己的数据错误态；这里兜住渲染期未预期的抛错，统一落错误态＋上报，
   // 不许任何一页因为数据形态意外而静默空白。
   Promise.resolve().then(run).then(() => {
     if (S.view === v && window.B && B.stage) B.stage(`[切页] 完成 ${v} ${Math.round(performance.now() - t0)}ms`);
+    // 专清页进页说明（v0.3.22.0）：只在「从别的页切进来」时查一次，
+    // 页内重渲（扫描/清理后）不重复弹；弹不弹由宿主存的已读标记决定。
+    if (enteringChat && S.view === 'chatclean') maybeShowChatIntro();
   }).catch((e) => { if (S.view === v) viewErrorState(L('这一页没能打开','This page could not open'), e, () => switchView(v)); });
+}
+
+// 使用说明跳转（v0.3.23.0 改判）：说明独立成页（照极播使用教程的
+// 形制），入口只留关于页一处（用户 14:42 亲定：设置页一点不留）。
+function gotoGuide() { switchView('guide'); }
+
+// 纯文本地址的复制钮（v0.3.22.0）：鸣谢来源地址用。地址特意不做热链
+// （防误触跳浏览器），点复制走宿主剪贴板、自己粘贴。
+function bindCopyBtns(root) {
+  $$('.copy-btn', root).forEach((b) => {
+    b.onclick = async () => {
+      try { await B.call('clipboard.setText', { text: b.dataset.copy || '' }); toast(L('已复制。','Copied.')); }
+      catch (e) { toast((e && e.message) || e); }
+    };
+  });
 }
 
 // ---------------- 首页 ----------------
@@ -327,18 +399,61 @@ function setCards(cards) {
   S.cards.forEach((c) => c.rows.forEach((r) => { if (r.checked && r.canCheck) S.checked.add(r.ruleId); }));
 }
 function allRows() { return S.cards.flatMap((c) => c.rows.map((r) => ({ card: c, row: r }))); }
-function selectedRows() { return allRows().filter((x) => x.row.canCheck && S.checked.has(x.row.ruleId)).map((x) => x.row); }
+// 「不删除」模式（v0.3.24.0 第四种模式）：选了它的一项整项跳过——
+// 不计入已选合计、确认弹窗不出现、清理执行不带它。过滤点就放在选择集
+// 这一个源头，首页/专清的选择栏计数、合计、四步确认、直删预判、执行
+// 载荷全部从这里取数，口径天然一致。
+function rowModeNone(row) { return !!(row && row.shader && shaderSelFor(row) && shaderSelFor(row).mode === 'none'); }
+function selectedRows() { return allRows().filter((x) => x.row.canCheck && S.checked.has(x.row.ruleId) && !rowModeNone(x.row)).map((x) => x.row); }
+function chatAllRows() { return S.chatCards.flatMap((c) => c.rows.map((r) => ({ card: c, row: r }))); }
+function chatSelectedRows() { return chatAllRows().filter((x) => x.row.canCheck && S.chatChecked.has(x.row.ruleId) && !rowModeNone(x.row)).map((x) => x.row); }
+// 跨页找一行（v0.3.19.0）：日期三模式的控件在首页与专清页共用同一套绑定，
+// 查行时两边的卡片都要找——专清页上改模式若只查首页行，会拿默认值把
+// 用户刚选的月份冲掉。
+function findRowAnywhere(ruleId) {
+  return allRows().concat(chatAllRows()).map((x) => x.row).find((r) => r.ruleId === ruleId) || null;
+}
+// 三模式改动后刷新当前页（首页刷首页、专清页刷专清页）。
+function refreshCurrentCards() {
+  if (S.view === 'chatclean') refreshChatCardsAndBar(); else refreshCardsAndBar();
+}
 function shaderSelFor(row) {
   if (!row || !row.shader) return null;
   const st = S.shaderSel[row.ruleId];
   if (st) return st;
+  // 上次选定的模式（宿主持久化，v0.3.18.0）：有存档先按存档播种
+  if (row.shader.savedMode) return { mode: row.shader.savedMode, months: row.shader.savedMonths || [] };
   const b = row.shader.buckets || [];
   return { mode: 'age30', months: b.slice(1).map((x) => x.key) };
+}
+function persistShaderSel(id) {
+  const st = S.shaderSel[id];
+  if (!st) return;
+  B.call('rules.setShaderMode', { ruleId: id, mode: st.mode, months: st.months || [] }).catch(() => {});
+}
+// 模式/月份操作 → 专清选择登记（v0.3.27.0 修复，真机定案）：以前在专清页
+// 切模式、勾月份只写 shaderSel（显示口径）与持久化，从不写 chatChecked
+// （选择口径）——头部数字跟着勾选变，已选栏与清理执行却不认，勾了等于
+// 白勾（用户实证：群视频勾中月份头部 4.25 GB 不在已选里，已选栏的
+// 5.83 GB 其实是另一项一档默认勾选的微信缓存）。自本版起把两条轴接通：
+// 专清页的行在按月模式下有至少一个月勾中 → 自动登记进已选集合；按月
+// 模式下月份全部取消（0 个）→ 自动移出。切到全部删除/仅删 30 天前不
+// 动成员（沿既有整项选择语义，不新增分叉）；「不删除」仍由 rowModeNone
+// 在取数源头过滤（v0.3.24.0 口径不动）。成员判定只认 chatCards 里的行，
+// 首页行不在其中，这条通道天然不碰首页。执行口径一律不动：已选栏、
+// 确认弹窗、直删预判、执行载荷仍旧只认 chatSelectedRows()。
+function syncChatCheckedFromShader(id) {
+  const x = chatAllRows().find((e) => e.row.ruleId === id);
+  if (!x || !x.row.canCheck || !x.row.shader) return;
+  const st = S.shaderSel[id];
+  if (!st || st.mode !== 'months') return;
+  if ((st.months || []).length > 0) S.chatChecked.add(id); else S.chatChecked.delete(id);
 }
 function shaderEff(row) {
   if (!row || !row.shader) return { bytes: row ? row.totalSize : 0, count: row ? row.fileCount : 0 };
   const st = shaderSelFor(row);
   const sh = row.shader;
+  if (st.mode === 'none') return { bytes: 0, count: 0 };
   if (st.mode === 'all') return { bytes: sh.totalBytes, count: sh.totalCount };
   if (st.mode === 'months') {
     let bytes = 0, count = 0;
@@ -347,32 +462,68 @@ function shaderEff(row) {
   }
   return { bytes: sh.age30Bytes, count: sh.age30Count };
 }
-function shaderCtlHtml(r) {
+// 四模式控件拆两半（v0.3.22.0 拆分，v0.3.24.0 补第四种「不删除」）：
+// 模式下拉原本挂在行尾左下角（账号行下面），离它影响的大小/文件数
+// 老远——拆开后下拉进第一行（行名之后、徽标与大小之前，与它影响的
+// 数字贴在一起），按月 chips 仍留在行尾整行展开。cardHtml 是首页与
+// 专清页共用的同一渲染，下拉位置两页同口径变更（首页着色器缓存卡
+// 同步）。按月展开区 v0.3.24.0 起带「全选/取消全选」两个按钮，只作用
+// 于当前展开的这一项的月份集合（用户 15:51 亲点）。
+function shaderSelHtml(r) {
   const st = shaderSelFor(r);
+  return `<select class="sh-mode" data-shader-mode="${esc(r.ruleId)}"><option value="age30" ${st.mode === 'age30' ? 'selected' : ''}>${L('仅删 30 天前','Only files older than 30 days')}</option><option value="all" ${st.mode === 'all' ? 'selected' : ''}>${L('全部删除','Delete all')}</option><option value="months" ${st.mode === 'months' ? 'selected' : ''}>${L('按月清理','Clean by month')}</option><option value="none" ${st.mode === 'none' ? 'selected' : ''}>${L('不删除','Do not delete')}</option></select>`;
+}
+function shaderMonthsHtml(r) {
+  const st = shaderSelFor(r);
+  if (st.mode !== 'months') return '';
   const sh = r.shader;
-  return `<div class="shader-ctl"><select class="sh-mode" data-shader-mode="${esc(r.ruleId)}"><option value="age30" ${st.mode === 'age30' ? 'selected' : ''}>${L('仅删 30 天前','Only files older than 30 days')}</option><option value="all" ${st.mode === 'all' ? 'selected' : ''}>${L('全部删除','Delete all')}</option><option value="months" ${st.mode === 'months' ? 'selected' : ''}>${L('按月清理','Clean by month')}</option></select>${st.mode === 'months' ? `<div class="shader-months">${(sh.buckets || []).map((b) => { const on = st.months.includes(b.key); return `<label class="${on ? 'on' : ''}"><input type="checkbox" data-shader-month="${esc(r.ruleId)}" value="${esc(b.key)}" ${on ? 'checked' : ''}> ${esc(b.label)} · ${esc(b.sizeText)}</label>`; }).join('')}</div>` : ''}</div>`;
+  return `<div class="shader-ctl"><div class="shader-months">${(sh.buckets || []).map((b) => { const on = st.months.includes(b.key); return `<label class="${on ? 'on' : ''}"><input type="checkbox" data-shader-month="${esc(r.ruleId)}" value="${esc(b.key)}" ${on ? 'checked' : ''}> ${esc(b.label)} · ${esc(b.sizeText)}</label>`; }).join('')}</div><div class="shader-months-ops"><button class="btn small" data-shader-months-all="${esc(r.ruleId)}">${L('全选','Select all')}</button><button class="btn small" data-shader-months-none="${esc(r.ruleId)}">${L('取消全选','Select none')}</button></div></div>`;
 }
 function bindShaderCtls(root) {
   $$('.shader-ctl', root || document).forEach((el) => el.addEventListener('click', (e) => e.stopPropagation()));
   $$('select[data-shader-mode]', root || document).forEach((sel) => {
+    sel.addEventListener('click', (e) => e.stopPropagation());
     sel.onchange = () => {
-      const row = selectedRows().concat(allRows().map((x) => x.row)).find((r) => r.ruleId === sel.dataset.shaderMode);
+      const row = findRowAnywhere(sel.dataset.shaderMode);
       const cur = row ? shaderSelFor(row) : { mode: 'age30', months: [] };
       S.shaderSel[sel.dataset.shaderMode] = { mode: sel.value, months: cur.months || [] };
-      refreshCardsAndBar();
+      persistShaderSel(sel.dataset.shaderMode);
+      syncChatCheckedFromShader(sel.dataset.shaderMode);
+      refreshCurrentCards();
     };
   });
   $$('input[data-shader-month]', root || document).forEach((cb) => {
     cb.onchange = () => {
       const id = cb.dataset.shaderMonth;
-      const row = allRows().map((x) => x.row).find((r) => r.ruleId === id);
+      const row = findRowAnywhere(id);
       const cur = row ? shaderSelFor(row) : { mode: 'months', months: [] };
       const months = new Set(cur.months || []);
       if (cb.checked) months.add(cb.value); else months.delete(cb.value);
       S.shaderSel[id] = { mode: 'months', months: [...months] };
-      refreshCardsAndBar();
+      persistShaderSel(id);
+      syncChatCheckedFromShader(id);
+      refreshCurrentCards();
     };
   });
+  // 月份全选/取消全选（v0.3.24.0）：只动当前这一项的月份集合——全选＝
+  // 该项全部月份桶，取消全选＝空集（按月模式没选月份＝不清，引擎口径）。
+  const bindMonthsBulk = (selAttr, pick) => {
+    $$('button[' + selAttr + ']', root || document).forEach((btn) => {
+      btn.addEventListener('click', (e) => e.stopPropagation());
+      btn.onclick = () => {
+        const id = btn.getAttribute(selAttr);
+        const row = findRowAnywhere(id);
+        if (!row || !row.shader) return;
+        const keys = (row.shader.buckets || []).map((b) => b.key);
+        S.shaderSel[id] = { mode: 'months', months: pick ? keys : [] };
+        persistShaderSel(id);
+        syncChatCheckedFromShader(id);
+        refreshCurrentCards();
+      };
+    });
+  };
+  bindMonthsBulk('data-shader-months-all', true);
+  bindMonthsBulk('data-shader-months-none', false);
 }
 
 // ---------------- 更新提醒（v0.3.8.2） ----------------
@@ -454,7 +605,7 @@ async function renderHome() {
     </div>
     <div class="hero-actions">
       <button class="btn primary" id="btnScan">${icon('scan')}${S.scanning ? L('扫描中…','Scanning…') : L('开始扫描','Start scan')}</button>
-      ${S.scanning ? '<button class="btn" id="btnScanCancel">' + L('取消扫描','Cancel scan') + '</button>' : ''}
+      <button class="btn" id="btnScanCancel" style="${S.scanning ? '' : 'display:none'}">${L('取消扫描','Cancel scan')}</button>
       <div class="progress-line" id="scanProg"></div>
     </div>
   </div>`;
@@ -582,7 +733,7 @@ function aiAnswerHtml(ai) {
   if (!ai.configured) return '<div class="ai-err">' + L('还没配置 AI：先去「设置 → AI 分析」填上接口地址和你的 API Key，填好回来就能问。','AI is not configured: go to Settings → AI analysis, fill in the endpoint and your API Key, then come back and ask.') + '</div>';
   if (!ai.ok) return `<div class="ai-err">${esc(ai.error)}</div>`;
   return `${ai.conflict ? `<div class="ai-conflict">${icon('warn')}${esc(ai.conflictNote)}</div>` : ''}
-    <div class="ai-verdict ${verdictCls(ai.verdictLevel)}">${esc(ai.verdictText)}</div>
+    ${ai.verdictText ? `<div class="ai-verdict ${verdictCls(ai.verdictLevel)}">${esc(ai.verdictText)}</div>` : ''}
     <div class="ai-text">${esc(ai.text)}</div>
     <div class="ai-note">${L('AI 只提供建议，不会替你删任何东西。','The AI only advises — it never deletes anything.')}</div>`;
 }
@@ -742,6 +893,7 @@ function renderResidue() {
   const view = $('#view');
   view.innerHTML = residueHtml();
   const brs = $('#btnResScan'); if (brs) brs.onclick = doResidueScan;
+  const brc = $('#btnResScanCancel'); if (brc) brc.onclick = () => { B.call('residue.cancel').catch(() => {}); };
   if (S.res) paintResidue();
   // AI 配置状态供讲解入口与导出脱敏口径用；首页一般已经取过，直奔本页时补取
   // 一次（失败就当未配置，手动解锁与导出报告照样能用），回来后按新状态重绘。
@@ -754,6 +906,7 @@ function residueHtml() {
     <div class="ai-head">${icon('search')}<div class="ai-titles"><div class="ai-title">${L('残留识别 · AppData 与 ProgramData','Leftover finder · AppData & ProgramData')}</div>
       <div class="ai-sub">${L('把数据文件夹逐个跟在装软件对一遍：认得出归属的，只挑占地方大的报，小的不列；系统本体、系统组件不碰；认不出的就是疑似卸载残留，先报告不动手，AI 讲清了你再决定。','Each data folder is matched against your installed apps: folders with an owner are only listed when they take real space; Windows itself and system components are never touched; unrecognised folders are suspected uninstall leftovers — reported first, never touched, and the AI explains them before you decide.')}</div></div>
       <button class="btn small" id="btnResScan">${S.resScanning ? L('扫描中…','Scanning…') : L('扫描残留','Scan for leftovers')}</button>
+      <button class="btn small" id="btnResScanCancel" style="${S.resScanning ? '' : 'display:none'}">${L('取消','Cancel')}</button>
     </div>
     <div class="ai-body" id="resBody" style="display:none"></div>
   </div>`;
@@ -765,6 +918,10 @@ async function doResidueScan() {
   S.resScanning = true;
   mascotSync();
   const btn = $('#btnResScan'); if (btn) { btn.disabled = true; btn.textContent = L('扫描中…','Scanning…'); }
+  // 取消钮发起当场显示（v0.3.25.0 补齐）：残留扫描的宿主令牌一直都在，
+  // 缺的是桥上的 residue.cancel 臂与这个按钮——本版两头补上。按钮
+  // 常驻 DOM、非扫描时隐藏，与首页/专清同一修法。
+  const rcx = $('#btnResScanCancel'); if (rcx) rcx.style.display = '';
   body.style.display = '';
   body.innerHTML = '<div class="ai-note" id="resProg">' + L('正在逐个认亲…','Matching owners one by one…') + '</div>';
   try {
@@ -774,11 +931,17 @@ async function doResidueScan() {
     S.resText = '';
     if (epochAlive(ep)) paintResidue();
   } catch (e) {
-    if (epochAlive(ep)) { body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`; }
+    if (epochAlive(ep)) {
+      // 用户主动取消不是出错：给中性说明，不摆红色错误框（与扫描页
+      // 「已取消不弹错」同口径）。
+      if (e.message === L('已取消。', 'Cancelled.')) body.innerHTML = '<div class="ai-note">' + L('已取消扫描。想看时再点「重新扫描残留」。', 'Scan cancelled. Use “Rescan for leftovers” whenever you want another look.') + '</div>';
+      else body.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    }
   } finally {
     S.resScanning = false;
     mascotSync();
     if (btn) { btn.disabled = false; btn.textContent = L('重新扫描残留','Rescan for leftovers'); }
+    const rcx2 = $('#btnResScanCancel'); if (rcx2) rcx2.style.display = 'none';
   }
 }
 B.on('residue.progress', (d) => { const p = $('#resProg'); if (p) p.textContent = d.text || ''; });
@@ -952,10 +1115,10 @@ function cardsHtml() {
   const visible = S.cards.filter((c) => c.visible);
   const normal = visible.filter((c) => !c.foldClean);
   const clean = visible.filter((c) => c.foldClean);
-  let html = '<div class="cards">' + normal.map(cardHtml).join('') + '</div>';
+  let html = '<div class="cards">' + normal.map((c) => cardHtml(c)).join('') + '</div>';
   if (clean.length) {
     html += `<div class="fold-head" id="foldHead">${icon('chev')}<span>${L('已干净 · ','All clean · ')}${clean.length}${L(' 项（点开看看）',' item(s) — click to look')}</span></div>
-      <div class="cards" id="foldCards" style="display:none">${clean.map(cardHtml).join('')}</div>`;
+      <div class="cards" id="foldCards" style="display:none">${clean.map((c) => cardHtml(c)).join('')}</div>`;
   }
   return html;
 }
@@ -966,21 +1129,43 @@ function cardsHtml() {
 // slate 蓝灰＝缓存；teal 青绿＝群文件；violet 紫＝接收文件。
 // 微信无独立群规则，其余三行与 QQ 同语义同色，跨专项也分得清。
 const RULE_ACCENT = {
-  'qq.cache': 'slate', 'qq.media': 'alert', 'qq.group': 'teal', 'qq.files': 'violet',
-  'wechat.cache': 'slate', 'wechat.media': 'alert', 'wechat.files': 'violet'
+  'qq.cache': 'slate', 'qq.chat.images': 'alert', 'qq.chat.videos': 'alert', 'qq.thumbnails': 'slate', 'qq.group.images': 'teal', 'qq.group.videos': 'teal', 'qq.group.files': 'violet', 'qq.files': 'violet', 'qq.msgbackup': 'violet', 'qq.databases': 'slate',
+  'wechat.cache': 'slate', 'wechat.chat.images': 'alert', 'wechat.chat.videos': 'alert', 'wechat.files': 'violet'
 };
-function cardHtml(c) {
+// 专清媒体行类型（v0.3.23.0，用户 14:44 真机亲点）：图片行与视频行
+// 同卡成对出现，旧 RULE_ACCENT 同对同色（私聊图片/视频都 alert、群
+// 图片/视频都 teal），只剩行名能分、容易看混误勾。媒体行改按类型强
+// 区分：行首类型标（图片/视频，不同底色）＋左侧竖条改类型色；媒体行
+// 不再走 RULE_ACCENT 身份色（取舍：类型优先于逐行身份，见 CSS 处）。
+const MEDIA_KIND = {
+  'qq.chat.images': 'img', 'qq.group.images': 'img', 'qq.nt.images': 'img', 'wechat.chat.images': 'img',
+  'qq.chat.videos': 'vid', 'qq.group.videos': 'vid', 'qq.nt.videos': 'vid', 'wechat.chat.videos': 'vid'
+};
+function cardHtml(c, set) {
+  // 入口加固（v0.3.22.0 P0 热修）：chk 只认带 .has 的集合对象，其余
+  // 一律回落 S.checked。病根实录：cardsHtml 曾用 map(cardHtml) 直传，
+  // Array.map 把下标当第二参灌进来——下标 0 falsy 蒙混过关，下标 ≥1
+  // 时 chk 是数字、chk.has 必炸，首页扫描后整页打不开（v0.3.21.0
+  // 真机实锤）。两处 map 已改箭头包裹，这里再堵死同类再犯。
+  const chk = (set && typeof set.has === 'function') ? set : S.checked;
+  // C1（v0.3.23.0）：回落防崩成立，但「传了参却不是集合」正是误传下标
+  // 的签名——静默回落会把症状从崩页变成勾选串账、更难察觉。只对这一
+  // 种回落记一条前端日志（不传参是首页的正常路径，不记，免噪音）。
+  if (set !== undefined && !(set && typeof set.has === 'function')) {
+    try { if (window.B && B.logError) B.logError('cardHtml', new Error('chk 第二参不是集合，已回落 S.checked（疑似误传下标）')); } catch (_) {}
+  }
   const checkable = c.rows.some((r) => r.canCheck);
-  const allChecked = checkable && c.rows.filter((r) => r.canCheck).every((r) => S.checked.has(r.ruleId));
-  const rowsHtml = c.rows.filter((r) => r.hasContent).map((r) => `
-    <div class="crow wrap${r.skipped ? ' skipped' : ''}"${RULE_ACCENT[r.ruleId] ? ` data-acc="${RULE_ACCENT[r.ruleId]}"` : ''}>
-      <span class="r-name">${esc(r.name)}</span>${r.skipped ? `<span class="badge skip">${esc(r.skipText || L('已跳过','Skipped'))}</span>` : badge(r.tier)}
+  const allChecked = checkable && c.rows.filter((r) => r.canCheck).every((r) => chk.has(r.ruleId));
+  const rowsHtml = c.rows.filter((r) => r.hasContent).map((r) => { const mk = MEDIA_KIND[r.ruleId]; return `
+    <div class="crow wrap${r.skipped ? ' skipped' : ''}${r.shader ? ' has-mode' : ''}"${mk ? ` data-mtype="${mk}"` : (RULE_ACCENT[r.ruleId] ? ` data-acc="${RULE_ACCENT[r.ruleId]}"` : '')}>
+      ${mk ? `<span class="mtag ${mk}">${mk === 'img' ? L('图片', 'Images') : L('视频', 'Videos')}</span>` : ''}<span class="r-name">${esc(r.name)}</span>${r.shader ? shaderSelHtml(r) : ''}${r.skipped ? `<span class="badge skip">${esc(r.skipText || L('已跳过', 'Skipped'))}</span>` : badge(r.tier)}
       <span class="r-size">${r.skipped ? '' : (r.shader ? esc(fmtBytes(shaderEff(r).bytes)) + ' · ' + shaderEff(r).count + ' ' + L('个文件','file(s)') : esc(r.sizeText))}</span>
       <button class="link-btn" data-detail="${esc(r.ruleId)}">${icon('detail')}${L('明细','Details')}</button>
       ${r.note ? `<span class="r-note">${esc(r.note)}</span>` : ''}
       ${(r.warnings || []).map((w) => `<span class="r-note">${L('注意：','Note: ')}${esc(w)}</span>`).join('')}
-      ${r.shader ? shaderCtlHtml(r) : ''}
-    </div>`).join('');
+      ${(r.accounts && r.accounts.length > 1) ? `<span class="r-note">${L('按账号：','By account: ')}${r.accounts.map((a) => `${esc(a.name)} · ${esc(a.sizeText)}`).join('｜')}</span>` : ''}
+      ${r.shader ? shaderMonthsHtml(r) : ''}
+    </div>`; }).join('');
   return `<div class="card${allChecked ? ' checked' : ''}${checkable ? '' : ' notcheck'}" data-card="${c.id}">
     <div class="card-top">
       <span class="c-ic"${c.appKey ? ` data-appkey="${esc(c.appKey)}"` : ''}>${icon(c.icon)}</span>
@@ -991,6 +1176,7 @@ function cardHtml(c) {
     ${c.skipText
       ? `<div class="card-size skip">${esc(c.skipText)}</div>`
       : `<div class="card-size${c.totalSize === 0 ? ' clean' : ''}">${esc(c.sizeText)}</div>`}
+    ${(c.accounts && c.accounts.length > 1) ? `<div class="card-accts">${c.accounts.map((a) => `<span class="cacct">${esc(a.name)} · ${esc(a.sizeText)}</span>`).join('')}</div>` : ''}
     <div class="card-rows">${rowsHtml}</div>
     <div class="card-foot"><span class="card-desc" title="${esc(c.desc)}">${esc(c.desc)}</span></div>
   </div>`;
@@ -1128,17 +1314,21 @@ async function hydrateDirIcons(root) {
     if (img) img.onerror = () => { el.innerHTML = icon('foldery'); };
   });
 }
-function bindCards(view) {
+// 卡片绑定（首页与专清页共用同一实现，v0.3.19.0 泛化）：操作哪套卡片、
+// 哪套勾选、刷新哪一页由参数决定——两页的卡片长相与点击语义必须一致，
+// 不许各写一份漂移。bindCards 是首页的既有入口，签名不变。
+function bindCards(view) { bindCardsIn(view, S.cards, S.checked, refreshCardsAndBar); }
+function bindCardsIn(view, cards, checked, refresh) {
   $$('.card', view).forEach((cardEl) => {
     cardEl.addEventListener('click', (e) => {
       if (e.target.closest('[data-detail]')) return;
-      const c = S.cards.find((x) => x.id === +cardEl.dataset.card);
+      const c = cards.find((x) => x.id === +cardEl.dataset.card);
       if (!c) return;
       const checkable = c.rows.filter((r) => r.canCheck);
       if (!checkable.length) return;
-      const all = checkable.every((r) => S.checked.has(r.ruleId));
-      checkable.forEach((r) => all ? S.checked.delete(r.ruleId) : S.checked.add(r.ruleId));
-      refreshCardsAndBar();
+      const all = checkable.every((r) => checked.has(r.ruleId));
+      checkable.forEach((r) => all ? checked.delete(r.ruleId) : checked.add(r.ruleId));
+      refresh();
     });
   });
   $$('[data-detail]', view).forEach((b) => b.onclick = (e) => { e.stopPropagation(); showDetail(b.dataset.detail); });
@@ -1180,6 +1370,12 @@ async function doScan() {
   S.scanning = true;
   mascotSync();
   const btn = $('#btnScan'); if (btn) { btn.disabled = true; btn.innerHTML = icon('scan') + L('扫描中…','Scanning…'); }
+  // 取消钮必须在发起当场亮出来（v0.3.25.0 真机定案）：旧版按钮只活在
+  // 渲染模板的「渲染时正扫描」分支里，而 doScan 只就地改字不重渲染，
+  // 按钮永远进不了 DOM——指南承诺了、用户却没看到取消。现在按钮常驻
+  // DOM（非扫描时 display:none），发起即显示；进度推送只改 #scanProg
+  // 文案，不会把它冲掉；收尾 renderHome 按 S.scanning=false 恢复隐藏。
+  const bcx = $('#btnScanCancel'); if (bcx) bcx.style.display = '';
   const prog = $('#scanProg');
   try {
     const r = await B.call('scan.start');
@@ -1195,7 +1391,205 @@ async function doScan() {
   }
 }
 B.on('scan.progress', (d) => { const p = $('#scanProg'); if (p) p.textContent = d.text || ''; });
-B.on('clean.progress', (d) => { const p = $('#cleanProg'); if (p) p.textContent = d.text || ''; });
+B.on('clean.progress', (d) => {
+  const p = $('#cleanProg'); if (p) p.textContent = d.text || '';
+  const cp = $('#chatCleanProg'); if (cp) cp.textContent = d.text || '';
+});
+
+// ---------------- QQ/微信专清页（v0.3.19.0） ----------------
+// 定型（用户逐条拍板）：侧边栏独立一页；首页彻底不含 QQ/微信（宿主在
+// 扫描层排除，本页是它们唯一的家）；进页不自动扫——用户先在页首选/
+// 确认数据根，再自己点扫描；结果只落本页、按账号出数；仅报告四项
+// （聊天数据库/消息备份/接收文件/群文件）单独一区，与可清卡分开摆；
+// 清理照走四步确认，宿主给批次与历史打「QQ/微信专清」来源。
+// v0.3.22.0 两条追加：①进页先弹说明窗（量大、超上限直删找不回；
+// 勾「不再提示」才不再弹，设置页可重置）；②清理分流跟隔离区上限走
+// ——整批装得下仍进隔离区，超上限整批直删（判定在引擎
+// DecideBatchDisposal），直删前另有一道大字确认当最后一道闸。
+function setChatCards(payload) {
+  S.chatSections = payload || null;
+  S.chatCards = payload
+    ? [...(payload.qqCards || []), ...(payload.reportCards || []), ...(payload.wechatCards || [])]
+    : [];
+  S.chatChecked = new Set();
+  S.chatCards.forEach((c) => c.rows.forEach((r) => { if (r.checked && r.canCheck) S.chatChecked.add(r.ruleId); }));
+}
+
+// 添加路径的示例（v0.3.20.0 口径修正，用户点名「不专业」）：示例要
+// 长得像真实数据根的样子、用真实目录名——QQ 侧 Tencent Files、微信
+// 侧 WeChat Files，用户一看就知道该选哪一层文件夹；不用 D:\QQ数据
+// 这类自造名，微信侧更不许串 QQ 的词。其余规则给真实存在的系统
+// 目录，只示意「完整路径」的样子。
+function xpExampleFor(ruleId) {
+  if (ruleId && ruleId.startsWith('wechat.')) return L('如 D:\\WeChat Files', 'e.g. D:\\WeChat Files');
+  if (ruleId && ruleId.startsWith('qq.')) return L('如 D:\\Tencent Files', 'e.g. D:\\Tencent Files');
+  return L('如 C:\\Users\\Public', 'e.g. C:\\Users\\Public');
+}
+
+function chatRootGroupHtml(label, data) {
+  const rep = data.repRuleId;
+  const rows = (data.roots || []).map((x) => `<div class="xp-row"><span class="p" title="${esc(x.path)}">${esc(x.path)}</span>${x.exists ? '' : `<span class="r-note">${L('（现在不存在）', '(does not exist right now)')}</span>`}<button class="btn small" data-chat-root-del="${esc(rep)}" data-path="${esc(x.path)}">${L('删除', 'Remove')}</button></div>`).join('');
+  return `<div class="chat-root-group"><div class="chat-root-label">${esc(label)}</div>${rows}
+    <div class="xp-row"><input type="text" data-chat-root-input="${esc(rep)}" placeholder="${esc(xpExampleFor(rep))}"><button class="btn small" data-chat-root-pick="${esc(rep)}">${L('选择文件夹…', 'Browse…')}</button><button class="btn small" data-chat-root-add="${esc(rep)}">${L('添加路径', 'Add path')}</button></div></div>`;
+}
+
+function chatRootsHtml(roots) {
+  return `<div class="set-group chat-roots extra-paths" id="chatRoots"><h2>${L('数据在哪', 'Where the data lives')}</h2>
+    <div class="hint" style="margin-bottom:8px">${L('数据在默认位置就什么都不用加——下面只在你把 QQ/微信数据挪到别的盘时才用：把新位置的根目录加进来，这一族的每一项都会去那边找。', 'If the data sits in the default place, add nothing — this is only for when you moved your QQ/WeChat data to another drive: add the new root folder and every item in the family will look there.')}</div>
+    ${chatRootGroupHtml(L('QQ 数据根', 'QQ data root'), roots.qq)}
+    ${chatRootGroupHtml(L('微信数据根', 'WeChat data root'), roots.wechat)}
+  </div>`;
+}
+
+async function renderChatClean() {
+  const ep = viewEpoch();
+  const view = $('#view');
+  // 确认流要读 S.home（隔离区位置/保留天数/演习开关），进页先补齐。
+  if (!S.home) { try { S.home = await B.call('app.getHome'); } catch (_) { } }
+  let roots = null, last = null;
+  try {
+    roots = await B.call('chat.roots');
+    last = await B.call('chat.getLast');
+  } catch (e) {
+    if (epochAlive(ep)) viewErrorState(L('专清页加载失败', 'Failed to load the QQ/WeChat cleanup page'), e, () => renderChatClean());
+    return;
+  }
+  if (!epochAlive(ep)) return;
+  if (last && !S.chatSections) setChatCards(last);
+  let html = `<div class="view-head"><h1>${L('QQ/微信专清', 'QQ/WeChat cleanup')}</h1><span class="sub">${L('聊天数据单独一页、单独扫：首页不包含它们，这边也不碰系统清理', 'Chat data gets its own page and its own scan: Home does not include it, and this page does not touch system cleanup')}</span></div>`;
+  html += chatRootsHtml(roots);
+  html += `<div class="chat-scanbar">
+      <button class="btn primary" id="btnChatScan" ${S.chatScanning ? 'disabled' : ''}>${icon('scan')}${S.chatScanning ? L('扫描中…', 'Scanning…') : (S.chatSections && S.chatSections.hasScan ? L('重新扫描', 'Scan again') : L('开始扫描', 'Start scan'))}</button>
+      <button class="btn" id="btnChatScanCancel" style="${S.chatScanning ? '' : 'display:none'}">${L('取消扫描', 'Cancel scan')}</button>
+      <span class="progress-line" id="chatProg"></span>
+      <span class="hint">${L('进这一页不会自动扫描——确认数据根对了，再自己点扫描。', 'Opening this page never scans on its own — check the data root is right, then scan when you are ready.')}</span>
+    </div>`;
+  if (S.chatReport) html += reportHtml(S.chatReport);
+  html += `<div id="chatResults">${chatResultsHtml()}</div>`;
+  html += chatSelbarHtml();
+  view.innerHTML = html;
+  bindChatRoots(view);
+  const sb = $('#btnChatScan', view);
+  if (sb) sb.onclick = () => doChatScan();
+  const sc = $('#btnChatScanCancel', view);
+  if (sc) sc.onclick = async () => { try { await B.call('scan.cancel'); } catch (_) { } };
+  const res = $('#chatResults', view);
+  if (res) { bindCardsIn(res, S.chatCards, S.chatChecked, refreshChatCardsAndBar); bindShaderCtls(res); hydrateAppIcons(res); }
+  bindChatSelbar(view);
+  mascotSync();
+}
+
+function chatResultsHtml() {
+  const s = S.chatSections;
+  if (!s || !s.hasScan)
+    return `<div class="empty"><div class="big">${L('还没有扫描过', 'Not scanned yet')}</div>${L('点上面的「开始扫描」，这里会按账号列出 QQ 和微信的聊天图片、视频与缓存，还有只报告不动手的聊天数据库。', 'Click Start scan above and this page lists QQ and WeChat chat images, videos and caches by account — plus the report-only chat databases.')}</div>`;
+  let h = '';
+  const qq = (s.qqCards || []).filter((c) => c.visible);
+  if (qq.length) h += `<div class="chat-sec">${L('QQ', 'QQ')}</div><div class="cards">${qq.map((c) => cardHtml(c, S.chatChecked)).join('')}</div>`;
+  const rep = (s.reportCards || []).filter((c) => c.visible);
+  if (rep.length) h += `<div class="chat-sec">${L('只报告 · 不动手', 'Report only · never touched')}<span class="sub">${L('聊天记录本体和可能是唯一副本的东西——只报大小，永远没有删除入口。想给聊天数据库瘦身，请用 QQ 自带的存储空间管理。', 'The chat history itself and possible only copies — sizes only, never a delete entry. To slim a chat database down, use QQ’s own storage management.')}</span></div><div class="cards chat-report-zone">${rep.map((c) => cardHtml(c, S.chatChecked)).join('')}</div>`;
+  const wx = (s.wechatCards || []).filter((c) => c.visible);
+  if (wx.length) h += `<div class="chat-sec">${L('微信', 'WeChat')}</div><div class="cards">${wx.map((c) => cardHtml(c, S.chatChecked)).join('')}</div>`;
+  return h || `<div class="empty"><div class="big">${L('干干净净', 'All clean')}</div></div>`;
+}
+
+function chatSelbarHtml() {
+  const sel = chatSelectedRows();
+  const total = sel.reduce((a, r) => a + shaderEff(r).bytes, 0);
+  return `<div class="selbar" id="chatSelbar">
+    <span class="s-info">${L('已选 ', 'Selected ')}<b>${sel.length}</b>${L(' 项 · 合计 ', ' item(s) · total ')}<b>${fmtBytes(total)}</b></span>
+    <button class="btn small" id="btnChatSelAll">${L('全选可清', 'Select all cleanable')}</button>
+    <button class="btn small" id="btnChatSelNone">${L('清空选择', 'Clear selection')}</button>
+    <button class="btn primary" id="btnChatClean" ${S.cleaning ? 'disabled' : ''}>${icon('trash')}${S.home && S.home.dryRun ? L('演习清理选中项', 'Dry-run the selected') : L('清理选中项', 'Clean the selected')}</button>
+    ${S.cleaning ? '<button class="btn small" id="btnChatCleanCancel">' + L('取消清理', 'Cancel cleanup') + '</button>' : ''}
+    <span class="progress-line" id="chatCleanProg"></span>
+  </div>`;
+}
+
+function bindChatSelbar(scope) {
+  const all = $('#btnChatSelAll', scope); if (all) all.onclick = () => { chatAllRows().forEach((x) => { if (x.row.canCheck) S.chatChecked.add(x.row.ruleId); }); refreshChatCardsAndBar(); };
+  const none = $('#btnChatSelNone', scope); if (none) none.onclick = () => { S.chatChecked.clear(); refreshChatCardsAndBar(); };
+  const cl = $('#btnChatClean', scope); if (cl) cl.onclick = () => doChatClean();
+  const cc = $('#btnChatCleanCancel', scope); if (cc) cc.onclick = async () => { try { await B.call('clean.cancel'); toast(L('已请求取消清理…', 'Cleanup cancellation requested…')); } catch (_) { } };
+}
+
+function refreshChatCardsAndBar() {
+  const wrap = $('#chatResults');
+  if (wrap) { wrap.innerHTML = chatResultsHtml(); bindCardsIn(wrap, S.chatCards, S.chatChecked, refreshChatCardsAndBar); bindShaderCtls(wrap); hydrateAppIcons(wrap); }
+  const bar = $('#chatSelbar');
+  if (bar) { bar.outerHTML = chatSelbarHtml(); bindChatSelbar($('#view')); }
+}
+
+// 页首数据根的增/删：走 rules.addPath / pickPath / removePath 既有端点
+// （代表规则取各族的缓存条，根族共享会把改动传播到全族），与明细里给
+// 单条规则加路径是同一条路、同一校验，不许分叉。
+function bindChatRoots(scope) {
+  $$('[data-chat-root-add]', scope).forEach((b) => b.onclick = () => {
+    const rep = b.dataset.chatRootAdd;
+    const input = $(`[data-chat-root-input="${rep}"]`, scope);
+    const val = (input && input.value || '').trim();
+    if (!val) { toast(L('先填一个路径。', 'Enter a path first.')); return; }
+    chatAddRoot(rep, val);
+  });
+  $$('[data-chat-root-pick]', scope).forEach((b) => b.onclick = async () => {
+    const rep = b.dataset.chatRootPick;
+    try {
+      const r = await B.call('rules.pickPath', { ruleId: rep });
+      if (r && r.path) await chatAddRoot(rep, r.path);
+    } catch (e) { toast(e.message); }
+  });
+  $$('[data-chat-root-del]', scope).forEach((b) => b.onclick = async () => {
+    try {
+      await B.call('rules.removePath', { ruleId: b.dataset.chatRootDel, path: b.dataset.path });
+      toast(L('已删除。', 'Removed.'));
+      await chatRootChanged();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function chatAddRoot(rep, val) {
+  try {
+    const r = await B.call('rules.addPath', { ruleId: rep, path: val });
+    toast(r.exists === false
+      ? L('已添加。提醒一句：这个路径现在还不存在，扫描时找不到就会跳过——确认没填错。', 'Added. One note: this path does not exist right now, so scans will skip it — double-check it is right.')
+      : L('已添加。', 'Added.'));
+    await chatRootChanged();
+  } catch (e) { toast(e.message); }
+}
+
+// 根变了：根清单立刻刷新；已扫过就自动把专清重扫一遍对齐数字（与明细
+// 里加路径后单项重扫同口径）——没扫过绝不擅自开扫，进页不自动扫的
+// 定型对「只改了根」同样成立。
+async function chatRootChanged() {
+  try {
+    const roots = await B.call('chat.roots');
+    const box = $('#chatRoots');
+    if (box) { box.outerHTML = chatRootsHtml(roots); bindChatRoots($('#view')); }
+  } catch (_) { }
+  if (S.chatSections && S.chatSections.hasScan) await doChatScan();
+}
+
+async function doChatScan() {
+  if (S.chatScanning) return;
+  S.chatScanning = true;
+  mascotSync();
+  const btn = $('#btnChatScan'); if (btn) { btn.disabled = true; btn.innerHTML = icon('scan') + L('扫描中…', 'Scanning…'); }
+  // 取消钮发起当场显示（v0.3.25.0，与首页 doScan 同病同修）：按钮常驻
+  // DOM、非扫描时隐藏，不再指望模板在「渲染时正扫描」才生成它。
+  const ccx = $('#btnChatScanCancel'); if (ccx) ccx.style.display = '';
+  try {
+    const r = await B.call('chat.scan');
+    setChatCards(r);
+    toast(L('扫描完成。', 'Scan complete.'));
+  } catch (e) {
+    if (e.message !== L('已取消。', 'Cancelled.')) toast(L('扫描出错：', 'Scan error: ') + e.message);
+  } finally {
+    S.chatScanning = false;
+    mascotSync();
+    if (S.view === 'chatclean') renderChatClean();
+  }
+}
+B.on('chat.progress', (d) => { const p = $('#chatProg'); if (p) p.textContent = d.text || ''; });
 
 // 明细对话框：成员说明 + 文件清单（前 200）+ 定位/复制 + 勾选本卡
 async function showDetail(ruleId) {
@@ -1217,8 +1611,15 @@ async function showDetail(ruleId) {
         ${row.cost ? `<div style="margin-top:6px;color:var(--warn)">${L('代价：','Cost: ')}${esc(row.cost)}</div>` : ''}
         ${row.note ? `<div style="margin-top:6px;color:var(--muted)">${esc(row.note)}</div>` : ''}
         ${(row.warnings || []).map((w) => `<div style="margin-top:4px;color:var(--warn)">${L('注意：','Note: ')}${esc(w)}</div>`).join('')}
-        <div style="margin-top:8px;color:var(--muted)">${files.length ? `${L('文件清单（前 ','File list (first ')}${files.length}${L(' 个，共 ',' of ')}${row.fileCount}${L(' 个）：',' total):')}` : lines.length ? `${L('报告清单（前 ','Report list (first ')}${lines.length}${L(' 条）：',' entries):')}` : L('没有文件清单。','No file list.')}</div>
+        ${(row.accounts && row.accounts.length) ? `<div style="margin-top:8px"><div style="color:var(--muted)">${L('按账号：','By account:')}</div>${row.accounts.map((a) => `<div class="df"><span class="p">${esc(a.name)}</span><span class="s">${esc(a.sizeText)} · ${a.count} ${L('个文件','file(s)')}</span></div>`).join('')}</div>` : ''}
+        <div style="margin-top:8px;color:var(--muted)">${files.length ? `${L('文件清单（前 ','File list (first ')}${files.length}${L(' 个，共 ',' of ')}${row.fileCount}${L(' 个）：',' total):')}` : lines.length ? `${L('报告清单（前 ','Report list (first ')}${lines.length}${L(' 条）：',' entries):')}` : row.pathsMissing ? L('默认路径不存在，可能已更改存储位置。','The default path does not exist — the storage location may have been changed.') : L('没有文件清单。','No file list.')}</div>
         ${listHtml ? `<div class="detail-files">${listHtml}</div>` : ''}
+        ${row.canAddPath ? `<div class="extra-paths">
+          <div style="margin-top:10px;color:var(--muted)">${L('数据不在默认位置？把实际存放的根目录加进来，扫描会连那边一起找（规则的清理范围在新路径上一样管着）：','Data not in the default place? Add the root folder where it actually lives and scans will look there too (the rule\'s scope applies there just the same):')}</div>
+          ${(row.extraRoots || []).map((x) => `<div class="xp-row"><span class="p" title="${esc(x)}">${esc(x)}</span><button class="btn small" data-xp-del="${esc(x)}">${L('删除','Remove')}</button></div>`).join('')}
+          <div class="xp-row"><input id="xpInput" type="text" placeholder="${esc(xpExampleFor(ruleId))}"><button class="btn small" data-xp-pick="1">${L('选择文件夹…','Browse…')}</button><button class="btn small" data-xp-add="1">${L('添加路径','Add path')}</button></div>
+          <div style="margin-top:4px;color:var(--muted)">${L('加完会自动重新扫描这一项（同数据根的兄弟项一起），不用整盘重扫。','Adding rescans this item (and its same-root siblings) automatically — no full rescan needed.')}</div>
+        </div>` : ''}
         <div id="aiAnswer"></div>
       </div>
       <div class="modal-f">
@@ -1264,6 +1665,50 @@ async function showDetail(ruleId) {
     });
   });
   hydrateFileIcons(root);
+  // 手动添加路径（v0.3.17.0）：加/删后重开明细刷新清单与已加列表。
+  // v0.3.18.0：加/删后自动单项重扫本规则的根族并刷新卡面，不用整盘重扫。
+  async function rescanRuleFamily() {
+    try {
+      const rr = await B.call('scan.rule', { ruleId });
+      // 专清族回的是专清页载荷（chat=true）：落专清页的账，不许塞进
+      // 首页卡片（v0.3.19.0）。
+      if (rr && rr.chat) { setChatCards(rr); refreshChatCardsAndBar(); }
+      else if (rr && rr.cards) { setCards(rr.cards); refreshCardsAndBar(); }
+    } catch (_) { /* 重扫失败不挡明细刷新，下次全量扫描自然对齐 */ }
+  }
+  const xpAdd = $('[data-xp-add]', root);
+  // 添加流程抽成共用函数（v0.3.18.1）：手输点「添加路径」与选文件夹回填后
+  // 走的是同一条路——同一校验、同一重扫、同一提示，不许分叉。
+  async function addXpPath() {
+    const input = $('#xpInput', root);
+    const val = (input && input.value || '').trim();
+    if (!val) { toast(L('先填一个路径。', 'Enter a path first.')); return; }
+    try {
+      const xpR = await B.call('rules.addPath', { ruleId, path: val });
+      await rescanRuleFamily();
+      toast(xpR.exists === false
+        ? L('已添加。提醒一句：这个路径现在还不存在，扫描时找不到就会跳过——确认没填错。', 'Added. One note: this path does not exist right now, so scans will skip it — double-check it is right.')
+        : L('已添加，已重新扫描本项。', 'Added — this item has been rescanned.'));
+      showDetail(ruleId);
+    } catch (e) { toast(e.message); }
+  }
+  if (xpAdd) xpAdd.onclick = addXpPath;
+  // 选择文件夹…（v0.3.18.1）：原生对话框选根目录，回填输入框后直接走
+  // addXpPath 同一添加流程；取消选择（path 为空）什么都不发生。
+  const xpPick = $('[data-xp-pick]', root);
+  if (xpPick) xpPick.onclick = async () => {
+    try {
+      const pr = await B.call('rules.pickPath', { ruleId });
+      if (!pr || !pr.path) return;
+      const input = $('#xpInput', root);
+      if (input) input.value = pr.path;
+      await addXpPath();
+    } catch (e) { toast(e.message); }
+  };
+  $$('[data-xp-del]', root).forEach((b) => b.onclick = async () => {
+    try { await B.call('rules.removePath', { ruleId, path: b.dataset.xpDel }); await rescanRuleFamily(); toast(L('已删除，已重新扫描本项。', 'Removed — this item has been rescanned.')); showDetail(ruleId); }
+    catch (e) { toast(e.message); }
+  });
   // 问 AI（v0.3.0 落点 B）：回答就地展示在明细里，规则结论条在 AI 原文之前
   const aiBtn = $('[data-act="ai"]', root);
   if (aiBtn) aiBtn.onclick = async () => {
@@ -1322,13 +1767,18 @@ async function showDetail(ruleId) {
   copyBtn.onclick = async () => { if (selPath) { await B.call('clipboard.setText', { text: selPath }); toast(L('路径已复制。','Path copied.')); } };
   locateBtn.onclick = async () => { if (selPath) { await B.call('node.locateInExplorer', { path: selPath }); } };
   const chk = $('[data-act="check"]', root);
-  if (chk) chk.onclick = () => { S.checked.add(ruleId); close(); refreshCardsAndBar(); };
+  if (chk) chk.onclick = () => {
+    // 专清项的勾选落专清页自己的账（v0.3.19.0）：勾错地方，首页会凭空
+    // 多一个勾、专清页却没反应——按规则在哪套卡片里决定落哪套。
+    if (S.chatCards.some((c) => c.rows.some((r) => r.ruleId === ruleId))) { S.chatChecked.add(ruleId); close(); refreshChatCardsAndBar(); }
+    else { S.checked.add(ruleId); close(); refreshCardsAndBar(); }
+  };
 }
 
-// 清理确认流：与 WPF 版 HomeView.Clean_Click 逐项一致
-async function doClean() {
-  const sel = selectedRows();
-  if (!sel.length) { await alertDlg(L('极清','JiQing'), L('还没有勾选任何可清理项。','Nothing ticked to clean yet.')); return; }
+// 清理确认流：与 WPF 版 HomeView.Clean_Click 逐项一致。四步确认（单独
+// 确认／二档逐项／提权策略／总确认）首页与专清页共用 confirmClean——
+// 两页的代价提示与确认强度必须一模一样，不许专清页少一道确认。
+async function confirmClean(sel) {
   const h = S.home;
   // ① SeparateConfirm 项永远单独确认，只问第一个（与 WPF 一致）：标题与正文
   // 按项生成——正文用该项自己的代价文案（旧系统目录的代价即「放弃回滚」），
@@ -1340,7 +1790,7 @@ async function doClean() {
       body: `${L('即将清理「','About to clean “')}${m1.name}${L('」（约 ','” (about ')}${fmtBytes(shaderEff(m1).bytes)}）。\n\n${m1.cost}` + (m1.confirmNote ? `\n\n${m1.confirmNote}` : '') + `\n\n${L('确认要清理这一项吗？','Really clean this item?')}`,
       okText: L('确认清理','Confirm cleanup'), cancelText: L('取消','Cancel')
     });
-    if (!ok) return;
+    if (!ok) return false;
   }
   // ② 二档再逐项确认一次（文案去掉「二档」说法，代价逐项列明）
   const tier2 = sel.filter((r) => r.tier === 2 && !r.separateConfirm);
@@ -1351,7 +1801,7 @@ async function doClean() {
       body: `${L('以下项目将被清理，请逐项看清代价：','The following items will be cleaned — check each cost carefully:')}\n\n${list}\n\n${L('文件先进隔离区保留 ','Files go to quarantine first, kept for ')}${h.retentionDays}${L(' 天（回收站与官方通道项除外），期间可还原。继续吗？',' days (except Recycle Bin and official-channel items) and can be restored meanwhile. Continue?')}`,
       okText: L('继续','Continue'), cancelText: L('取消','Cancel')
     });
-    if (!ok) return;
+    if (!ok) return false;
   }
   // ③ 需管理员但未提权：按设置里的提权策略走（ask 每次先问 / auto 自动重启 / never 跳过）
   const needAdmin = sel.filter((r) => r.needsAdmin);
@@ -1359,7 +1809,7 @@ async function doClean() {
     const policy = (S.init && S.init.elevationPolicy) || 'ask';
     if (policy === 'auto') {
       try { await B.call('app.relaunchAdmin'); } catch (e) { toast(e.message); }
-      return;
+      return false;
     }
     if (policy !== 'never') {
       const names = needAdmin.map((r) => r.name).join('、');
@@ -1370,7 +1820,7 @@ async function doClean() {
       });
       if (ok) {
         try { await B.call('app.relaunchAdmin'); } catch (e) { toast(e.message); }
-        return;
+        return false;
       }
     }
     // never 或问过选了取消：这些项本次跳过、其余照常（引擎侧会计入「权限不足已跳过」）
@@ -1382,26 +1832,160 @@ async function doClean() {
     body: `${L('将清理 ','Will clean ')}${sel.length}${L(' 项，约 ',' item(s), about ')}${fmtBytes(total)}${L('。\n删除先进隔离区（',' .\nFiles go to quarantine first (')}${h.quarantineRoot}${L('），保留 ','), kept for ')}${h.retentionDays}${L(' 天可还原。\n\n确认开始清理吗？',' days and restorable.\n\nStart cleaning?')}`,
     okText: L('开始','Start'), cancelText: L('取消','Cancel')
   });
-  if (!ok) return;
+  if (!ok) return false;
+  return true;
+}
+
+async function doClean() {
+  const sel = selectedRows();
+  if (!sel.length) { await alertDlg(L('极清','JiQing'), L('还没有勾选任何可清理项。','Nothing ticked to clean yet.')); return; }
+  if (!(await confirmClean(sel))) return;
+  await runClean(sel, 'home');
+}
+
+// 专清页进页说明（v0.3.22.0，用户亲定）：第一次打开专清页先弹——这页
+// 量大、整批超隔离区上限时直删找不回，话先说在前面。带「不再提示」
+// 勾选，勾了才不再弹（状态存宿主设置 chatIntroDismissed）；设置页
+// 行为组里留了重置入口，随时能把提示找回来。
+async function maybeShowChatIntro() {
+  const ep = viewEpoch();
+  try {
+    const st = await B.call('settings.get');
+    if (!st || st.chatIntroDismissed) return;
+    // B11（v0.3.23.0）：异步回来先验人还在专清页、同代际——旧版不验，
+    // 请求往返间切走的话，这一页的说明会盖到别的页面上。
+    if (S.view !== 'chatclean' || !epochAlive(ep)) return;
+    const root = $('#modalRoot'); if (!root) return;
+    root.innerHTML = `
+      <div class="modal-mask"><div class="modal">
+        <div class="modal-h">${icon('warn')}${L('先看一眼：这一页跟首页不一样', 'A quick heads-up: this page is different')}</div>
+        <div class="modal-b plain">
+          <p>${L('这一页清的是 QQ、微信攒下来的图片、视频、语音这些大块头，量很大——群图片一项就可能上百 GB。', 'This page cleans the heavy stuff QQ and WeChat pile up — pictures, videos, voice messages. The amounts are big: group pictures alone can run past a hundred GB.')}</p>
+          <p>${L('装得进隔离区的，照样先进隔离区、能还原；<b>整批超过隔离区可用额、装不下的时候，会直接删除——不进隔离区，删了找不回来</b>。真到那一步，清理之前会再弹一道大字确认，把删多少、多少个文件、每一项是什么模式都摆明，你看清了再点。', 'Whatever fits in quarantine still goes there first and can be restored. <b>But when a whole batch is over the room left in quarantine and cannot be held, it is deleted directly — no quarantine, and no way back.</b> If that ever happens, one more big-print confirmation appears before anything is deleted, spelling out how much, how many files, and which mode each item is on — you only proceed after seeing it.')}</p>
+          <p>${L('所以动手之前，把每一项的大小和清理模式看清楚：<b>全部删除</b>／<b>仅删 30 天前</b>／<b>按月清理</b>／<b>不删除</b>——模式就摆在每张卡片上，加粗标着、边框是亮色，一眼能看到。只想清其中一样时（比如只清图片），把另一项设成「不删除」，它这次就不会被碰。', 'So before you clean, check every item’s size and clean mode: <b>delete all</b> / <b>only older than 30 days</b> / <b>clean by month</b> / <b>do not delete</b> — the mode sits right on each card, bold with a bright border, hard to miss. To clean just one kind (pictures only, say), set the other item to “do not delete” and it will not be touched this time.')}</p>
+          <label style="display:flex;gap:8px;align-items:center;margin-top:14px;cursor:pointer"><input type="checkbox" id="chatIntroNoShow"> ${L('不再提示', 'Don’t show this again')}</label>
+        </div>
+        <div class="modal-f"><button class="btn primary" id="chatIntroOk">${L('知道了', 'Got it')}</button></div>
+      </div></div>`;
+    $('#chatIntroOk', root).onclick = async () => {
+      const noShow = !!($('#chatIntroNoShow', root) && $('#chatIntroNoShow', root).checked);
+      root.innerHTML = '';
+      if (noShow) { try { await B.call('chat.setIntroDismissed', { dismissed: true }); } catch (_) { } }
+    };
+  } catch (_) { }
+}
+
+// 专清直删预判（v0.3.22.0；A8 v0.3.23.0 改可用额口径）：与宿主同一
+// 个口径——整批按当前模式算出的实际删除量超过隔离区可用额（上限 −
+// 当前存量），就整批直删。上限与存量取首页数据里的 quarantineCapGB/
+// quarantineUsedBytes；这里只做展示侧同口径预判、给确认弹窗用，最终
+// 判定在引擎 DecideBatchDisposal，报告与历史按宿主实际执行如实标注。
+function chatDirectInfo(sel) {
+  const capGB = S.home && S.home.quarantineCapGB;
+  if (!capGB) return null;
+  const capBytes = capGB * 1024 * 1024 * 1024;
+  const usedBytes = (S.home && S.home.quarantineUsedBytes) || 0;
+  const bytes = sel.reduce((a, r) => a + shaderEff(r).bytes, 0);
+  const files = sel.reduce((a, r) => a + shaderEff(r).count, 0);
+  return bytes > capBytes - usedBytes ? { bytes, files, capGB, usedBytes } : null;
+}
+
+function chatModeLabel(r) {
+  if (!r.shader) return '';
+  const st = shaderSelFor(r);
+  if (st.mode === 'none') return L('不删除', 'Do not delete');
+  if (st.mode === 'all') return L('全部删除', 'Delete all');
+  if (st.mode === 'months') {
+    const names = (st.months || []).map((k) => { const b = (r.shader.buckets || []).find((x) => x.key === k); return b ? b.label : k; });
+    return L('按月清理', 'Clean by month') + (names.length ? `（${names.join('、')}）` : '');
+  }
+  return L('仅删 30 天前', 'Only older than 30 days');
+}
+
+// 专清直删的最后一道闸（v0.3.22.0）：总量、文件数做大做亮，逐项再把
+// 大小和当前模式摆一遍——用户原话「用户不看，删了岂不是后悔」，这一
+// 窗就是防后悔的。点「我看清了，直接删除」才放行。
+async function confirmChatDirect(sel, dd) {
+  const lines = sel.map((r) => {
+    const e = shaderEff(r);
+    const m = chatModeLabel(r);
+    return `<div class="dd-row"><span class="dd-name">${esc(r.name)}</span><span class="dd-size">${fmtBytes(e.bytes)} · ${e.count} ${L('个文件', 'files')}</span>${m ? `<span class="dd-mode">${esc(m)}</span>` : ''}</div>`;
+  }).join('');
+  return showModal({
+    title: L('最后一道确认：这一批直接删除', 'Final check: this batch is deleted directly'),
+    iconName: 'warn', danger: true, plain: true,
+    body: `<div class="dd-big">${L('将直接删除 ', 'Deleting directly: ')}${fmtBytes(dd.bytes)}${L(' · 共 ', ' · ')}${dd.files}${L(' 个文件', ' files in total')}</div>
+      <div class="dd-warn">${L(`这一批总量超过了隔离区的可用额（上限 ${dd.capGB} GB，里面已经存了 ${fmtBytes(dd.usedBytes || 0)}），装不下——所以<b>不进隔离区、删了找不回来</b>。逐项再对一眼大小和模式，没问题再点删除：`, `This batch is over the room left in quarantine (cap ${dd.capGB} GB, ${fmtBytes(dd.usedBytes || 0)} already held) and cannot be held — so it <b>skips quarantine and cannot be recovered</b>. Check each item’s size and mode once more before you confirm:`)}</div>
+      <div class="dd-list">${lines}</div>`,
+    okText: L('我看清了，直接删除', 'I’ve checked — delete directly'),
+    cancelText: L('再想想', 'Not yet')
+  });
+}
+
+async function doChatClean() {
+  const sel = chatSelectedRows();
+  if (!sel.length) { await alertDlg(L('极清','JiQing'), L('还没有勾选任何可清理项。','Nothing ticked to clean yet.')); return; }
+  if (!S.home) { try { S.home = await B.call('app.getHome'); } catch (_) { } }
+  if (!S.home) { toast(L('还没读到首页数据，先回首页看一眼再回来。','Home data is not loaded yet — visit Home first, then come back.')); return; }
+  if (!(await confirmClean(sel))) return;
+  // 专清直删最后一道闸（v0.3.22.0）：整批超上限时宿主整批直删、不进
+  // 隔离区——普通四步确认之后再加这一道大字确认才放行。演习模式不动
+  // 真文件，跳过这道闸（普通确认里已经写明是演习）。
+  if (!S.home.dryRun) {
+    const dd = chatDirectInfo(sel);
+    if (dd && !(await confirmChatDirect(sel, dd))) return;
+    // A3（v0.3.23.0）：直删过密码锁——锁开着时，这一删和隔离区的彻底
+    // 删除同级，先输密码、随 clean.execute 一起发给宿主校验（宿主侧
+    // 同口径预判后过 GateQuarantineAction）。输错由 runClean 把「密码
+    // 不对」带回来，在这里带错重试（不锁死）；取消＝不执行。锁没开
+    // （默认）时整段跳过，行为与旧版一字不变。
+    if (dd) {
+      let lockSet = false;
+      try { const st = await B.call('settings.get'); lockSet = !!(st && st.quarantineLockSet); } catch (_) { }
+      if (lockSet) {
+        let err = '';
+        for (;;) {
+          const pwd = await passwordDlg(L('隔离区密码锁', 'Quarantine password lock'), L('隔离区密码锁已开启：这一批要直接删除、不进隔离区，和彻底删除一样要先输密码。输错了不会锁死，再试就行。', 'The quarantine password lock is on: this batch is deleted directly, skipping quarantine — like permanent deletion, it needs the password first. A wrong try never locks you out — just try again.'), err);
+          if (pwd == null) return;
+          const rc = await runClean(sel, 'chat', pwd);
+          if (rc !== 'wrong-password') return;
+          err = L('密码不对，这个操作没有执行。再试一次；真忘了密码，隔离区文件可以在资源管理器里打开隔离区目录自己处理，也可以清掉设置里的锁记录重设（办法在使用说明的「常见问题」里）。', 'Wrong password — this action was not performed. Try again; if you truly forgot it, quarantined files can be handled by opening the quarantine folder in Explorer, or you can clear the lock record in the settings file and set a new password (the guide’s FAQ has the steps).');
+        }
+      }
+    }
+  }
+  await runClean(sel, 'chat');
+}
+
+// 执行段（四步确认已过）：scope 决定宿主从哪份扫描结果取项、报告与
+// 勾选落哪一页的账；宿主据 scope=chat 给隔离批次与历史打「QQ/微信
+// 专清」来源，历史页一眼能认出这批出自专清页。
+async function runClean(sel, scope, password) {
+  const chat = scope === 'chat';
+  const dryRun = !!(S.home && S.home.dryRun);
   S.cleaning = true;
   mascotSync();
-  refreshCardsAndBar(); // 重渲染选择栏：清理钮禁用＋「取消清理」钮出现（F13）
+  if (chat) refreshChatCardsAndBar(); else refreshCardsAndBar(); // 重渲染选择栏：清理钮禁用＋「取消清理」钮出现（F13）
   try {
     const shaderModes = {};
     sel.filter((r) => r.shader).forEach((r) => { const st = shaderSelFor(r); shaderModes[r.ruleId] = { mode: st.mode, months: st.months || [] }; });
-    const report = await B.call('clean.execute', { ruleIds: sel.map((r) => r.ruleId), shaderModes });
-    S.report = report;
-    S.checked.clear();
+    const report = await B.call('clean.execute', { ruleIds: sel.map((r) => r.ruleId), shaderModes, scope, password: password ?? null });
+    if (chat) { S.chatReport = report; S.chatChecked.clear(); } else { S.report = report; S.checked.clear(); }
     S.home = await B.call('app.getHome');
-    if (!h.dryRun) mascotCleanDone();
-    toast(h.dryRun ? L('演习清理完成。','Dry run complete.') : L('清理完成。','Cleanup complete.'));
+    if (!dryRun) mascotCleanDone();
+    toast(dryRun ? L('演习清理完成。','Dry run complete.') : L('清理完成。','Cleanup complete.'));
   } catch (e) {
-    if (e.message && e.message.startsWith(L('清理已取消','Cleanup cancelled'))) toast(e.message);
-    else if (S.view === 'home') await alertDlg(L('极清','JiQing'), L('清理出错：','Cleanup error: ') + e.message);
+    // A3：带密码的调用被宿主判「密码不对」时不弹错——把信号带回
+    // doChatClean 的密码循环里带错重试（宿主在过锁阶段就拦下，
+    // 此时一个文件都还没动）。
+    if (password !== undefined && e.message && (e.message.indexOf('密码不对') >= 0 || e.message.indexOf('Wrong password') >= 0)) return 'wrong-password';
+    if (e.message && e.message.startsWith(L('清理已取消', 'Cleanup cancelled'))) toast(e.message);
+    else if (S.view === (chat ? 'chatclean' : 'home')) await alertDlg(L('极清', 'JiQing'), L('清理出错：', 'Cleanup error: ') + e.message);
   } finally {
     S.cleaning = false;
     mascotSync();
-    if (S.view === 'home') renderHome();
+    if (chat) { if (S.view === 'chatclean') renderChatClean(); }
+    else if (S.view === 'home') renderHome();
   }
 }
 
@@ -1427,6 +2011,7 @@ async function renderQuarantine() {
 function renderQuarantineData(data) {
   const wrap = $('#qWrap');
   if (!wrap) return;
+  Q_LOCK = !!data.lockSet;   // 密码锁状态随列表回读刷新（v0.3.16.0）
   let html = `<div style="color:var(--muted);margin-bottom:12px">${esc(data.summary)}
     <button class="link-btn" id="qOpenDir" style="margin-left:10px">${icon('open')}${L('打开隔离区目录','Open quarantine folder')}</button></div>`;
   // 改址遗留提示（v0.3.8.6）：换过位置又没搬走的旧内容在这里常驻点名，
@@ -1468,7 +2053,7 @@ function renderQuarantineData(data) {
         body: `${L('将把批次 ','Will restore batch ')}${id}${L(' 的 ',' ')}${b ? b.count : ''}${L(' 个文件（',' file(s) (')}${b ? b.sizeText : ''}${L('）还原到它们原来的路径。\n\n如果原位置已经有同名文件，那个文件不会被覆盖——冲突的文件会跳过并在结果里告诉你。确认还原吗？',') to their original paths.\n\nIf a file with the same name already exists there, it will not be overwritten — conflicting files are skipped and reported. Restore?')}`
       });
       if (!ok) return;
-      try { const r = await B.call('quarantine.restoreAll', { batchId: id }); toast(r.message.split('\n')[0]); renderQuarantineData(r.list); }
+      try { const r = await qLockedCall('quarantine.restoreAll', { batchId: id }); if (!r) return; toast(r.message.split('\n')[0]); renderQuarantineData(r.list); }
       catch (e) { toast(e.message); }
     };
     $('[data-act="purge"]', bel).onclick = async () => {
@@ -1478,7 +2063,7 @@ function renderQuarantineData(data) {
         body: `${L('将彻底删除批次 ','Will permanently delete batch ')}${id}${L('：共 ',' — total ')}${b ? b.count : ''}${L(' 个文件、',' file(s), ')}${b ? b.sizeText : ''}${L('。\n\n删了就真没了、不可恢复，也不再有任何办法找回。确认要彻底删除吗？','.\n\nOnce deleted they are gone for good — unrecoverable, with no way back. Really delete permanently?')}`
       });
       if (!ok) return;
-      try { const r = await B.call('quarantine.purge', { batchId: id }); toast(r.message); renderQuarantineData(r.list); }
+      try { const r = await qLockedCall('quarantine.purge', { batchId: id }); if (!r) return; toast(r.message); renderQuarantineData(r.list); }
       catch (e) { toast(e.message); }
     };
     $$('[data-restore]', bel).forEach((btn) => btn.onclick = async () => {
@@ -1489,7 +2074,7 @@ function renderQuarantineData(data) {
         body: `${L('将把这个文件还原到它原来的路径：\n','Will restore this file to its original path:\n')}${entry ? entry.path : ''}${L('\n\n如果原位置已经有同名文件，那个文件不会被覆盖、这个文件会留在隔离区里。确认还原吗？','\n\nIf a file with the same name already exists there, it will not be overwritten and this file stays in quarantine. Restore?')}`
       });
       if (!ok) return;
-      try { const r = await B.call('quarantine.restoreEntry', { batchId: id, entryId: btn.dataset.restore }); toast(r.message); renderQuarantineData(r.list); }
+      try { const r = await qLockedCall('quarantine.restoreEntry', { batchId: id, entryId: btn.dataset.restore }); if (!r) return; toast(r.message); renderQuarantineData(r.list); }
       catch (e) { toast(e.message); }
     });
   });
@@ -1528,7 +2113,7 @@ async function renderSettings() {
   catch (e) { if (epochAlive(ep)) viewErrorState(L('设置读取失败','Failed to load settings'), e, () => renderSettings()); return; }
   if (!epochAlive(ep)) return;
   view.innerHTML = `
-  <div class="view-head"><h1>${L('设置','Settings')}</h1><span class="sub">${L('与老版本共用同一份设置，改哪边都认','Shares one settings file with the old version — changes on either side count')}</span></div>
+  <div class="view-head"><h1>${L('设置','Settings')}</h1><span class="sub">${L('设置都存在数据目录的 settings.json 里，改完点最下面的「保存设置」生效','All settings live in settings.json in the data folder — click Save settings at the bottom to apply')}</span></div>
   <div class="set-grid">
   <div class="set-group"><h2>${L('隔离区','Quarantine')}</h2>
     <div class="set-row"><label>${L('隔离区位置','Quarantine location')}</label><div class="grow"><input type="text" id="sRoot" value="${esc(s.quarantineRoot)}"><button class="btn small" id="sPick">${L('选择目录','Choose folder')}</button><button class="btn small" id="sRootDefault">${L('恢复默认','Restore default')}</button></div></div>
@@ -1536,6 +2121,10 @@ async function renderSettings() {
     ${(s.leftoverQuarantines || []).map((l) => `<div class="set-row"><label></label><span class="hint" style="color:var(--warn)">${L('旧位置 ','Old location ')}${esc(l.path)}${L(' 里还有 ',' still holds ')}${l.count}${L(' 个隔离文件（',' quarantined file(s) (')}${esc(l.bytesText)}${L('），没有丢，还在那里——想还原它们，把位置改回那个路径就行。',') — not lost, still there. To restore them, just set the location back to that path.')}</span></div>`).join('')}
     <div class="set-row"><label>${L('保留天数（1–30）','Retention days (1–30)')}</label><input type="number" id="sDays" min="1" max="30" value="${s.retentionDays}"><span class="hint">${L('到期批次在下次启动时自动删除','Expired batches are deleted automatically on next start')}</span></div>
     <div class="set-row"><label>${L('隔离区上限（GB）','Quarantine cap (GB)')}</label><input type="number" id="sCap" min="1" step="1" value="${s.capGB}"></div>
+    <div class="set-row"><label>${L('隔离区密码锁','Quarantine password lock')}</label>${s.quarantineLockSet
+      ? `<span class="hint">${L('已开启：隔离区的彻底删除、恢复，改隔离区设置（位置/保留天数/上限），以及专清整批直删时要输密码；日常扫描、清理、查看不拦。', 'On: permanent deletion and restore in the quarantine, changing quarantine settings (location / retention days / cap), and a direct-deleted QQ/WeChat batch ask for the password. Scanning, cleaning and viewing stay open.')}</span><button class="btn small" id="sLockChange">${L('修改密码', 'Change password')}</button><button class="btn small" id="sLockOff">${L('关闭密码锁', 'Turn off')}</button>`
+      : `<span class="hint">${L('未开启（可选）。开启后，隔离区的彻底删除、恢复，改隔离区设置（位置/保留天数/上限），以及专清整批直删时要输密码；日常扫描、清理、查看不拦。','Off (optional). When on, permanent deletion and restore in the quarantine, changing quarantine settings (location / retention days / cap), and a direct-deleted QQ/WeChat batch ask for the password. Scanning, cleaning and viewing stay open.')}</span><button class="btn small" id="sLockOn">${L('设置密码','Set a password')}</button>`}</div>
+    <div class="set-row"><label></label><span class="hint">${L('先把两条丑话说清：①这把锁防的是家人手贱点错，不是加密——隔离区文件本体还在硬盘上，懂的人绕过极清照样能动；②密码只存哈希、原密码找不回来，但这把锁只是软件关卡——真忘了，在资源管理器里打开隔离区目录就能自己处理文件，或者清掉设置里的锁记录重设新密码（具体办法在使用说明的「常见问题」里）。到期自动清理照常工作，不受这把锁影响。','Two ugly truths, plainly: (1) this lock guards against a family member misclicking — it is not encryption: the quarantined files themselves still sit on the disk, and anyone who knows how can get at them without JiQing. (2) Only a hash of the password is stored, so the password itself cannot be recovered — but the lock is only a software gate: if you truly forget it, open the quarantine folder in Explorer and handle the files yourself, or clear the lock record in the settings file and set a new password (the FAQ in the user guide has the steps). Automatic expiry keeps working and is not affected by this lock.')}</span></div>
   </div>
   <div class="set-group"><h2>${L('扫描门槛','Scan thresholds')}</h2>
     <div class="set-row"><label>${L('临时文件年龄（小时）','Temp file age (hours)')}</label><input type="number" id="sTempAge" min="0" value="${s.tempAgeHours}"><span class="hint">${L('比这新的临时文件不动','Temp files newer than this are left alone')}</span></div>
@@ -1556,6 +2145,7 @@ async function renderSettings() {
       <option value="auto" ${s.elevationPolicy === 'auto' ? 'selected' : ''}>${L('自动用管理员身份重启','Restart as administrator automatically')}</option>
       <option value="never" ${s.elevationPolicy === 'never' ? 'selected' : ''}>${L('不用管理员权限，能清多少算多少','Never use administrator rights — clean what is possible')}</option>
     </select></div>
+    <div class="set-row"><label>${L('专清页进页说明','Chat-cleanup intro')}</label><span class="hint" id="sChatIntroState">${s.chatIntroDismissed ? L('已设为不再提示','Set to stay hidden') : L('打开专清页时先弹出','Shown when the page opens')}</span><button class="btn small" id="sChatIntroBtn">${s.chatIntroDismissed ? L('重新显示','Show it again') : L('不再提示','Don’t show again')}</button><span class="hint">${L('第一次打开 QQ/微信专清页时弹出的那页说明（量大、超过隔离区可用额整批直删找不回）；勾过「不再提示」之后，可以在这里把它找回来','The note that pops up the first time you open the QQ/WeChat cleanup page (big amounts; batches over the quarantine’s remaining room are deleted directly, with no way back). If you ticked “don’t show again”, this is where you bring it back.')}</span></div>
   </div>
   <div class="set-group"><h2>${L('AI 分析','AI analysis')}</h2>
     <div class="set-row"><label>${L('接口地址','Endpoint URL')}</label><div class="grow"><input type="text" id="sAiUrl" value="${esc(s.aiBaseUrl)}" placeholder="https://api.deepseek.com"></div></div>
@@ -1570,7 +2160,6 @@ async function renderSettings() {
     <div class="set-row"><label>${L('数据目录','Data folder')}</label><span class="mono">${esc(s.dataDir)}</span><button class="btn small" id="sOpenData">${L('打开','Open')}</button></div>
     <div class="set-row"><label>${L('界面字体','UI font')}</label><span class="hint">${L('苹方（系统自带）→ 鸿蒙黑体 HarmonyOS Sans SC（华为终端有限公司授权使用）→ 微软雅黑 UI','PingFang (system) → HarmonyOS Sans SC (licensed by Huawei Device Co., Ltd.) → Microsoft YaHei UI')}</span></div>
     <div class="set-row"><label>${L('制作','Made by')}</label><span>${L('戏言玩家 与 Muse 好大儿 共同制作','Made by Xiyan Wanjia & Muse Haodaer')}</span></div>
-    <div class="set-row"><label>${L('鸣谢','Credits')}</label><span class="hint">${L('已移到左侧导航的「关于」页。','Moved to the About page in the left navigation.')}</span></div>
   </div>
   <div class="set-savebar"><button class="btn primary" id="sSave">${L('保存设置','Save settings')}</button><button class="btn small" id="sMigCancel" style="display:none">${L('取消搬迁','Cancel move')}</button><span class="hint" id="sMsg"></span></div>
   </div>`;
@@ -1600,6 +2189,59 @@ async function renderSettings() {
   });
   $('#sMigCancel').onclick = () => B.call('quarantine.migrateCancel');
   $('#sOpenData').onclick = () => B.call('history.openDataDir');
+  // 专清页进页说明重置（v0.3.22.0）：行为组里的开关——点了立刻经桥落盘
+  // 并原地翻面（状态字＋按钮字一起换），不走整表保存、不必等「保存设置」。
+  const ciBtn = $('#sChatIntroBtn');
+  if (ciBtn) ciBtn.onclick = async () => {
+    const next = !s.chatIntroDismissed;
+    try {
+      const r = await B.call('chat.setIntroDismissed', { dismissed: next });
+      s.chatIntroDismissed = !!(r && r.chatIntroDismissed);
+      const stEl = $('#sChatIntroState');
+      if (stEl) stEl.textContent = s.chatIntroDismissed ? L('已设为不再提示', 'Set to stay hidden') : L('打开专清页时先弹出', 'Shown when the page opens');
+      ciBtn.textContent = s.chatIntroDismissed ? L('重新显示', 'Show it again') : L('不再提示', 'Don’t show again');
+      toast(s.chatIntroDismissed ? L('已设为不再提示。', 'The intro will stay hidden.') : L('下次打开专清页时会先弹说明。', 'The intro will pop up next time you open the chat-cleanup page.'));
+    } catch (e) { toast(e.message); }
+  };
+  // 隔离区密码锁（v0.3.16.0）：设置/改密/关闭三态共用一个弹窗——改密与
+  // 关闭都要先验现在的密码（宿主校验，前端只收集）；设置时把两条丑话
+  // 在弹窗里再写一遍（防的是手贱点错、不是加密；忘了没找回办法）。
+  const lockDlg = (mode) => new Promise((resolve) => {
+    const root = $('#modalRoot');
+    const titles = { set: L('设置隔离区密码', 'Set quarantine password'), change: L('修改隔离区密码', 'Change quarantine password'), disable: L('关闭密码锁', 'Turn off the password lock') };
+    root.innerHTML = `<div class="modal-mask"><div class="modal">
+      <div class="modal-h">${icon('warn')}${esc(titles[mode])}</div>
+      <div class="modal-b plain">
+        ${mode !== 'set' ? `<div style="color:var(--muted);margin-bottom:5px">${L('现在的密码', 'Current password')}</div><input type="password" id="lkCur" autocomplete="off" style="margin-bottom:10px">` : ''}
+        ${mode !== 'disable' ? `<div style="color:var(--muted);margin-bottom:5px">${mode === 'set' ? L('设置一个密码（至少 4 位）', 'Choose a password (at least 4 characters)') : L('新密码（至少 4 位）', 'New password (at least 4 characters)')}</div><input type="password" id="lkNew" autocomplete="off" style="margin-bottom:10px">
+        <div style="color:var(--muted);margin-bottom:5px">${L('再输一次新密码', 'Type the new password again')}</div><input type="password" id="lkNew2" autocomplete="off">` : ''}
+        ${mode === 'set' ? `<div style="margin-top:10px;color:var(--warn)">${L('再提醒一遍：这把锁防的是家人手贱点错，不是加密——文件本体还在硬盘上，绕过极清照样能动；密码只存哈希、原密码找不回来，但真忘了有办法：打开隔离区目录自己处理文件，或者清掉设置里的锁记录重设新密码（办法在使用说明的「常见问题」里）。', 'One more time: this lock guards against a family member misclicking — it is not encryption; the files themselves stay on the disk and can be reached without JiQing. Only a hash is stored, so the password itself cannot be recovered — but a forgotten password is not a dead end: open the quarantine folder and handle the files yourself, or clear the lock record in the settings file and set a new password (the FAQ in the user guide has the steps).')}</div>` : ''}
+        <div id="lkErr" style="color:var(--danger);margin-top:8px"></div>
+      </div>
+      <div class="modal-f"><button class="btn" data-act="cancel">${L('取消', 'Cancel')}</button><button class="btn primary" data-act="ok">${mode === 'disable' ? L('关闭密码锁', 'Turn off') : L('确定', 'OK')}</button></div>
+    </div></div>`;
+    const close = (v) => { root.innerHTML = ''; resolve(v); };
+    $('[data-act="cancel"]', root).onclick = () => close(false);
+    $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(false); });
+    $('[data-act="ok"]', root).onclick = async () => {
+      const err = $('#lkErr', root);
+      const cur = mode !== 'set' ? $('#lkCur', root).value : '';
+      const nw = mode !== 'disable' ? $('#lkNew', root).value : '';
+      const nw2 = mode !== 'disable' ? $('#lkNew2', root).value : '';
+      if (mode !== 'disable' && nw !== nw2) { err.textContent = L('两次输入的新密码不一样。', 'The two new passwords do not match.'); return; }
+      try {
+        const r = mode === 'set' ? await B.call('quarantine.lockSet', { password: nw })
+          : mode === 'change' ? await B.call('quarantine.lockChange', { currentPassword: cur, password: nw })
+            : await B.call('quarantine.lockDisable', { currentPassword: cur });
+        if (r.settings) s.quarantineLockSet = !!r.settings.quarantineLockSet;
+        toast(r.message);
+        close(true);
+      } catch (e) { err.textContent = e.message; }
+    };
+    const first = root.querySelector('input'); if (first) first.focus();
+  });
+  const bindLock = (sel, mode) => { const b = $(sel); if (b) b.onclick = async () => { if (await lockDlg(mode)) renderSettings(); }; };
+  bindLock('#sLockOn', 'set'); bindLock('#sLockChange', 'change'); bindLock('#sLockOff', 'disable');
   // 设置整表保存（保存按钮与主题即时保存共用同一入口一份口径）：主题两维从
   // S.theme 读（控件点选时先落 S.theme 再走这里），darkTheme 冗余带上「实际
   // 生效明暗」，供宿主把老字段同步成用户正看到的样子。
@@ -1627,13 +2269,26 @@ async function renderSettings() {
       aiModel: $('#sAiModel').value,
       aiApiKey: $('#sAiKey').value,
       aiClearKey: aiClearPending,
-      aiRedact: $('#sAiRedact').checked
+      aiRedact: $('#sAiRedact').checked,
+      quarantinePassword: ''   // 隔离区密码锁（v0.3.16.0）：默认空＝无密码；锁开着且隔离区三项变了时，下面过闸后才把刚输的密码填进来随表发送
     };
     // 隔离区改址闸（v0.3.8.6）：位置跟当前不一样、且旧位置还有隔离内容时，
     // 先问清是「一起搬过去」还是「只改位置不搬」——绝不许静默改根、让旧
     // 文件看起来像凭空消失。用户取消＝整表都不保存（返回 null，调用方收手）。
     const newRoot = (payload.quarantineRoot || '').trim();
     const curRoot = (s.quarantineRoot || '').trim();
+    // 密码锁闸（v0.3.16.0）：锁开着且隔离区三项（位置/保留天数/上限）真
+    // 的变了，才先问密码、随整表一起发给宿主校验；只改主题/语言等其它
+    // 设置不许被这把锁误伤（宿主同口径再验一次）。取消输密码＝整表不存。
+    if (s.quarantineLockSet) {
+      const qChanged = (newRoot && newRoot.toLowerCase() !== curRoot.toLowerCase())
+        || payload.retentionDays !== s.retentionDays || payload.capGB !== s.capGB;
+      if (qChanged) {
+        const pwd = await passwordDlg(L('隔离区密码锁', 'Quarantine password lock'), L('隔离区密码锁已开启：修改隔离区的位置、保留天数或上限要先输密码。', 'The quarantine password lock is on: changing the quarantine location, retention days or cap needs the password first.'), '');
+        if (pwd == null) return null;
+        payload.quarantinePassword = pwd;
+      }
+    }
     if (newRoot && newRoot.toLowerCase() !== curRoot.toLowerCase()) {
       let imp = null;
       try { imp = await B.call('settings.quarantineImpact', { root: newRoot }); } catch (_) { }
@@ -1686,6 +2341,13 @@ async function renderSettings() {
     // 隔离区位置以宿主回读为准同步进本页闭包（v0.3.8.6）：不然改完址后
     // 本页再保存还会拿旧位置当「当前」再触发一次改址闸。
     if (r.settings && r.settings.quarantineRoot) s.quarantineRoot = r.settings.quarantineRoot;
+    // 保留天数/上限/密码锁状态同口径同步（v0.3.16.0）：不然存完一次后
+    // 本页再保存会拿旧值当「当前」，密码锁闸误判成「又改了」白问密码。
+    if (r.settings) {
+      s.retentionDays = r.settings.retentionDays;
+      s.capGB = r.settings.capGB;
+      s.quarantineLockSet = !!r.settings.quarantineLockSet;
+    }
     S.theme = { family: r.settings.themeFamily, mode: r.settings.themeMode, systemDark: !!r.settings.systemDark };
     if (S.init) {
       S.init.themeFamily = r.settings.themeFamily; S.init.themeMode = r.settings.themeMode;
@@ -1762,7 +2424,7 @@ async function renderSysSpace() {
   S._ssTouched = false;
   const ep = viewEpoch();
   const view = $('#view');
-  view.innerHTML = `<div class="view-head"><h1>${L('系统空间','System space')}</h1><span class="sub">${L('页面文件、休眠文件、组件存储、还原点——系统自己占的大头，在这里管','Page file, hibernation file, component store and restore points — the big chunks Windows itself takes, managed here')}</span></div><div class="empty">${L('正在读取…','Loading…')}</div>`;
+  view.innerHTML = `<div class="view-head"><h1>${L('系统空间','System space')}</h1><span class="sub">${L('页面文件、休眠文件、组件存储、还原点、权限记录日志——系统自己占的大头，在这里管','Page file, hibernation file, component store, restore points and the permission log — the big chunks Windows itself takes, managed here')}</span></div><div class="empty">${L('正在读取…','Loading…')}</div>`;
   let st;
   try { st = await withTimeout(B.call('sys.getState'), 15000, L('读取系统空间','loading system space')); }
   catch (e) { if (epochAlive(ep)) viewErrorState(L('系统空间读取失败','Failed to load system space'), e, () => renderSysSpace()); return; }
@@ -1773,12 +2435,13 @@ async function renderSysSpace() {
     return `<div class="pf-row"><span class="pf-drive">${esc(e.drive)}</span><span class="pf-cur">${cur}</span><span class="pf-size">${e.fileSizeText ? L('当前文件 ','Current file ') + esc(e.fileSizeText) : ''}</span></div>`;
   }).join('');
   view.innerHTML = `
-  <div class="view-head"><h1>${L('系统空间','System space')}</h1><span class="sub">${L('页面文件、休眠文件、组件存储、还原点——系统自己占的大头，在这里管','Page file, hibernation file, component store and restore points — the big chunks Windows itself takes, managed here')}</span></div>
+  <div class="view-head"><h1>${L('系统空间','System space')}</h1><span class="sub">${L('页面文件、休眠文件、组件存储、还原点、权限记录日志——系统自己占的大头，在这里管','Page file, hibernation file, component store, restore points and the permission log — the big chunks Windows itself takes, managed here')}</span></div>
   ${noAdmin ? `<div class="warn-list"><div class="warn-item">${icon('warn')}${L('这一页的修改需要管理员权限。','Changes on this page need administrator rights.')}<button class="link-btn" id="ssElevate">${L('以管理员身份重启','Restart as administrator')}</button></div></div>` : ''}
   <div class="ss-grid">
   <div class="set-group ss-wide"><h2>${L('虚拟内存（页面文件）','Virtual memory (page file)')}</h2>
     <div class="hint" style="margin-bottom:8px">${L('物理内存共 ','Total physical memory ')}${esc(st.totalRamText)}${L('。现在的设置：','. Current settings:')}</div>
     ${pfRows}
+    <div class="hint" style="margin:4px 0 8px">${L('建议只在一处设置虚拟内存：多个盘各放一份页面文件纯属浪费，留一处（优先放在快的盘上）就够了。','Set the page file in one place only: keeping one on several drives is a pure waste — a single one (preferably on a fast drive) is enough.')}</div>
     <div class="set-row"><label>${L('改哪个盘','Drive to change')}</label><select id="pfDrive">${st.drives.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}</select>
       <select id="pfMode">
         <option value="managed">${L('系统托管','System managed')}</option>
@@ -2025,22 +2688,158 @@ async function loadCamBox(noAdmin, ep) {
   };
 }
 
+// ---------------- 使用说明（v0.3.23.0 独立成页） ----------------
+// 照极播使用教程的形制（用户 14:40 亲令）：一句总起＋带中文序号的
+// 分节＋逐项详解＋末尾常见问题。原 .22 指南 12 节的定版措辞照搬
+// 重排，只按新形制补序号、补逐项（三档逐档/专清四模式/隔离区逐项/
+// 逐页一节/设置逐项）；入口只留关于页一处（14:42 亲定）。
+// v0.3.24.0 补全（用户 15:58 亲点「没把功能介绍全」）：逐页逐控件逐
+// 设置项盘点后补齐——首页的圆环/进度/明细动作/两个 AI 入口/用户文件
+// 区、空间分析的对账单与节点动作、系统空间五件逐项、设置的六组逐项
+// 全部落节；新增「十六、关于页与反馈」，常见问题顺延为十七。密码锁
+// 的说法按实话口径改（16:04 亲点）：密码找不回、但锁不是加密——FAQ
+// 里写清打开隔离区目录自理与清 settings.json 锁记录重设两条路。
+function renderGuide() {
+  const view = $('#view');
+  view.innerHTML = `
+  <div class="view-head"><h1>${L('使用说明','User guide')}</h1><span class="sub">${L('极清的完整说明书','The full JiQing manual')}</span></div>
+  <p style="margin-bottom:12px"><button class="link-btn" id="gdBack">${L('← 回到关于','← Back to About')}</button></p>
+  <div class="set-group about-group">
+    <div class="guide-sec"><p>${L('功能攒得不少了，这一页逐项讲清：每样东西干什么、怎么用、哪条线不能碰。第一次用极清，先把这一页看完再动手。','There are quite a few features by now, so this page goes through them item by item: what each does, how to use it, and where the lines are. New to JiQing? Read this page before your first cleanup.')}</p></div>
+    <div class="guide-sec"><h3>${L('一、先认三档','1. First, the three tiers')}</h3>
+    <p>${L('首页和专清页的每一项都分了档，动手前先认档。一档默认勾着，基本是缓存这类删了能自己长回来的东西，放心清。二档默认不勾，要你看清了自己勾——东西可能还有点用。三档只报告：只报占了多大，永远不给删除入口，像聊天记录、备份这种可能是唯一副本的东西，极清不替你做这个主。','Every item on Home and on the QQ/WeChat page carries a tier — check the tier before you touch anything. Tier 1 is ticked by default: mostly caches and the like that grow back on their own, safe to clean. Tier 2 is unticked by default and waits for you to tick it after a good look — the stuff may still be useful. Tier 3 is report-only: it tells you the size and never offers a delete entry — for things like chat history and backups that may be the only copy in existence, JiQing will not make that call for you.')}</p>
+    <p><b>${L('一档：','Tier 1: ')}</b>${L('默认勾着。都是缓存这一类：浏览器缓存、软件缓存、着色器缓存、缩略图缓存——删掉之后软件自己会重新生成，顶多下次打开慢一点。放心清。','Ticked by default. All caches: browser caches, app caches, shader caches, thumbnail caches — the app rebuilds them on its own after deletion; at worst the next launch is a little slower. Clean away.')}</p>
+    <p><b>${L('二档：','Tier 2: ')}</b>${L('默认不勾。东西可能还有点用，删了就真没了——像聊天里收的视频、软件存下来的离线内容。要清，先看清这一项到底是什么，确认不要了再自己勾上。','Unticked by default. The stuff may still be useful, and once deleted it is gone — videos received in chats, offline content an app saved. Look at what the item actually is first, and tick it yourself only when you are sure.')}</p>
+    <p><b>${L('三档：','Tier 3: ')}</b>${L('只报告。永远不给删除入口，只报占了多大：聊天记录的数据库、消息备份、别人传给你的文件——可能是唯一副本的东西都在这一档。想给它们瘦身，用原软件自带的管理功能。','Report only. Never a delete entry, only the size: chat-history databases, message backups, files other people sent you — anything that may be the only copy lives here. To slim those down, use the management tools built into the original app.')}</p></div>
+    <div class="guide-sec"><h3>${L('二、清理是怎么走的','2. How a cleanup runs')}</h3>
+    <p>${L('先扫描出清单，你在预览里看清楚、勾好，点确认之后才真正动手。清理时某个软件还开着，它那一项会被跳过（比如 QQ 还开着，它的缓存就清不动），关掉再清就行。清完有报告：实际释放了多少、哪些被跳过、为什么，都写在里面。','A scan lists everything first; you read the preview, tick what you want, and only the confirm click starts deleting. If some app is still running during cleanup, its item is skipped (QQ still open means its cache cannot be touched) — close it and clean again. Afterwards there is a report: how much was actually freed, what was skipped, and why.')}</p>
+    <p>${L('确认不是点一下就完事：带「单独确认」标记的项（比如旧系统残留）会自己先弹一道；二档项会逐项把代价摆出来让你点头；最后一道总确认把这次要清的每一项和总量再列一遍。哪一道点「取消」都不动手。清理开始之后也能中途取消：已经处理完的照常落账、进隔离区，没轮到的不动，账和磁盘对得上。','Confirmation is not a single click: items marked “separate confirmation” (leftovers of an old Windows install, for one) pop their own dialog first; tier-2 items present their cost one by one for your nod; and a final overall confirmation lists every item and the total once more. Cancelling at any step means nothing is touched. You can also cancel mid-cleanup: what is already processed is booked as usual and sits in quarantine, what was not reached stays untouched — the ledger always matches the disk.')}</p>
+    <p>${L('设置里有个「演习模式」（行为一组，默认关）：开着点清理，只走一遍流程出演习报告，一个文件都不真动。第一次用、或者拿不准某项清了会怎样，先开演习跑一遍看看。','Settings has a dry-run mode (Behaviour group, off by default): with it on, a cleanup walks the whole flow and produces a dry-run report without touching a single file. First time using JiQing, or unsure what cleaning an item would do? Turn dry-run on and take it for a spin first.')}</p></div>
+    <div class="guide-sec"><h3>${L('三、隔离区是后悔药','3. Quarantine is the undo button')}</h3>
+    <p>${L('删下来的文件先进隔离区躺着，不直接消失。默认保留 7 天（在设置页「隔离区」一组里能改，1 到 30 天），这段时间去左侧「隔离区」页，选中就能原样还原。只有你亲手点了「彻底删除」、或者到期被自动清掉，才是真的没了。隔离区装满时，会从最旧的批次开始淘汰。例外只有一处：QQ/微信专清的整批要是超过隔离区剩下的可用额装不下（可用额＝上限减掉里面已经存着的量；比如群图片上百 GB），会整批直接删除、不进隔离区——真到那一步，清理前会有大字确认，历史里也会标注清楚。','Deleted files go to quarantine first instead of vanishing. They are kept 7 days by default (changeable in the Quarantine group on the Settings page, 1 to 30 days); during that time, open the Quarantine page in the sidebar and restore anything as it was. Only your own click on permanent deletion, or automatic clearing after expiry, makes them truly gone. When quarantine fills up, the oldest batches are dropped first. There is exactly one exception: a QQ/WeChat cleanup batch that exceeds the room left in quarantine (the cap minus what is already held; group pictures can run past a hundred GB) is deleted directly instead of being held — and when that happens, a big-print confirmation appears first, and the history entry says so plainly.')}</p>
+    <p><b>${L('保留天数：','Retention days: ')}</b>${L('文件在隔离区躺多久，默认 7 天，在设置页「隔离区」一组里改，1 到 30 天。','How long files stay in quarantine: 7 days by default, changeable from 1 to 30 days in the Quarantine group on the Settings page.')}</p>
+    <p><b>${L('上限：','Cap: ')}</b>${L('隔离区最多占多少地方，同样在设置里改（默认 20 GB，最小 1 GB；填 0 不生效、会保留原值——上限是道保险丝，没有「不限」这个选项）。新批次装不下时，先从最旧的批次开始淘汰腾地方。','How much room quarantine may take at most, also set on the Settings page (20 GB by default, minimum 1 GB; entering 0 does not take effect and keeps the old value — the cap is a fuse, and there is no “unlimited” option). When a new batch does not fit, the oldest batches are dropped first to make room.')}</p>
+    <p><b>${L('到期淘汰：','Expiry: ')}</b>${L('躺满保留天数的批次会被自动清掉——这一次是真的删了，不再留。','A batch that has stayed its full retention is cleared automatically — that time it is really deleted, nothing kept.')}</p>
+    <p><b>${L('还原：','Restore: ')}</b>${L('在左侧「隔离区」页里选中批次（或者展开挑批次里的单个文件）点还原，原样放回它原来的位置。','On the Quarantine page in the sidebar, select a batch (or expand it and pick single files) and restore — everything goes back to exactly where it was.')}</p>
+    <p><b>${L('彻底删除：','Permanent deletion: ')}</b>${L('在隔离区页里亲手点，立刻真删，不等到期，删完找不回来。','Your own click on the Quarantine page: deleted for real, right away, no waiting for expiry, and no way back.')}</p>
+    <p><b>${L('位置：','Location: ')}</b>${L('隔离区默认放在一块本地盘根目录下的 CDiskCleanerQuarantine 文件夹里（哪块盘由程序按本机情况选，当前实际位置写在设置页和隔离区页顶上）。在设置页「隔离区」一组里能改位置、也能一键恢复默认。改位置时老批次会跟着搬过去；万一没搬干净，设置页和隔离区页都会留一行提示告诉你旧位置还剩什么，按提示把位置改回去就能还原那批。','Quarantine defaults to a CDiskCleanerQuarantine folder at the root of one of your local drives (the app picks the drive from what this PC has; the current location is shown at the top of the Settings page and the Quarantine page). The Quarantine group on the Settings page can move it or restore the default. Moving takes the existing batches along; if anything is left behind, both pages keep a note saying what remains at the old location — set the location back to that path and that batch can be restored.')}</p>
+    <p><b>${L('删一半失败了：','If a permanent deletion fails halfway: ')}</b>${L('彻底删除是逐个文件删的：哪个文件删不掉（被占用、被拒绝），报错会指名是哪个文件、什么原因；已经删掉的就删掉了，没删掉的还留在批次里，批次不会从账上消失——把占用的程序关掉，再点一次彻底删除就能删完，或者改走还原把剩下的拿回来。','Permanent deletion works file by file: if a file cannot be deleted (in use, access denied), the error names the file and the reason; what is already deleted is gone, what remains stays in the batch, and the batch never vanishes from the books — close whatever holds the file and click permanent deletion again to finish, or restore what is left instead.')}</p></div>
+    <div class="guide-sec"><h3>${L('四、隔离区密码锁','4. The quarantine password lock')}</h3>
+    <p>${L('可开可不开。开了只拦几件危险事：隔离区的彻底删除、还原，和改隔离区设置（位置、保留天数、上限），外加专清整批直删（见五）；平时的扫描、清理、看清单都不拦。丑话说在前：这把锁防的是家里人手贱点错，不是加密——文件本体还躺在硬盘上，懂的人绕开极清照样能动。密码只存哈希、原密码找不回来；但锁只是极清自己的一道软件关卡，真忘了不是死路：隔离区文件就是普通文件，打开隔离区目录自己就能处理；想恢复正常用锁，清掉设置文件里的锁记录就能重设新密码——具体步骤写在最后一节常见问题的「密码锁的密码忘了怎么办」里。输错密码不锁定、不惩罚，报错了再试就行；到期自动清理是程序自己的事，不经这把锁，锁开着照样按时清。','Optional. When on, it guards only a few dangerous actions: permanent deletion in quarantine, restoring from quarantine, changing quarantine settings (location, retention days, cap), and a direct-deleted QQ/WeChat batch (see section 5). Everyday scanning, cleaning and viewing stay open. The ugly truth up front: this lock guards against a family member misclicking — it is not encryption; the files themselves still sit on the disk and can be reached without JiQing. Only a hash of the password is stored, so the password itself cannot be recovered — but the lock is only a software gate inside JiQing, and forgetting it is not a dead end: quarantined files are ordinary files you can handle yourself by opening the quarantine folder, and to use the lock normally again you can clear the lock record in the settings file and set a new password — the steps are in the FAQ at the end (“I forgot the lock password — now what?”). A wrong password never locks you out or punishes you; just try again. Automatic expiry is the app’s own housekeeping and does not pass through this lock — it runs on schedule with the lock on.')}</p></div>
+    <div class="guide-sec"><h3>${L('五、QQ/微信专清','5. QQ/WeChat cleanup')}</h3>
+    <p>${L('QQ 和微信的东西不在首页扫，全在左侧「QQ/微信专清」页，进页也不会自动扫。先看页首的数据根对不对：数据在默认位置的什么都不用加；挪过盘的，把新位置加进来（手输或者点「选择文件夹…」都行）。然后自己点「开始扫描」，结果按账号分开出数。能清的项目带四种清理模式：全部删除、仅删 30 天前、按月勾选、不删除，选过的模式会记住。页面下方的报告区有四样只报不删：聊天数据库、消息备份、接收文件、群文件——数据库就是聊天记录本体，想给它瘦身，请用 QQ、微信自带的存储空间管理。再补一句量级的事：这一页动不动上百 GB，整批超过隔离区剩下的可用额（上限减掉已存量）装不下时，会整批直接删除、不进隔离区、找不回来；清理之前会再弹一道大字确认，把总量、文件数和每一项的模式摆明。第一次打开这一页时，也会先弹一页说明讲这件事（勾了「不再提示」就不再弹，设置页行为组里能重新打开）。','QQ and WeChat data is not scanned on Home at all — it lives on the QQ/WeChat cleanup page in the sidebar, and that page never scans on its own either. First check the data root at the top of the page: if your data sits in the default location there is nothing to add; if you moved it to another drive, add the new location (type it, or use the Browse… button). Then click Start scan yourself; results are broken down by account. Cleanable items carry four clean modes — delete all, only older than 30 days, pick months, or do not delete — and the mode you pick is remembered. The report zone at the bottom holds four report-only items: chat databases, message backups, received files and group files. The database is your chat history itself — to slim it down, use the storage management built into QQ or WeChat. One more thing about scale: this page routinely runs past a hundred GB, so when a whole batch exceeds the room left in quarantine (the cap minus what is already held) it is deleted directly — no quarantine, no way back — with one more big-print confirmation first, spelling out the total, the file count and each item’s mode. The first time you open this page, an intro note explains exactly this (tick “don’t show again” to silence it; the Behaviour group on the Settings page can bring it back).')}</p>
+    <p><b>${L('全部删除：','Delete all: ')}</b>${L('这一项这次扫到的文件全清。适合缩略图缓存这种纯缓存——反正打开聊天软件它自己还会重新生成。','Every file this item found this time is cleaned. Right for pure caches like thumbnails — the chat app rebuilds them on its own anyway.')}</p>
+    <p><b>${L('仅删 30 天前：','Only older than 30 days: ')}</b>${L('只清最后修改时间在 30 天之前的文件，最近一个月的留着。聊天图片、视频平时还会往回翻看，新的先留着；真正占地方的大头是攒了很久的旧文件。拿不准选哪个，先选这个。','Only files last modified more than 30 days ago are cleaned; the last month stays. Chat pictures and videos get looked back at while they are recent, so keep those; the real space hog is the old pile. When in doubt, pick this one.')}</p>
+    <p><b>${L('按月清理：','Clean by month: ')}</b>${L('把这一项的文件按月份分组列出来，你勾哪几个月就清哪几个月，其余月份不动。想只清掉某几个老月份、又怕误伤整段的时候用这个。月份签下面有「全选」和「取消全选」两个按钮，只管当前这一项的月份：月份多的时候批量勾、批量取消，不用一个个点。','The item’s files are listed grouped by month; tick the months you want cleaned and only those go. For clearing a few old months without touching the rest. Under the month chips sit Select all and Select none buttons that act only on this item’s months — bulk-tick or bulk-clear when there are many months, instead of clicking one by one.')}</p>
+    <p><b>${L('不删除：','Do not delete: ')}</b>${L('这一项这次不碰：勾了它也不会被清，不计入已选合计，清理的确认弹窗里也不会出现它。用法是单挑：想只删图，就把视频那一项设成不删除；想只删视频，就把图片设成不删除。模式会记住，下次扫描还是这个选择——真要清它的时候，记得先把模式改回来。','This item is left completely alone this time: even ticked, it is not cleaned, does not count into the selected total, and does not appear in the cleanup confirmation. It is for picking one kind only: to delete just the pictures, set the videos to Do not delete; to delete just the videos, set the pictures to Do not delete. The choice is remembered and still there at the next scan — when you do want the item cleaned, remember to switch its mode back first.')}</p>
+    <p>${L('数据根再多说两句：加错了、或者某个根现在不存在了，页面上会标出来，删掉那一行就行，不影响别的根。加完或删完数据根，相关的项会自动重新扫描，不用整页重扫。QQ 和微信是两组根，各加各的；同一个根加给任意一项，这一族的兄弟项都会一起去那边找。','Two more words on data roots: a root added by mistake, or one that no longer exists, is marked as such on the page — just remove that line; the other roots are unaffected. After adding or removing a root, the affected items rescan themselves automatically — no full-page rescan. QQ and WeChat keep separate root lists; a root added to any one item is shared by its siblings in the same family.')}</p>
+    <p>${L('再补一句锁的事：开了隔离区密码锁时，上面说的整批直删动手之前也要先输一次密码，和隔离区里的彻底删除是同一把锁；锁没开（默认）时不问，照旧走大字确认那一道。','One more word about the lock: with the quarantine password lock on, a direct deletion like the above asks for the password first — the same lock as permanent deletion in quarantine. With the lock off (the default), nothing is asked and the big-print confirmation is the only gate, as before.')}</p></div>
+    <div class="guide-sec"><h3>${L('六、首页','6. Home')}</h3>
+    <p>${L('首页管的是系统和常用软件那一摊：浏览器、显卡和各种软件的缓存，还有系统更新留下的残留。点「扫描」，清单按项列出来——每项标了档、大小、文件数，点开明细能看到具体是哪些文件。勾好之后点清理，先弹确认，确认了才动手；某个软件正开着，它那一项会被跳过，关掉再清就行。QQ、微信的东西不在这一页（见五）。这一页的线就两条：三档项只报不删，没有例外；看不清的项先展开明细看明白，别糊涂勾。','Home covers the system and everyday apps: browser, graphics and assorted app caches, plus leftovers from system updates. Click Scan and the list comes out item by item — each marked with its tier, size and file count, and Details shows the actual files. Tick what you want, click Clean, and a confirmation comes first; only the confirm starts deleting. If an app is still running, its item is skipped — close it and clean again. QQ and WeChat data is not here (see section 5). Two lines on this page: tier-3 items are report-only, no exceptions; and if an item is not clear to you, expand its details first — never tick blind.')}</p>
+    <p>${L('页首的圆环是系统盘的占用总览：用了多少、这次扫描能清多少、上次清理是什么时候、隔离区里现在存了多少，一眼看完。扫描时进度行带真实百分比（按扫描目标的完成度算，不是假动画）和已经发现的文件数；扫到一半想停，点「取消扫描」，已经扫出的结果不保留，下次重新扫。扫描和专清现在走混合提速路线：先逐个文件夹遍历，哪个目标大到一定程度（文件多或耗时长），就自动改走 MFT 直读文件表出数，MFT 读不了的盘全程遍历，数字口径一样。','The ring at the top is the system drive at a glance: how much is used, how much this scan can clean, when you last cleaned, and how much quarantine currently holds. While scanning, the progress line shows a real percentage (derived from scan-target completion, not a fake animation) and how many files have been found so far; to stop halfway, click Cancel scan — partial results are discarded and the next scan starts fresh. Home and QQ/WeChat scans now take a hybrid fast route: folders are walked first, and any target big enough (by file count or elapsed time) switches automatically to reading the MFT file table directly; drives whose MFT cannot be read are walked throughout — same numbers either way.')}</p>
+    <p>${L('明细里能做的事：看文件清单（太长时只列前一部分，总数标在标题里）；有代价的项会把代价写在明细顶部；按账号分的项会先按账号列一遍大小；默认路径不存在的项会明说「可能已更改存储位置」，并在明细里留了添加路径的入口——手输或点「选择文件夹…」把数据实际所在的根目录加进来，加完这一项和同根的兄弟项自动重扫。明细底部还有几个动作：问 AI 这是什么、联网搜索、导出给 AI 分析、打开文件路径；选中清单里的某个文件，还能定位它（在资源管理器里跳到它）或复制它的路径。','What Details offers: the file list (long lists show the first part, with the total in the heading); items with a cost print that cost at the top; per-account items list sizes by account first; an item whose default path is missing says so (“the storage location may have been changed”) and offers the add-a-path entry right there — type the root, or use Browse… — and adding it rescans that item and its same-root siblings automatically. At the bottom of Details sit a few actions: ask the AI what this is, search online, export for AI analysis, open the file location; and with a file selected in the list, you can reveal it in Explorer or copy its path.')}</p>
+    <p>${L('扫描结果上方有两个问 AI 的入口，分工不同：「一键询问 AI」不依赖这次扫描——它先把整台电脑只读盘点一遍（大文件夹、大文件、临时/缓存/下载/回收站逐项量，只看路径和大小、不读内容），连同一套问法发给 AI；没配 AI 时导出成「询问包」文件，拿去问任何 AI 都行。「AI 解读」是就这次扫描结果发问：能清什么、哪些别动、预计腾多少。两个入口的细账在八里。','Above the results sit two different Ask-AI entries. “Ask the AI in one click” does not depend on this scan: it first takes a read-only inventory of the whole PC (big folders, big files, temp/cache/downloads/recycle bin measured item by item — paths and sizes only, never contents) and sends it to the AI with a fixed set of questions; with no AI configured, it exports a “question pack” file you can give to any AI. “AI review” asks about this scan’s results: what can go, what to leave, how much you would free. Section 8 has the details.')}</p>
+    <p>${L('配过 AI 之后，首页下方还会出现「用户文件 · 照片 / 文档 / 下载」区：这是你的个人文件，极清永远不给一键清理——先让 AI 把里面都是什么讲一遍，听完讲解，这次打开软件期间才能勾选；勾完送去清理，也还要在上面的列表里再勾一次、走普通确认和隔离区。关掉软件，解锁就失效，下次重新听讲解。','Once an AI is configured, a “User files · Photos / Documents / Downloads” zone appears below the Home results. These are your personal files, and JiQing never offers one-click cleaning for them: the AI first explains what is inside; only after the explanation can you tick items, and only for this run of the app. Ticked items sent to cleanup still have to be ticked once more in the list above and go through the normal confirmation and quarantine. Close the app and the unlock expires — next time, the explanation comes first again.')}</p>
+    <p>${L('列表上方的选择栏：「全选可清」只勾能清的项（三档和被禁用的不勾），「清空选择」全撤；合计数字按每项当前模式算（着色器缓存那几项带日期模式，合计跟着模式变，见五的模式讲法——专清页同理）。','The selection bar above the list: Select all cleanable ticks only what can be cleaned (tier-3 and disabled items are never ticked), Clear selection unticks everything. The total follows each item’s current mode — the shader-cache items carry the date modes, so their contribution changes with the mode (see section 5; the QQ/WeChat page works the same way).')}</p></div>
+    <div class="guide-sec"><h3>${L('七、空间分析','7. Space analysis')}</h3>
+    <p>${L('看整个盘的占用：哪个文件夹最大、大文件都躺在哪、按扩展名怎么分布，还有已经删掉的文件在磁盘上留下的残留记录。碰到没名没姓的大文件夹、认不出归属，先别删，接着用「残留识别」查。','See how a whole drive is used: which folders are biggest, where the large files sit, the breakdown by extension, and the leftover records of already-deleted files still on disk. If a big folder has no clear owner, do not delete it yet — check it with Leftover scan next.')}</p>
+    <p>${L('用法：先选要看的盘（或者「自选文件夹」只看某棵目录树），点「开始分析」。NTFS 盘优先直接读 MFT 文件表出数（快），读不了就退回遍历，页面上会标明这次走的是哪条路；分析中途能取消。结果有几块：目录占用树和占用图（点图块或树节点往下钻，看每层谁占得多）、大文件榜（最大的文件排前面）、按扩展名分布、「只看大文件」开关（门槛就是设置里的大文件阈值）。','How: pick a drive (or Choose a folder to look at one tree only) and click Start analysis. NTFS drives are read straight from the MFT file table when possible (fast), falling back to a folder walk otherwise — the page says which route this run took; an analysis can be cancelled halfway. The results come in several parts: the folder tree and the space map (click a block or a tree node to drill down, level by level), the largest-files list, the breakdown by extension, and a “large files only” toggle (its threshold is the large-file threshold in Settings).')}</p>
+    <p>${L('分析过第二次起，多两样东西：「谁长大了」回涨榜——和上一次分析比，哪些文件夹、哪些大文件涨得最凶；还有一份「空间对账单」：上次到这次之间新增的、消失的、改名的，逐项列清。磁盘莫名其妙越来越满，先看这两样。','From the second analysis on, two more views appear: a “what grew” list — against the previous analysis, which folders and large files grew the most — and a space statement: what was added, what vanished, and what was renamed between the two runs, item by item. When a drive keeps filling up for no clear reason, look at these two first.')}</p>
+    <p>${L('「已删文件残留全景」是只读统计：已经删掉的文件在 MFT 里还留着记录，这里按它们生前的位置汇总——只是让你看清「删过的东西曾经占多少」，记录本身不是文件、删不掉也不用删，永远没有删除入口。','The deleted-file panorama is a read-only tally: deleted files leave records in the MFT, and this view sums them by where they used to live — it only shows how much the already-deleted stuff once took. The records are not files; they cannot and need not be deleted, and there is never a delete entry here.')}</p>
+    <p>${L('树上的节点能做的事：打开、在资源管理器里定位、复制完整路径、复制文件名、看属性、改名、下钻细看；还能把某个文件夹移入隔离区、送去首页清理（回首页走正常扫描清理流程），或者对单个节点导出报告、单独问 AI。认不出的文件，节点上带归属识别：按文件头认它是什么、来自哪个软件，还能联网去搜。改名和移入隔离区都是真动手的操作，点之前会再确认。','Things you can do on a tree node: open it, reveal it in Explorer, copy its full path, copy its name, view properties, rename it, or drill into it. You can also move a folder into quarantine, send it to Home for cleanup (back on Home it goes through the normal scan-and-clean flow), export a report for a single node, or ask the AI about just that node. Unknown files get an ownership check on the node: what it is by its file header, which app it belongs to, plus an online search. Renaming and moving to quarantine are real actions and ask for confirmation first.')}</p></div>
+    <div class="guide-sec"><h3>${L('八、问 AI','8. Ask AI')}</h3>
+    <p>${L('空间分析页和残留识别页都能问 AI，两条路：把报告导出来，拿去问你顺手的 AI；或者用内置的问 AI，先在设置页「AI 分析」一组里填你自己的接口地址和 Key。发出去的只有名称、大小、路径这类元数据，没有文件内容。AI 只给判断和建议，删不删要你确认，极清才动手——它碰不到删除键。','The Space analysis and Leftover pages can both ask an AI, two ways: export the report and ask whichever AI you like, or use the built-in Ask AI after filling in your own endpoint and Key in the AI analysis group on the Settings page. What gets sent is only metadata — names, sizes, paths — never file contents. The AI only advises; nothing is deleted until you confirm, and it never touches the delete key.')}</p>
+    <p>${L('能问的地方一共五处，问法各有分工：首页「一键询问 AI」是整机盘点（见六）；首页「AI 解读」是解读这一次扫描；空间分析能问整盘、也能就树上单个节点续问；残留识别是先让 AI 把导出的残留清单讲一遍；用户文件区是让 AI 先讲清你的照片/文档/下载都是什么（讲完才解锁勾选，见六）。不管在哪问，出去的都是元数据：名称、大小、路径、时间，没有文件内容、没有文件本体。','There are five places to ask, each with its own job: Home’s “Ask the AI in one click” inventories the whole PC (see section 6); Home’s “AI review” interprets this one scan; Space analysis can ask about a whole drive or follow up on a single tree node; Leftover scan has the AI explain the exported leftover list; and the User files zone has the AI explain your photos/documents/downloads first (which unlocks ticking, see section 6). Wherever you ask from, what leaves the machine is metadata only — names, sizes, paths, times — never file contents, never the files themselves.')}</p>
+    <p>${L('两条口径要记牢。一，冲突以规则为准：AI 要是说某个「仅报告」项可以删，界面会把这句单独标出来提醒你——规则说不能动就是不能动，AI 说错了不算数。二，脱敏：路径里的用户名默认在发送前隐藏（设置「AI 分析」一组里能关，导出报告时也有同样的开关）；导出的报告文件里只有你亲手导出的那一份，极清不会自己往外发任何东西——所有问 AI 都是你点了按钮才发生。','Two rules to remember. First, the rules win conflicts: if the AI says a report-only item can be deleted, the interface flags that sentence specially — if the rules say hands off, hands off, and an AI mistake does not count. Second, redaction: your user name in paths is hidden before sending by default (the toggle is in the AI analysis group in Settings, and exports have the same switch); an exported report is just a file you chose to export — JiQing never sends anything on its own, and every Ask AI happens only because you clicked the button.')}</p></div>
+    <div class="guide-sec"><h3>${L('九、残留识别','9. Leftover scan')}</h3>
+    <p>${L('找的是软件卸载之后留在 AppData 里的文件夹。极清先认亲：文件夹对得上还在装的软件，就不是残留；对不上的先报告、不动手，AI 讲清这是什么、删了有什么代价，你看明白了按次解锁才处理，处理也照样走隔离区。扫描中途能点「取消」停下，下次重新扫。','This hunts for folders left in AppData after their apps were uninstalled. JiQing first checks ownership: a folder matching a still-installed app is not a leftover. Unmatched ones are reported first, never touched, and the AI explains what they are and what deleting them would cost; only after you unlock an item does anything happen — and even then it goes through quarantine. A scan can be stopped halfway with Cancel and rerun later.')}</p>
+    <p>${L('扫完分三堆摆出来。「疑似残留」：认不出主人的，才是这一页要处理的对象。「有主的大户」：占地很大、但对得上还在装的软件——只报给你看看，永远不动。「重装失败会诊」：有些文件夹是软件重装失败留下的死结，这里给出它是哪种情况、官方的出路是什么，照着走比硬删稳妥。页面上有一行认亲计数：多少个文件夹在本地对上了在装软件——认亲全程只在本机比对，不外发；要发给 AI 的只有你亲手导出的残留清单，那份清单里只有残留文件夹，不含在装清单、更不含你的个人文件。','Results come out in three piles. “Suspected leftovers”: folders with no identifiable owner — the ones this page exists for. “Big but owned”: very large folders that do match a still-installed app — reported for your information, never touched. “Failed-reinstall clinic”: some folders are knots left by a failed reinstall; this pile says which case it is and what the official way out is — following that is safer than forcing a delete. A line on the page counts the ownership matching: how many folders matched installed apps locally — matching happens entirely on this machine and sends nothing out. The only thing that can go to an AI is the leftover list you export yourself, and that list holds only leftover folders — no installed-app list, and none of your personal files.')}</p>
+    <p>${L('解锁有两种：让 AI 先讲一遍（讲清每个残留是什么、删了有什么代价），或者手动解锁。解锁都是按次的：关掉软件、或者重新扫描，就失效，下次要重新解锁。解锁之后勾选送去清理，也不是直接删——是送到首页的清理流程里，照样先确认、先进隔离区。','There are two ways to unlock: let the AI explain first (what each leftover is and what deleting it would cost), or unlock manually. Unlocking is per-occasion: close the app or rescan, and it expires — next time you unlock again. Even unlocked and ticked, “send to cleanup” does not delete directly: items go into Home’s cleanup flow, with the usual confirmation and quarantine first.')}</p></div>
+    <div class="guide-sec"><h3>${L('十、删不掉会诊','10. Can’t-delete clinic')}</h3>
+    <p>${L('某个文件怎么都删不掉，把路径填进来（或者用按钮选进来），极清先查清楚：是被哪个程序占着、被资源管理器抓着、被系统服务锁着，还是重装系统留下的旧账户权限问题，再按类型一步步给你处置办法。有些情况还能试着把它移进隔离区。','When a file refuses to be deleted, enter its path (or pick it with the buttons) and JiQing works out why: held by a program, grabbed by Explorer, locked by a system service, or an old-account permission problem left by a reinstall — then gives step-by-step remedies for that type. In some cases it can also try moving the item into quarantine.')}</p>
+    <p>${L('路径可以手输，也可以用「选文件」「选文件夹」两个按钮挑。诊断结论里，占着它的进程会逐个列名（哪个程序、进程号），处置办法按类型分步写：关掉哪个程序再删、重启资源管理器、进安全模式、改权限归属，照着顺序走。「移入隔离区试试」是带确认的一步：移得动就进隔离区躺着（之后照常能还原、能彻底删除）；移不动会把失败原因说清——占用没解除时移也移不动，先按前面的步骤解开占用再试。','The path can be typed, or picked with the Choose file / Choose folder buttons. The diagnosis names every holding process (which program, which process id), and the remedies are step-by-step for that type: which program to close before deleting, restarting Explorer, safe mode, taking ownership — in order. “Try moving it into quarantine” is a confirmed step: if it moves, it sits in quarantine like anything else (restorable, permanently deletable); if it cannot move, the reason is spelled out — a held file cannot be moved either, so clear the hold with the earlier steps first, then retry.')}</p></div>
+    <div class="guide-sec"><h3>${L('十一、系统空间','11. System space')}</h3>
+    <p>${L('页面文件、休眠文件、组件存储这些系统层面的大块头都在这一页。每一项都写了它是干什么的、动了有什么代价，看完再决定——有的操作撤不回来（比如组件存储的 ResetBase）。页面文件只在一处设置就够了，好几处都设只是白占地方。这一页的动作大多要管理员权限：页面顶部会标明当前是不是管理员，不是就先点「以管理员身份重启」。','The system-level heavyweights live here: the page file, hibernation file, component store and the like. Every item explains what it is and what changing it costs — read before you decide, because some operations cannot be undone (the component store’s ResetBase, for one). Set the page file in one place only; setting it in several just wastes space. Most actions on this page need administrator rights: the top of the page says whether you currently have them — if not, use Restart as administrator first.')}</p>
+    <p><b>${L('虚拟内存（页面文件）：','Virtual memory (the page file): ')}</b>${L('逐块盘列出现状：哪个盘放了、多大。改法是先选盘，再选怎么放——系统托管（大小系统自己定）、自定义大小（自己填初始和最大 MB）、或者不在这个盘放。点「应用设置」只是写好配置，重启之后才生效；每次改动都记进历史，想改回去照着历史那条改回来就行。这里故意不提供「彻底关掉页面文件」的按钮：没有页面文件时，内存吃紧的程序会直接崩、有些软件起不来——真嫌它占地方，把它挪到别的盘、或者给个小一点的自定义大小，别关死。','Each drive’s current state is listed: which drives hold a page file and how big. To change it, pick a drive, then pick how: system-managed (Windows sizes it), custom size (your own initial and maximum MB), or no page file on this drive. Apply only writes the configuration — it takes effect after a restart. Every change is recorded in History, so reverting is just following that entry back. There is deliberately no “turn the page file off completely” button here: with no page file at all, memory-hungry apps crash outright and some software will not start — if it takes too much room, move it to another drive or give it a smaller custom size instead of killing it.')}</p>
+    <p><b>${L('休眠：','Hibernation: ')}</b>${L('先看现状：休眠开没开、休眠文件多大、快速启动是什么状态。关掉休眠能立刻腾出休眠文件那么大的地方，代价写在按钮旁边：休眠功能没了，快速启动也跟着关（它借用休眠文件）。平时只用睡眠、不用休眠的人，关了没损失；要用回来，这一页再打开就是。','First the current state: whether hibernation is on, how big the hibernation file is, and what Fast Startup is doing. Turning hibernation off frees the file’s size immediately; the cost is printed next to the button: no hibernation, and Fast Startup goes with it (it borrows the hibernation file). If you only ever sleep and never hibernate, turning it off costs you nothing; turn it back on here whenever you want it back.')}</p>
+    <p><b>${L('组件存储：','Component store: ')}</b>${L('「分析」是只读的：走系统自己的 DISM，看组件存储实际多大、能回收的旧包有几个、其中多少是备份。分析慢是正常的（几分钟起步），页面会把 DISM 的原始输出留给你看，不用怕它假死——分析期间按钮会锁住，重复点只会排队。「清理」删的是被新版取代的旧组件包；再往深走一档是 ResetBase：清完之后，所有已装更新都卸不回去了——这一档要单独勾选才启用，勾之前把代价看清。','Analyse is read-only: it runs the system’s own DISM to see how big the component store really is, how many superseded packages can be reclaimed, and how much of it is backups. Slow is normal (minutes, not seconds), the raw DISM output is kept on the page for you, and it is not hung — while an analysis runs, the button locks and extra clicks just queue. Cleanup removes component packages superseded by newer ones. One step deeper is ResetBase: after it, every installed update becomes impossible to uninstall — that step needs its own tick to enable, so read the cost before ticking.')}</p>
+    <p><b>${L('还原点（卷影）：','Restore points (shadow copies): ')}</b>${L('先看总账：每个盘的卷影占了多少、还原点有几个。能做的三件：调某个盘的卷影上限（给多了占地方、给少了还原点留不住）、删旧留新（只留最近一个还原点）、全部删除。走的都是 WMI 官方接口，不是野路子。要是这台机器的系统保护压根没开，这一页会指你去系统设置里开——极清不替你改这个开关。删掉的还原点找不回来，动手前想清楚最近有没有要回滚的打算。','First the ledger: how much shadow storage each drive uses and how many restore points exist. Three actions: adjust a drive’s shadow-storage limit (too much wastes space, too little keeps no restore points), delete all but the newest, or delete all. Everything goes through the official WMI interfaces, no tricks. If system protection is not even on for this PC, the page points you to the system settings to enable it — JiQing does not flip that switch for you. Deleted restore points are gone for good; think about whether you might want a rollback soon before deleting.')}</p>
+    <p><b>${L('权限记录日志专项（CAM）：','The permission-log special check (CAM): ')}</b>${L('查的是 CapabilityAccessManager.db-wal——管应用权限记录的那个日志文件，某些 Windows 构建上有个毛病会让它膨胀到几个 GB。这一页先报量级：没到 1 GB 就是正常，不用管；到了膨胀量级，再看你这台的构建含没含官方修复：没含修复的，先去打补丁（手工删了还会涨回来，所以这种情况不给清理按钮）；已含修复、或构建不在已知名单的，可以走专项清理——停掉 camsvc 服务、只删这一个 .db-wal 日志文件、再把服务启回来。数据库本体（.db，权限记录都在里面）绝不碰。清理前会把极少数个案反馈的副作用（「设置」页闪退、Wi-Fi 列表异常，一般重启能恢复）写在确认里，知情了再点。首页扫描里也有一项同源的仅报告项（「权限记录日志异常膨胀」）：同一个文件涨过 1 GB，首页也会把它报出来，指路同理——先装 KB5095093 更新、不要直接删这个文件，真要处置回到这一页的专项来。','This checks CapabilityAccessManager.db-wal — the log file for app permission records, which a bug in some Windows builds lets balloon to several GB. The page first reports the size: under 1 GB is normal, leave it alone. At balloon size, it checks whether your build carries the official fix: without the fix, patch first (deleting by hand just grows back, so there is no cleanup button in that case). With the fix — or a build not on the known list — the targeted cleanup is available: stop the camsvc service, delete only that one .db-wal log file, and start the service again. The database itself (.db, where the permission records live) is never touched. The confirmation spells out the rare reported side effects (Settings page crashes, Wi-Fi list glitches — usually fixed by a restart) before you proceed. The Home scan carries a report-only item from the same source (“Permission-record log ballooning”): once the same file passes 1 GB it is reported there too, pointing the same way — install the KB5095093 update first, never delete the file directly — with any actual handling done by the special check on this page.')}</p></div>
+    <div class="guide-sec"><h3>${L('十二、隔离区页','12. The Quarantine page')}</h3>
+    <p>${L('隔离区页列着所有还在保留期内的批次：哪天清的、从哪个页面清的、多大、还剩几天到期。选中一个批次能整批还原，也能展开挑里面的单个文件还原；不要了，就亲手彻底删除。开了密码锁时，还原和彻底删除都要先过锁（见四）。到期一直没动的批次，系统会自动清掉（见三）。','The Quarantine page lists every batch still inside its retention: when it was cleaned, which page it came from, how big it is, and how many days are left. Select a batch to restore it whole, or expand it and restore single files; if you do not want it, delete it permanently yourself. With the password lock on, restoring and permanent deletion both ask for the password first (see section 4). Batches left untouched past expiry are cleared automatically (see section 3).')}</p>
+    <p>${L('页顶一行是总账：隔离区总量 / 上限、位置、保留天数；超上限了会明说「下次清理时会优先清掉最旧的批次」。旁边有「打开隔离区目录」按钮：在资源管理器里直接看批次文件夹——隔离区文件都是普通文件，极清不在时你也能自己处理（密码锁防的只是软件里的误触，见四）。改过位置的话，旧位置要是有遗留，页上会常驻一行点名提示。要是看到来源写着「无清单记录的残留批次」的条目，那是磁盘上还躺着、但清单记录丢了的残余（多半是老版本删除中途失败留下的）：它照样能展开看、能彻底删除；只是原路径没记录，还原不了——要留就打开目录人工搬走，要删就彻底删除。','The line at the top is the ledger: quarantine total versus cap, location, retention days — if it is over the cap it says so (“the oldest batches will be purged first at the next cleanup”). Beside it, an Open quarantine folder button: the batch folders in plain Explorer view — quarantined files are ordinary files, and you can handle them yourself even without JiQing (the password lock only guards misclicks inside the app, see section 4). If you moved the location, leftovers at the old one get a standing note on this page. A batch whose source reads “leftover batch with no manifest record” is residue still sitting on disk whose records were lost (usually left by an interrupted deletion in an old version): it can still be expanded and permanently deleted — only its original paths are unrecorded, so it cannot be restored; open the folder and move files out by hand to keep them, or delete it permanently.')}</p></div>
+    <div class="guide-sec"><h3>${L('十三、历史','13. History')}</h3>
+    <p>${L('每次清理都留一条记录：什么时候、清了哪些、释放多少、是从哪个页面发起的，都能翻回去看。拿不准刚才清掉了什么，来这里对账；要还原，去隔离区页。','Every cleanup leaves a record: when it ran, what it cleaned, how much it freed, and which page started it. Not sure what you just cleaned? Check here. To bring something back, go to the Quarantine page.')}</p>
+    <p>${L('记的不只是清理：扫描、清理、演习清理、还原、彻底删除、文件改名、隔离区搬迁、空间分析、改虚拟内存、开关休眠、组件清理——动过什么都留一条，带类型徽标区分。每条能展开看详情对账：清理的是哪几项、各释放多少、实测释放（清理前后磁盘可用空间的差）和账面数字对不对得上。专清来的批次会标明来自「QQ/微信专清」，直删的会标明「未进隔离区」，事后翻账不会混。页上有「打开数据目录」：历史、设置、日志都存在那儿，报问题时把日志发出来靠的就是它。','It records more than cleanups: scans, cleanups, dry-run cleanups, restores, permanent deletions, renames, quarantine moves, space analyses, page-file changes, hibernation toggles and component-store cleanups all leave an entry, badged by kind. Each entry expands for a detailed reckoning: which items, how much each freed, and whether the measured freeing (the before/after difference in free disk space) matches the booked numbers. Batches from QQ/WeChat cleanup are labelled as such, and direct deletions are labelled “not via quarantine”, so the books never blur. The page has an Open data folder button: history, settings and logs all live there — that log file is what you send when reporting a problem.')}</p></div>
+    <div class="guide-sec"><h3>${L('十四、设置里的几样','14. A few words on Settings')}</h3>
+    <p>${L('设置页从上到下五组加一组页内关于，改完点最下面的「保存设置」才生效（个别开关是即时生效的，下面标了）。逐组说：','The Settings page runs five groups plus an in-page About group, top to bottom. Changes take effect when you click Save settings at the bottom (a few switches apply immediately — those are marked below). Group by group:')}</p>
+    <p><b>${L('隔离区一组：','The Quarantine group: ')}</b>${L('位置（能手输、能点「选择目录」挑、能一键恢复默认；新位置在系统盘时会有一行警告：移入系统盘的文件不立刻腾地方、要等删了才释放）；保留天数 1–30（逐项见三）；上限 GB（见三里的「上限」）；密码锁的设置/修改/关闭也在这组，锁的两条丑话就写在它下面（见四）。旧位置有遗留时，这组里会常驻一行点名提示。','Location (type it, pick it with Choose folder, or restore the default in one click; a new location on the system drive gets a warning line: files moved onto the system drive do not free space until they are deleted); retention days 1–30 (item by item in section 3); the cap in GB (see “Cap” in section 3); and the password lock’s set/change/turn-off lives here too, with its two ugly truths printed under it (see section 4). Leftovers at an old location get a standing note in this group.')}</p>
+    <p><b>${L('扫描门槛一组：','The Scan thresholds group: ')}</b>${L('三样。临时文件年龄（小时）：比这新的临时文件不动——临时目录里刚生成的文件多半还有程序在用，留个安全垫。日志年龄（天）：日志类规则只清比这更老的。 大文件阈值（MB）：空间分析「只看大文件」按这个数算「大」。默认值按常见情况定的，一般不用动；动了只影响之后的扫描口径，不追溯已扫结果。','Three numbers. Temp file age (hours): temp files newer than this are left alone — a fresh file in the temp folder is probably still in use, this is the safety margin. Log age (days): log-type rules only clean logs older than this. Large-file threshold (MB): what counts as “large” for Space analysis’s large-files-only view. The defaults fit the common case and most people never touch them; changing them affects future scans only, never results already on screen.')}</p>
+    <p><b>${L('外观一组：','The Appearance group: ')}</b>${L('配色主题（一族一族的整套配色）、明暗（深/浅/跟随系统）、界面语言（中文/English）。都只影响好不好看、看不看得惯，和清理没有关系，随便挑；切换后界面自动刷新一次。','Colour themes (whole palettes, family by family), light/dark (dark / light / follow the system), and the interface language (中文 / English). Looks and comfort only, nothing to do with cleaning — pick whatever you like; the interface refreshes itself once after a switch.')}</p>
+    <p><b>${L('行为一组：','The Behaviour group: ')}</b>${L('三样。演习模式：开着清理只演习不真动（见二），是全局开关。提权策略：三选——需要时自动提权、总是先问我、从不自动提权（有些动作没管理员权限做不了，选「从不」时那些动作会直接告诉你缺权限）。专清页进页说明开关：当初在弹窗里勾了「不再提示」的，从这里打开回来；这个开关是即时落盘的，不用点保存。','Three things. Dry-run mode: cleanups only rehearse and never touch files (see section 2) — a global switch. Elevation policy, three choices: elevate automatically when needed, always ask me first, or never elevate automatically (some actions cannot run without administrator rights; on “never” they simply tell you the rights are missing). The QQ/WeChat intro-note switch: if you once ticked “don’t show again” in that popup, this brings it back — and this switch saves immediately, no Save click needed.')}</p>
+    <p><b>${L('AI 分析一组：','The AI analysis group: ')}</b>${L('用内置问 AI 才需要填：接口地址、模型名、API Key（密码框显示，能清除）。Key 只存本机、加密存放，不上传到任何地方——发请求时按接口规矩带给你的 AI 服务商，那是问 AI 本身。还有一个「发送前隐藏用户名」开关（见八的脱敏）。不想填，就走导出报告那条路（见八）。','Only needed for the built-in Ask AI: endpoint, model name, and API Key (shown as a password field, clearable). The Key is stored only on this machine, encrypted at rest, and uploaded nowhere — when you ask, it is presented to your own AI provider as the API requires, which is the asking itself. There is also a “hide my user name before sending” switch (redaction, section 8). If you would rather not fill any of this in, use the exported-report route instead (see section 8).')}</p>
+    <p><b>${L('页内关于：','The in-page About group: ')}</b>${L('设置页最下面还有一小块：当前版本、规则来源一句话、数据目录在哪（带「打开」按钮——设置文件、历史、日志都在里面，忘密码清锁记录改的就是这里的 settings.json，见常见问题）、界面字体链的出处、制作署名。正经的关于页在左侧栏「关于」，比这里全（见十六）。','At the very bottom of Settings sits a small block: the current version, a one-line note on where the rules come from, where the data folder is (with an Open button — settings, history and logs all live there; the settings.json you would edit to clear a forgotten lock record is this one, see the FAQ), where the interface font chain comes from, and the maker credit. The full About page is in the sidebar and has more (see section 16).')}</p>
+    <p>${L('保存与搬迁：点「保存设置」时，要是隔离区位置变了且旧位置还有内容，会先问你搬不搬——搬迁过程有进度、能取消；取消或失败时设置一个字都不改、旧位置原样，先把问题解决了再保存。','Saving and moving: if Save is clicked with a changed quarantine location and the old location still holds batches, you are asked whether to move them along — the move shows progress and can be cancelled; on cancel or failure, not one setting changes and the old location stays exactly as it was, so fix the problem first and save again.')}</p></div>
+    <div class="guide-sec"><h3>${L('十五、小极','15. XiaoJi')}</h3>
+    <p>${L('左侧栏下面坐着的是小极，极清的看板娘，整个极系列共用。她会跟着软件的状态换样子，五态逐个说：','The one sitting under the sidebar is XiaoJi, JiQing’s mascot, shared by the whole Ji series. She changes with what the app is doing — the five states, one by one:')}</p>
+    <p><b>${L('干活（抱枕头）：','Working (hugging her pillow): ')}</b>${L('扫描、清理、专清扫描这些活正在跑的时候。','While scans, cleanups and chat-page scans are running.')}</p>
+    <p><b>${L('分析（戴耳机）：','Analysing (headphones on): ')}</b>${L('空间分析正在跑的时候。','While a space analysis is running.')}</p>
+    <p><b>${L('历史（揉眼睛）：','History (rubbing her eyes): ')}</b>${L('你在翻历史页的时候。','While you are on the History page.')}</p>
+    <p><b>${L('完成（比剪刀手）：','Done (peace sign): ')}</b>${L('一次清理刚完成时出来亮一下，几秒后回去。','Right after a cleanup finishes — she pops out for a few seconds, then settles back.')}</p>
+    <p><b>${L('待机（抱鱼）：','Idle (hugging her fish): ')}</b>${L('什么都没跑、你也没在历史页时，她就抱着鱼摸鱼。','When nothing is running and you are not on History, she hugs her fish and takes it easy.')}</p>
+    <p>${L('她在软件里是清理时的联动形象；正经的人物设计不在软件里，挂在她的 GitHub 人设页上，点下面这一行就用浏览器打开去看。','In the app she is the cleanup-linked companion; her proper character design does not live in the app — it is on her GitHub profile page, and the link below opens it in your browser.')}</p>
+    <p><button class="link-btn" id="gXiaoji">${L('去看看小极 →','Meet XiaoJi →')}</button></p></div>
+    <div class="guide-sec"><h3>${L('十六、关于页与反馈','16. The About page and feedback')}</h3>
+    <p>${L('左侧栏「关于」页从上到下：名片（版本、制作、项目地址）、使用说明入口（就是这一页）、更新记录、使用前注意、鸣谢。逐个说：','The About page in the sidebar runs, top to bottom: the name card (version, maker, project address), the entry to this guide, release notes, notes before use, and credits. One by one:')}</p>
+    <p><b>${L('检查更新：','Check for updates: ')}</b>${L('启动时程序会顺手查一次有没有新版，有就在关于页的按钮旁标「有新版」、首页顶上挂一行可关的提示。只是提醒：下载永远是你点了按钮、去发布页手动拿，程序不自动下载、不自动安装。没网时什么都不发生。','At startup the app checks once for a newer version; if there is one, the About page marks it next to the button and Home shows a dismissible line at the top. It only ever notifies: downloading is always you clicking the button and fetching it from the release page yourself — the app never downloads or installs anything automatically. Offline, nothing happens at all.')}</p>
+    <p><b>${L('一键反馈：','One-click feedback: ')}</b>${L('不用注册 GitHub、不用开浏览器：点开先把「将要发送的全部内容」摆给你看（可以补一句话说说当时在做什么），你亲手点「确认发送」才发到项目的问题区。只在点发送那一下联网，平时不发任何东西。发送失败会在弹窗里明说，不会假装成功。','No GitHub account and no browser needed: opening it shows you the entire content that would be sent (you can add a line about what you were doing), and only your own click on Send delivers it to the project’s issue tracker. It goes online only at that click, and sends nothing at any other time. If sending fails, the dialog says so plainly — it never pretends success.')}</p>
+    <p><b>${L('更新记录：','Release notes: ')}</b>${L('只留最近 10 条，新版在最上面。条目旁边带「测试」标记的，是先私下发出来试用的测试版，还没正式发布；正式发布的版本不带这个标记。','Only the latest 10 are kept, newest first. Entries badged “Test” are private test builds sent out for trying before a formal release; formally released builds carry no badge.')}</p>
+    <p><b>${L('使用前注意与鸣谢：','Notes before use, and credits: ')}</b>${L('「使用前注意」五条是动手前的安全须知（先看清预览、重要数据自己备份、隔离区到期与直删找不回、改系统设置先看代价、本软件不保证每台电脑万无一失），清理前至少扫一遍。鸣谢在最底下：规则参考过的公开来源收在一个默认收起的展开区里，地址是纯文本带复制按钮——特意不做成链接，免得一点就跳走浏览器。','The five “before you use it” notes are the safety briefing (read the preview first, back up important data yourself, expired quarantine and direct deletions cannot be recovered, read the cost before changing system settings, and this software cannot promise perfection on every PC) — skim them at least once before cleaning. Credits sit at the very bottom: the public sources the rules drew on are tucked into a collapsed section, with addresses as plain text plus copy buttons — deliberately not links, so a click never throws you into a browser.')}</p></div>
+    <div class="guide-sec"><h3>${L('十七、常见问题','17. FAQ')}</h3>
+    <h4>${L('问：为什么不清理注册表？','Q: Why no registry cleaning?')}</h4>
+    <p>${L('答：注册表牵着软件能不能正常装、正常开，删错一条，可能整个软件就坏了，还没有隔离区这种后悔药兜底。所以极清把注册表划成红线：只读不写——残留识别会读注册表来认文件夹的归属，但从不往里写、更不删。这一条是定死的，不做。','A: The registry decides whether apps install and start properly; one wrong deletion can break an app outright, with no quarantine-style safety net underneath. So JiQing draws a hard line: the registry is read-only — Leftover scan reads it to identify who a folder belongs to, but never writes to it and never deletes from it. That is settled; it will not be done.')}</p>
+    <h4>${L('问：删掉的文件为什么先进隔离区？','Q: Why do deleted files go to quarantine first?')}</h4>
+    <p>${L('答：给你留后悔药。清理时手滑勾错了、或者删完才发现还要用——只要还在保留期内，去隔离区页一键就能原样还原。所以默认都先进隔离区躺着；只有整批装不下的（专清那种上百 GB 的）才例外直删，而且动手前有大字确认拦一道。','A: To leave you an undo. Tick the wrong item, or realise after cleaning that you still needed something — as long as it is inside its retention, one click on the Quarantine page restores it as it was. So everything goes to quarantine first by default; only a batch too big to fit (the hundred-GB kind from QQ/WeChat cleanup) is deleted directly, and even then a big-print confirmation stands in the way first.')}</p>
+    <h4>${L('问：密码锁的密码忘了怎么办？','Q: I forgot the lock password — now what?')}</h4>
+    <p>${L('答：先分清两件事。密码本身找不回来：只存了哈希，极清也不知道你的原密码是什么。但这把锁防的是误触、不是加密（见四）——隔离区里的文件就是普通文件，锁只是极清软件里的一道关卡。所以忘了密码不是死路，有两条路：①急着处理某个文件：去隔离区页点「打开隔离区目录」，在资源管理器里就能直接看到那些文件，该还原、该删，自己动手。②想把锁解开、重设新密码：先把极清完全退出，再打开数据目录里的 settings.json（数据目录在哪：设置页最下面的「页内关于」里写着、能直接打开；默认就是软件所在目录，找不到就看 C:\\Users\\你的用户名\\AppData\\Local\\CDiskCleaner），用记事本打开它，把 QuarantineLockSalt 和 QuarantineLockHash 两个字段的值清空、保存，重新打开极清——锁就没了，可以重新设一个新密码。当然，能记住还是记住，最好记在你自己的密码本里，这两条路是给真忘了准备的。','A: Separate two things. The password itself cannot be recovered: only a hash is stored, and JiQing does not know your original password either. But this lock guards against misclicks — it is not encryption (see section 4): quarantined files are ordinary files, and the lock is only a gate inside the JiQing app. So a forgotten password is not a dead end; there are two ways out. (1) Need a file urgently: on the Quarantine page, click Open quarantine folder — the files are right there in Explorer, to restore or delete by hand. (2) To unlock and set a new password: quit JiQing completely, then open settings.json in the data folder (where that is: the in-page About block at the bottom of Settings shows it and can open it; by default it is the folder the app lives in — if you cannot find it, look in C:\\Users\\your-user-name\\AppData\\Local\\CDiskCleaner), open it in Notepad, clear the values of the two fields QuarantineLockSalt and QuarantineLockHash, save, and start JiQing again — the lock is gone and you can set a new password. Remembering it is still best, of course — keep it in your own password book; these two ways are for when you truly forgot.')}</p>
+    <h4>${L('问：问 AI 会不会把我的文件发出去？会不会替我删文件？','Q: Does Ask AI send my files out? Can it delete things for me?')}</h4>
+    <p>${L('答：都不会。发出去的只有名称、大小、路径这类元数据，没有文件内容；AI 只给判断和建议，删不删永远要你亲手确认，极清才动手——AI 碰不到删除键。','A: Neither. What goes out is only metadata — names, sizes, paths — never file contents. And the AI only advises: nothing is deleted until you confirm it yourself, and JiQing does the deleting — the AI never touches the delete key.')}</p>
+    <h4>${L('问：为什么没有重复文件查找？','Q: Why is there no duplicate-file finder?')}</h4>
+    <p>${L('答：看着内容一样的文件，不一定就是能删的那一份：同一张图可能被两个软件各引用着，删错一份，另一边就缺图了。这类功能最容易引起误删，和极清「不误删就是最大的成功」的定位不合，商量过后定了不做。','A: Files with identical content are not necessarily safe duplicates: the same picture may be referenced by two different apps, and deleting the wrong copy leaves the other side missing its image. This kind of feature causes exactly the wrong deletions JiQing exists to avoid — “not deleting the wrong thing is the biggest success” — so it was considered and settled: not doing it.')}</p>
+    <h4>${L('问：QQ、微信为什么不在首页扫？','Q: Why are QQ and WeChat not scanned on Home?')}</h4>
+    <p>${L('答：两个原因。一是量级不一样：聊天数据动不动上百 GB，混在首页里，普通缓存的清单会被淹没。二是结构不一样：要按账号分开出数、图片视频文件各算各的，还有一批只报不删的东西。所以单独开一页专清：进页不自动扫、数据根自己确认、结果按账号出（见五）。','A: Two reasons. Scale: chat data routinely runs past a hundred GB — mixed into Home, it would drown the ordinary cache list. Structure: it needs per-account numbers, pictures/videos/files counted separately, and a set of report-only items. So it gets its own page: no auto-scan on entry, you confirm the data root yourself, and results come out per account (see section 5).')}</p></div>
+  </div>`;
+  const back = $('#gdBack', view); if (back) back.onclick = () => switchView('about');
+  // 小极入口（v0.3.23.0 改判，用户 14:39 亲点）：软件内不再嵌详情页，
+  // 点开走宿主 app.openUrl 用系统浏览器打开 GitHub 人设页（白名单只
+  // 放行这一个固定地址；鸣谢两条地址维持纯文本＋复制，不跟这个口径）。
+  const gx = $('#gXiaoji', view); if (gx) gx.onclick = async () => {
+    try {
+      const r = await B.call('app.openUrl', { url: 'https://xiyanwanjiaa.github.io/jiqing/xiaoji.html' });
+      if (r && r.ok === false) toast(r.message);
+    } catch (e) { toast(L('没能打开浏览器：', 'Could not open the browser: ') + ((e && e.message) || e)); }
+  };
+}
+
 // ---------------- 关于（v0.3.7.3） ----------------
 // 版本、署名、更新记录、鸣谢集中放这一页（设置页的鸣谢全文随之退役到这里）。
+// 顺序（v0.3.23.0 定）：名片 → 使用说明入口 → 更新记录 → 使用前注意
+// → 鸣谢压底（来源地址收进默认收起的展开区，纯文本＋复制）。使用说明
+// 自 .23 起独立成页（原 .22 在设置页顶部的指南组撤走，设置页不留入口）。
 // 外链（项目地址/检查更新）一律走宿主 app.openUrl → 系统默认浏览器打开。
 // v0.3.8.2 起另有启动一次性轻量检查：有新版时本页按钮旁标「有新版」、
 // 首页挂一行可关的提示；下载永远是点按钮去发布页手动完成，不自动下载。
 const RELEASE_NOTES = [
-  ['v0.3.15.7', '小修一版，例行打磨，没有动功能。规则仍是 217 条。', 'A small routine-polish build; no feature changes. Still 217 rules.', true],
-  ['v0.3.15.6', '小修一版，例行打磨，没有动功能。规则仍是 217 条。', 'A small routine-polish build; no feature changes. Still 217 rules.', true],
-  ['v0.3.15.5', '小修一版，只做细节打磨。规则仍是 217 条。', 'A small build, detail polish only. Still 217 rules.', true],
-  ['v0.3.15.4', '小修一版，例行维护，没有动功能。规则仍是 217 条。', 'A small routine-maintenance build; no feature changes. Still 217 rules.', true],
-  ['v0.3.15.3', '小极又多了两个样子：空间分析跑起来时她戴上耳机听歌，分析完自动换回去；切到「历史」页时她揉眼睛打哈欠，离开那页就恢复。扫描清理时还是抱大枕头，优先级在页面样子之上，干活时不会被抢；残留扫描以前不算干活、她不跟着动，这次一并接齐了。另外，更新记录里从 v0.3.12.0 起、只做过测试没正式发布的版本，版本号旁加了个小小的「测试」标记，和正式版分清。规则仍是 217 条。', 'Xiaoji gains two more moods: while a space analysis runs she puts on her headphones and listens to music, switching back on her own when it ends; on the History page she rubs her eyes and yawns, and recovers when you leave. Scanning and cleaning still outrank the page mood — the big cushion stays while she works; a leftover scan now counts as work too and she switches along, which she previously did not. Also, release-note entries from v0.3.12.0 on that were only ever test builds and never formally released now carry a small "Test" tag next to the version, so they are not confused with official releases. Still 217 rules.', true],
-  ['v0.3.15.2', '改主意了：上一版给「已删文件残留」列表加的内部小滚动条撤掉——空间分析页改成整页一条外面的拖动条。对账单、回涨榜、与上次对比、残留这几节全部按本来高度排开，往下拉整页就能看全，不用再在一个小框里滚。页面滚动条也加粗到 12px，颜色跟着主题走，鼠标悬停还会变色，提醒你这条能抓。规则仍是 217 条。', 'Changed my mind: the little inner scrollbar added to the Deleted-file residue list in the last build is gone — the Space Analysis page now has one outer drag bar for the whole page. The reconciliation, regrowth, comparison and residue sections all lay out at their natural height; scroll the page itself to see everything instead of rolling inside a small box. The page scrollbar is chunkier too — 12px, coloured after your theme, and it changes colour on hover to show it can be grabbed. Still 217 rules.', true],
-  ['v0.3.15.1', '小修一版，只改一个地方：空间分析页的「已删文件残留」展开后列表太长，会把下面的大文件榜和按扩展名统计顶出屏幕，不收起就看不见。现在给这个列表自己加了高度上限和滚动条——内容一条没少，在列表里往下拉就能看全，下面的东西也随时够得着。规则仍是 217 条。', 'One small fix in one place: on the Space Analysis page the Deleted-file residue list grew so long when expanded that it pushed the large-file chart and the by-extension stats off the screen unless you collapsed it. The list now has its own height cap and scrollbar — nothing is removed, just scroll inside the list to see it all, and everything below stays within reach. Still 217 rules.', true],
-  ['v0.3.15.0', '补上一批规则：一档新增 Cursor 编辑器缓存；二档新增 QQ音乐本地缓存（挂了很久的 Local 侧这次补上了）、新版 Teams 缓存、ToDesk 日志、虚幻引擎派生缓存，VS Code 缓存也补上 Insiders 版。再加五条只报不动手的大块头：WSL 和 Docker 的虚拟磁盘、Windows 安装包缓存、Visual Studio 安装包缓存、Discord 的 Clips 录像——都是删错就出大事的东西，只报大小、讲清代价，删不删你自己定。规则 207 条增至 217 条。', 'A rule batch: Cursor editor cache joins tier one; tier two gains QQ Music\u2019s local cache (the long-missing Local side), the new Teams cache, ToDesk logs and Unreal Engine\u2019s derived data cache, and the VS Code item now covers the Insiders build too. Plus five report-only heavyweights — the WSL and Docker virtual disks, the Windows installer Package Cache, Visual Studio\u2019s package cache and Discord\u2019s Clips recordings — all things that break badly if deleted wrongly, so they only report sizes and explain the cost; whether to touch them is your call. Rules grow from 207 to 217.', true],
-  ['v0.3.14.0', '新增一批仅报告项，只报不动手：千问的缓存与更新包、必剪缓存、虎牙卸载残留、Foxit 插件安装残留、NVIDIA App 的日志、虚幻引擎的崩溃日志、微信小程序缓存、WeGame 录制目录——都是只有单个来源的路径情报，能删的规则要双源互证，仅报告不给删除入口，所以先这样转正；AI 模型存储也补上了 ComfyUI。规则 199 条增至 207 条。', 'A new batch of report-only items — sizes only, never a delete entry: Qianwen caches and updater packages, Bcut cache, Huya uninstall leftovers, Foxit add-on install leftovers, NVIDIA App logs, Unreal Engine crash logs, WeChat mini-program cache and the WeGame recordings folder. These paths each rest on a single source; deletable rules need two, but report-only items give no delete entry, so they graduate on this basis. AI model storage also covers ComfyUI now. Rules grow from 199 to 207.', true],
-  ['v0.3.13.0', '小极换成真动画了：不再是静态贴图，她会真的动——平时抱着鱼摸鱼，扫描和清理时抱着大枕头，清理完比个剪刀手。其他什么都没动。规则仍是 199 条。', 'Xiaoji is properly animated now: instead of still pictures she really moves — hugging her fish pillow when idle, hugging the big cushion while a scan or cleanup runs, and flashing a peace sign when a cleanup finishes. Nothing else changes. Still 199 rules.', true],
+  ['v0.3.27.0', '这一版只修一个 QQ/微信专清页的毛病：按月清理勾了月份却不算数。旧版在专清页把某项切到「按月清理」、勾上几个月，卡片上的大小会跟着勾选变，看着像是选上了——但底部「已选」的合计根本不算它，点清理也不会清它，勾了等于白勾（已选栏里显示的那个合计，其实是另一项默认勾选的缓存）。这版把两边接通：按月模式下只要有月份勾中，这一项就自动算进已选；把月份全部取消，它就自动退出已选。卡片上的数、底部合计和清理前确认弹窗里的数从此同源一致。其他模式（全部删除／仅删 30 天前／不删除）和首页一点没动。规则还是 262 条。', 'This build fixes one bug on the QQ/WeChat cleanup page: months ticked under Clean by month did not count. Previously, switching an item to Clean by month and ticking a few months changed the size shown on the card, so it looked selected — but the Selected total at the bottom never included it, and cleaning would not touch it either; the ticks were simply ignored (the total shown belonged to another, default-ticked cache item). The two are now connected: in by-month mode, an item with at least one month ticked counts as selected automatically, and unticking every month removes it from the selection again. The number on the card, the Selected total and the pre-clean confirmation now all come from the same source. The other modes (Delete all / Only files older than 30 days / Do not delete) and the Home page are untouched. Still 262 rules.', false],
+  ['v0.3.26.0', '这一版修上一版的一个回归，再加一项新报告。回归是专清扫描变慢：上一版的混合路线有个毛病——判断一个目标够不够大、要不要改走 MFT 直读，是按单个文件夹算的；QQ 群图片那种由几千个小文件夹组成的数据，每个文件夹都不够格，整棵树只能逐个文件慢慢遍历，真机上一次专清扫了约 141 秒（再上一版同口径约 32 秒）。这版改成按整棵目标树累计：同一目标下所有子文件夹的文件数和耗时加在一起算，够格就整目标改走 MFT，专清速度回到原来的量级；首页扫描的路线和数字不变。新报告一项（规则 261 条增至 262 条）：「权限记录日志异常膨胀」——Windows 11 的一个 bug 会把应用权限记录的日志文件 CapabilityAccessManager.db-wal 撑到几百 GB（正常只有约 1.6 MB），涨过 1 GB 时首页会把它报出来，只报告、不给删除入口；卡上写清正解：装 KB5095093 更新（2026 年 7 月已全量推送），不要直接删这个文件，想立刻处理去「系统空间」页的权限记录日志专项。另外删掉设置页里一行过时的指路告示：鸣谢早已在「关于」页，设置页不再留「已移到」的提示。', 'This build fixes a regression from the previous one and adds one report item. The regression: QQ/WeChat scans got slow. The hybrid route decided whether a target was big enough to switch to the direct MFT read per single folder; QQ group pictures are a tree of thousands of small folders, none of which qualified on its own, so the whole tree was walked file by file — about 141 seconds on a real machine, against about 32 seconds on the same data two builds ago. The count is now cumulative over the whole target tree — file count and elapsed time summed across every subfolder — and once the total qualifies, the whole target switches to MFT; chat-scan speed is back to the earlier level, and the Home scan\'s route and numbers are unchanged. One new report item (rules grow from 261 to 262): Permission-record log ballooning — a Windows 11 bug can swell the app permission-record log file, CapabilityAccessManager.db-wal, to hundreds of GB (normally only about 1.6 MB); once it passes 1 GB the Home scan reports it — report only, no delete entry — and the card spells out the proper fix: install the KB5095093 update (fully rolled out in July 2026), do not delete the file directly, and for immediate handling use the permission-log special check (CAM) on the System space page. Settings also drops one stale signpost line: the credits have lived on the About page for a while, so Settings no longer keeps a “moved to” pointer.', false],
+  ['v0.3.25.0', '这一版修两个真机逮到的问题。第一，扫描的「取消扫描」按钮以前根本不出现：首页和 QQ/微信专清开始扫描后，按钮区只有「扫描中…」和进度条，想停只能等它扫完——现在点下扫描，取消按钮立刻出现，点它就停，已扫出的结果不保留；残留识别页以前连取消的通道都没有，这次一并补上。第二，扫描改走混合路线：上一版为了提速，扫什么都先把整卷文件表（MFT）读一遍建索引，结果首页只有两千多个文件的小扫描也耗了约 25 秒，时间全花在建表上；现在先逐个文件夹遍历，哪个目标大到一定程度（文件数多或耗时长）才自动改走 MFT 直读，QQ/微信那种几十万文件的大目标照样快，首页小扫描不再为整卷索引买单。每次扫描的日志里仍有一行耗时与路线，发生过升级的目标会逐条记明。侧边栏顶部的品牌头也换了样子：去掉大图标，「极清」二字改成和主按钮同一组颜色的渐变字，标语还在下面。规则还是 261 条。', 'Two real-device finds fixed. First, the Cancel scan button never actually appeared: on Home and on the QQ/WeChat page, starting a scan left only a “Scanning…” button and a progress line, so a scan could only be waited out — now the cancel button shows the moment a scan starts, stops the scan when clicked, and partial results are discarded; the leftover finder had no cancel path at all and gains one too. Second, scanning now takes a hybrid route: the previous build read the whole volume’s file table (MFT) up front for every scan, so a small Home scan of a few thousand files still took about 25 seconds, nearly all of it building the index; now folders are walked first, and only a target that grows past a size or time threshold switches to the direct MFT read — QQ/WeChat targets with hundreds of thousands of files stay just as fast, while small Home scans no longer pay for a whole-volume index. The per-scan log line (time and route) remains, and every target that switched routes is listed. The sidebar brand head also changes: the big icon is gone and the name is now set in the same gradient as the primary buttons, with the tagline still underneath. Still 261 rules.', true],
+  ['v0.3.24.0', '这一版主打快和补全。扫描提速：首页规则扫描和 QQ/微信专清扫描都接上了 MFT 直读——管理员身份下、NTFS 盘上，一次把整卷的文件清单读出来喂给扫描，不再逐个文件夹翻；读不出来（不是 NTFS、没权限、读取失败）就自动退回原来的逐目录遍历，数字口径一点不变。规则之间也改成多条并行扫（按你电脑的逻辑核数来，不封顶）。每次扫描结束，诊断日志里会多一行：扫了多少项、多少个文件、耗时多少毫秒、走的是 MFT 还是遍历——快没快，日志里对得上账。清理和隔离的执行一点没动：MFT 只管「找和量」，真删的时候照旧按真实文件逐个复核。隔离区修了一个真机实锤的毛病：彻底删除删到一半被某个文件挡住（比如某个只读的 PDF 删不动）时，旧版会把批次登记也一起丢了，剩下的文件成了看不见的孤儿——这版删之前先清只读属性；中途真失败，批次登记保留、清单按「删掉的摘掉、没删的留下」更新，报错点名是哪个文件，用户能直接重试或改走还原；磁盘上躺着没登记的残留批次也会在隔离区页显形，能展开看、能彻底删除（原路径没记录，还原不了）。专清两个小改进：按月清理的展开区加了「全选／取消全选」；清理模式从三种变四种，新加「不删除」——这一项这次不碰：只想清图片就把视频设成它，合计和确认里都不会出现这一项，模式照旧会记住。关于页的使用说明入口更显眼了：亮色描边、浅底、实心按钮，标题旁加了书形图标。使用说明本身大补全：照着软件的实际功能面逐页逐控件逐设置项对了一遍，没讲到、只带了一句的全部补到逐项——首页的圆环和明细动作、空间分析的对账单、系统空间五件逐项、设置六组逐项都落了节，还新加一节「关于页与反馈」；顺手把全文的说法和代码的真实行为对账了一遍，纠了几处过期口径。密码锁的说法改了实话：常见问题里原来写「忘了就只能等到期」，不对——密码本身确实找不回（只存哈希），但这把锁防的是误触、不是加密：隔离区文件就是普通文件，忘了密码可以打开隔离区目录自己处理，或者把设置文件里的锁记录清掉重设新密码，办法在常见问题里写清了；关锁输错密码时的报错也改了同样的口径。规则还是 261 条。', 'This build is about speed and completeness. Faster scans: both the Home rule scan and the QQ/WeChat scan now read the NTFS Master File Table directly — as administrator on an NTFS drive, the whole volume’s file list is read in one pass and fed to the scanner instead of walking folder by folder; if that cannot be done (not NTFS, no rights, read failure) the scan falls back to the previous folder walk automatically, with identical numbers. Rules also scan in parallel now (as many as your logical cores, no cap). At the end of every scan the diagnostic log gains one line — how many items, how many files, how many milliseconds, and whether it went via MFT or the walk — so the speedup is on the record. Cleaning and quarantining themselves are untouched: the MFT only finds and measures; actual deletion still re-checks every real file as before. The quarantine gains a fix for a real-machine bug: if a permanent deletion was blocked halfway by one file (a read-only PDF that would not delete, say), the old build dropped the batch registration too, leaving the remaining files as invisible orphans. Now read-only flags are cleared before deleting; a genuine mid-way failure keeps the registration, rewrites the manifest to match what is actually left, and names the file that failed, so you can retry or restore instead; and leftover batch folders with no registration now surface on the Quarantine page — expandable and permanently deletable (their original paths are unrecorded, so they cannot be restored). Two chat-cleanup improvements: the by-month picker gains Select all / Select none, and the clean modes grow from three to four with a new “Do not delete” — that item is left completely alone this round: to clean only pictures, set videos to it, and it appears in neither the totals nor the confirmations; the choice is remembered as usual. The user-guide entry on the About page stands out now — bright border, tinted background, a solid button and a book icon by the title. The guide itself is greatly expanded: checked against the app’s actual surface, page by page, control by control, setting by setting — everything missing or only mentioned in passing is now covered item by item (Home’s ring and detail actions, Space analysis’s reconciliation statement, all five System space tools, all six Settings groups), plus a new section on the About page and feedback; and every statement in it was reconciled against what the code actually does, with a few stale claims corrected. The password lock’s story is now the honest one: the FAQ used to say a forgotten password meant waiting for expiry — wrong. The password itself truly cannot be recovered (only a hash is stored), but the lock guards against misclicks, not encryption: quarantined files are ordinary files, so you can open the quarantine folder and handle them yourself, or clear the lock record in the settings file and set a new password — the FAQ spells out both. The wrong-password message when turning the lock off says the same now. Still 261 rules.', true],
+  ['v0.3.23.0', '这一版先修内伤：把全量代码审计查出的 9 组重要问题一次修完。一批长任务不再假超时：DISM 分析/清理、问 AI 全线、隔离区还原/彻底删除这些动不动几分钟的活，以前前端等 30 秒就误报「宿主没有回应」——现在都不会了；DISM 和 AI 盘点还新加了排队闸，进行中再点一次就排队，不许两个进程对撞。空间分析修了一个锁死：启动分析有极小概率取门失败时，旧版会把分析功能在进程内永久锁死、只能重启软件，现在失败就失败、下次照常能进。隔离区密码锁补上一档（用户已授权的口径）：开了锁时，QQ/微信专清的整批直删也要先输密码，和隔离区的彻底删除同级对待；锁没开（默认）时行为一字不变。专清直删的判定改按可用额：以前只比整批和上限本身，隔离区里已有存量时会出现「刚判进隔离区、转头被上限淘汰掉」的打架，现在按上限减存量判定，前端的确认弹窗同口径。清理取消更跟手：专清几十万个文件的大清理，点取消在文件级就停，不用等整批搬完；取消时已经处理的部分照常落账、可还原，不会账实不符。隔离区还原/彻底删除改成后台执行，不再占住界面，和清理前的自动淘汰共用一把互斥锁，不会两边同时动同一批文件。安全上补了三个口：路径校验先展开 8.3 短名再比黑名单（短名形态以前能绕过）；外置 rules.json 加合法域校验——有效路径指向整盘、用户目录顶层、系统/程序目录本身的规则整条拒收并记进启动日志，未知变量、未知 Special、自创超量目标一并拒，内置规则不受影响；链接判断改成查不动就按链接处理，空间分析自选的根目录也过最终路径校验。顺手修了六处一般问题（页面文件归属盘识别、残留深链、隔离区存量喂给 AI 盘点的假数、设置保存撞名、专清直删文案时态、进页说明弹窗串页）。另外三处按真机反馈改了样子：使用说明独立成页——照极播使用教程的形制，一句总起加带序号的分节，逐项详解（三档逐档讲、专清三种模式逐个讲、隔离区逐项讲、每个页面各一节、设置项逐项带一句），末尾新加「常见问题」六问（为什么不清理注册表、密码忘了怎么办、问 AI 发不发文件、为什么没有重复文件查找等），入口只留关于页，设置页不再放；小极详情改判——软件里不再内嵌详情页和 11 张大图，指南里点「去看看小极」直接用浏览器打开她的 GitHub 人设页，包里只留侧栏的五态小图；三模式下拉的文字改回默认色（醒目只靠强调色边框加加粗，不要绿字），专清卡里图片行和视频行加了行首类型标和类型色竖条，群图片/群视频、私聊图片/视频不再看混，带模式下拉的那一行加了整行浅底，下拉和它所属的行一眼绑定。规则还是 261 条。', 'This build fixes the inside first: all nine important findings from a full code audit, fixed in one pass. A batch of long tasks no longer times out falsely: DISM analysis/cleanup, the whole Ask AI family, and quarantine restore/permanent deletion routinely take minutes, and the front end used to give up after 30 seconds and claim the host was not responding — that no longer happens; DISM and the AI census also gained a queueing gate, so a second click while one is running waits its turn instead of colliding. Space analysis had a lock-up: on the rare occasion that starting an analysis failed to acquire its gate, the old build left analysis locked for the rest of the process — only a restart helped; now a failed start is just a failed start, and the next try works. The quarantine password lock gains one more guarded action (an approved policy): with the lock on, a direct-deleted QQ/WeChat batch asks for the password first, on the same footing as permanent deletion; with the lock off (the default), nothing changes. The direct-delete decision now uses the room actually left: it used to compare the batch against the cap alone, so with existing stock a batch could be judged into quarantine and then immediately evicted by the cap — now it is cap minus current stock, and the front-end confirmation uses the same math. Cancelling a cleanup bites faster: on a QQ/WeChat cleanup of hundreds of thousands of files, Cancel now stops at file level instead of waiting for the whole batch; whatever was already processed is booked as usual and can be restored — the ledger always matches the disk. Quarantine restore and permanent deletion now run in the background instead of occupying the interface, and share one mutex with the pre-cleanup cap eviction, so two sides never move the same batch at once. Three safety gaps are closed: path checks expand 8.3 short names before comparing against the blacklist (short-name forms used to slip past); an external rules.json now goes through a legal-domain check — a rule whose effective path is a whole drive, the top of the user profile, or the system/program folders themselves is rejected whole and logged at startup, and unknown variables, unknown Special values and oversized target lists are rejected too, while built-in rules are unaffected; and link detection now fails closed (unreadable attributes count as a link), with the space-analysis root folder also passing the final-path check. Six smaller issues ride along (page-file line drive detection, deep residue parent chains, a stale zero fed to the AI census, a settings-save name collision, direct-delete note wording, and the chat intro popup leaking across pages). Three visible changes follow real-device feedback: the user guide is now its own page, modelled on JiBo’s tutorial — an opening line, numbered sections, and item-by-item detail (each tier on its own, each of the three chat-clean modes on its own, quarantine item by item, one section per page, and a line for each setting that needs one), ending with a new six-question FAQ (why no registry cleaning, what if you forget the lock password, whether Ask AI sends files out, why there is no duplicate finder, and more); its only entry is on the About page, and Settings no longer carries it. XiaoJi’s detail page is reversed: the app no longer embeds the detail view and its eleven large pictures — the “Meet XiaoJi” entry in the guide now opens her GitHub profile page in the system browser, and only the small five-state sidebar images stay in the package. The three-mode dropdown’s text is back to the default colour (it stands out by its accent border and bold type, no green text), chat-cleanup cards give image rows and video rows a leading type tag and a type-coloured bar — group images vs group videos and private images vs videos are no longer easy to mix up — and the row carrying a mode dropdown gets a full-row tint so the dropdown visibly belongs to its row. Still 261 rules.', true],
+  ['v0.3.22.0', '这一版给功能配上说明。设置页顶部新加「食用指南」：挨个功能讲清干什么、怎么用、哪条线不能碰——三档分别是什么意思、删掉的东西先进隔离区能还原、QQ/微信专清怎么选数据根、问 AI 时发出去的只有元数据、密码锁到底锁什么，都在里面。关于页跟着重排：食用指南入口挪到最上面，更新记录排在它下面，鸣谢压底；鸣谢里给 winapp2 和 BleachBit 补上了来源地址，收在一个默认收起的展开区里，是纯文本带复制按钮，不会一点就跳走浏览器（肥鱼清理没有公开仓库，还是只留名）。指南里还给小极留了一节：只放简短介绍和一个跳转，点开是软件内新开的「小极详情」页——五态各对应什么状态、高清版的人物设计、闪电记号源自极播、配色对应极清、二创政策，都摆在那页，页里还有一栏她的公开人设页地址，同样是纯文本加复制。另外按真机反馈，把三模式下拉（全部删除／仅删 30 天前／按月清理）从卡片左下角挪到了行名旁边，和档位、大小、文件数、明细同一行——选模式时眼睛不用上下跑，它影响的数字就贴在旁边；下拉本身也换成了强调色亮字加粗，当前是哪种模式一眼就能看到，免得没留意按错模式清错了范围；专清页和首页着色器缓存卡是同一套卡片，两边一起挪，按月展开的月份签位置不变。另外修了一个要命的：首页扫描后页面打不开——扫描结果里第二张起带可勾选项的卡片会让整页渲染报错，已定位修好，入口也做了加固防同类再犯。专清还加了两道关照：第一次打开专清页会先弹一页说明，把「量大、整批装不下隔离区时会直接删除、找不回」说在前面，勾上「不再提示」才不再弹，设置里能重新打开；清理时整批超过隔离区上限的改为整批直接删除、不进隔离区，动手前有一道大字确认把总量、文件数和逐项模式摆明，历史记录里标注「专清直删、未进隔离区」，装得下的批次仍旧先进隔离区。规则还是 261 条。', 'This build writes the manual for the features. The Settings page gains a User guide at the top: every feature explained in plain words — what it does, how to use it, and where the lines are — what the three tiers mean, how deleted files go to quarantine first and can be restored, how to pick a data root in QQ/WeChat cleanup, how Ask AI only ever sends metadata, and what the password lock actually locks. The About page is rearranged to match: the guide entry moves to the top, release notes sit below it, and credits go last; the credits now add source addresses for winapp2 and BleachBit, tucked into a collapsed expandable area as plain text with copy buttons — no click ever jumps you into a browser (Feiyu Cleanup has no public repository, so it stays name-only). The guide also gives XiaoJi a short section: a brief intro plus a jump link to a new in-app XiaoJi detail page — what her five states mean, the full-resolution character design, the lightning marks coming from JiBo, the colours matching JiQing, and the fan-work policy — and that page carries her public profile address as plain text with a copy button too. Also, following real-device feedback, the three-mode dropdown (delete all / only older than 30 days / clean by month) moved from the bottom-left corner of each card up beside the row name — same line as the tier, size, file count and Details — so choosing a mode no longer sends your eyes travelling, and the numbers it affects sit right next to it; the dropdown itself is now bold accent-coloured text, so the current mode is visible at a glance — no cleaning on the wrong mode because the control was too grey to notice; the QQ/WeChat page and the Home shader-cache cards share the same card rendering, so both moved together, and the by-month chips still expand below, unchanged. One serious fix: the Home page could fail to open after a scan — a checkable card in second place or later broke the whole page render; the root cause is fixed and the entry point is hardened against the same class of bug. The chat-cleanup page also gains two safeguards: an intro note pops up the first time you open it — big amounts here, and batches that cannot fit in quarantine are deleted directly with no way back — and it only stops appearing once you tick “don’t show again” (the Settings page can bring it back); and when a cleanup batch exceeds the quarantine cap, it is now deleted directly instead of being held, with a big-print confirmation first spelling out the total, the file count and each item’s mode, and a history entry marked as a direct deletion with no quarantine — batches that fit still go to quarantine as before. Still 261 rules.', true],
+  ['v0.3.21.0', '这一版补齐 QQ/微信专清的结构覆盖。先修微信的大问题：数据挪过盘之后，在专清页加了数据根却扫不出东西——微信 4.x 的数据在账号文件夹外面还包着一层（xwechat_files 或 WeChat Files），旧版对不上号。这版三种加法都认：加最外层文件夹、加中间那一层、直接加账号文件夹，都能扫到，账号名也照实显示。微信另加两项只报告：从手机迁过来的数据和微信备份——都可能是唯一副本，只报大小、不给删除入口。QQ 这边补上新版 QQ（NT 架构）的落点：NT 聊天图片进一档、NT 聊天视频进二档，都带三种清理模式（全部删除／仅删 30 天前／按月勾选）；NT 的聊天文件、语音、表情、聊天数据库和经典版的语音消息共五项只报告——数据库只逐个报大小，永不给删除入口；表情里混着你自己的自定义表情，分不干净，整项只报。规则 252 条增至 261 条。', 'This build completes the QQ/WeChat cleanup coverage. First, a real WeChat fix: after moving your data to another drive, adding the data root on the cleanup page could scan up empty — WeChat 4.x wraps the account folders in one more layer (xwechat_files or WeChat Files) and the old matching could not line up. All three ways of adding now work — the outer folder, the middle layer, or the account folder itself — and account names show as they really are. WeChat gains two report-only items: data migrated from a phone and WeChat backups — either may be the only copy, so sizes are reported and no delete entry is offered. On the QQ side, the new NT-architecture QQ gets its locations: NT chat images join tier 1 and NT chat videos tier 2, both with the three clean modes (delete all / only older than 30 days / pick months); and five report-only items — NT chat files, NT voice messages, NT emoji, NT chat databases and classic voice messages — with databases reporting each file by size and never offering a delete entry, and emoji reported as a whole because your own custom emoji are mixed in and cannot be separated cleanly. Rules grow from 252 to 261.', true],
+  ['v0.3.20.0', '这一版只修 QQ/微信专清页的排版和示例文案。专清页的扫描结果原来全挤在左侧一条窄列里，窗口大半是空的：卡名被挤得逐字换行、按账号的数字从中间断开、按月的月份签一个接一个竖着堆成长列。这版把结果区改成用满窗口宽度——卡片一行放得下就并排、放不下自动减列；账号明细整行显示、数字不断行；月份签横着流式排开。另把添加路径的示例改成真实目录的样子：QQ 侧是 D:\\Tencent Files、微信侧是 D:\\WeChat Files，一看就知道该选哪一层文件夹（此前微信侧误用了 QQ 的示例，一并改净）。规则还是 252 条。', 'This build only fixes the layout of the QQ/WeChat cleanup page and its example paths. Scan results there used to be squeezed into a narrow column on the left with most of the window empty: card names wrapped character by character, per-account numbers broke in the middle, and the by-month chips stacked one under another into a long column. The results area now uses the full window width — cards sit side by side when they fit and drop to fewer columns when they do not; account lines stay whole with numbers unbroken; month chips flow across the card. The add-a-path examples now look like real data roots — D:\\Tencent Files on the QQ side, D:\\WeChat Files on the WeChat side — so it is obvious which folder level to pick (the WeChat box previously showed the QQ example by mistake; that is fixed too). Still 252 rules.', true],
+  ['v0.3.19.1', '修专清页扫描的假超时：数据量大时（比如 QQ 数据根有几百 GB），专清扫描要跑几分钟，旧版前端等 30 秒就误报「操作超时，宿主没有回应」——其实扫描一直在跑；这时再点一次扫描，还会再撞一条「扫描正在进行中」。这版把专清扫描与首页扫描对齐：不再中途判超时，等它扫完为止；进度行带真实百分比（按扫描目标的完成度推算，不是假动画）和已发现文件数；扫描进行中再点扫描也不报错了，会等前一轮扫完再跑。单项重扫和残留扫描同口径一并修了。另确认一件：QQ/微信数据在默认位置（从没挪过盘）的，专清页不加任何路径也能照常扫出来——替代路径只是叠加，不是前提。规则还是 252 条。', 'Fixes a false timeout in the QQ/WeChat cleanup page scan: with a large data root (a few hundred GB of QQ data, say) the scan takes minutes, but the old build gave up after 30 seconds and claimed the host was not responding — while the scan was still running — and clicking scan again hit a second "a scan is already running" error. Chat scans now behave like Home scans: no mid-scan timeout verdict, just wait for it to finish; the progress line shows a real percentage (derived from scan-target completion, not a fake animation) and how many files have been found so far; and clicking scan while one is running no longer errors — it waits for the current scan to finish first. Single-item rescans and the leftover scan get the same treatment. Also confirmed: QQ/WeChat data sitting in the default location (never moved to another drive) scans fine with no paths added — added roots are purely extra, never a prerequisite. Still 252 rules.', true],
+  ['v0.3.19.0', 'QQ/微信从首页搬走了：左侧边栏新开一页「QQ/微信专清」，首页扫描从此不包含任何 QQ/微信内容——不扫、不计数、不占首页的地方。专清页进页不自动扫描：先在页首确认数据根对不对（数据挪过盘的，把新位置加进来，和以前一样能手输、能点「选择文件夹…」挑），再自己点「开始扫描」，结果只出在这一页，照旧按账号出数、可清项带三种清理模式。聊天数据库、消息备份、接收文件、群文件这四项只报告的，单独摆一个「只报告 · 不动手」区，和能清理的卡分开。清理流程一点没变：还是先确认、先进隔离区，历史记录里会标明这批来自「QQ/微信专清」。以前加过的替代路径、选过的清理模式都原样保留。规则还是 252 条。', 'QQ/WeChat moved out of Home: the sidebar gains a dedicated QQ/WeChat cleanup page, and a Home scan no longer includes any QQ/WeChat content at all — not scanned, not counted, no space taken on Home. The new page never scans on its own: first check the data root at the top of the page (if you moved the data to another drive, add the new location there — typing and the Browse… picker both work, as before), then click Start scan yourself; results appear only on this page, still broken down by account, with the three clean modes on cleanable items. The four report-only items — chat databases, message backups, received files and group files — sit in their own Report only · never touched zone, apart from the cleanable cards. Cleanup works exactly as before: confirm first, quarantine first, and History labels the batch as coming from QQ/WeChat cleanup. Paths you added and clean modes you picked earlier are all kept. Still 252 rules.', true],
 ];
 function renderAbout() {
   const view = $('#view');
@@ -2059,6 +2858,13 @@ function renderAbout() {
     <div class="set-row"><label>${L('开源协议','License')}</label><span>${L('GPLv3（GNU 通用公共许可证第 3 版）','GPLv3 (GNU General Public License v3)')}</span></div>
     <div class="set-row"><label>${L('运行前置','Requirements')}</label><span class="hint">${L('需要 .NET 8 桌面运行时（框架依赖发布）；缺失时双击会有系统提示，照提示去微软官网装一次即可。','Requires the .NET 8 desktop runtime (framework-dependent build); if it is missing, Windows will prompt on launch — follow the prompt to install it once from Microsoft.')}</span></div>
   </div>
+  <div class="set-group about-group guide-entry"><h2>${icon('book')}${L('使用说明','User guide')}</h2>
+    <div class="hint" style="line-height:1.75">${L('功能多了怕你用不明白：三档是什么意思、隔离区怎么还原、专清怎么选数据根、问 AI 会发出去什么——都写在单独的「使用说明」页里，逐项讲清了，末尾还有一节常见问题。','Worried the features outgrew the explanations? What the three tiers mean, how quarantine restores, how to pick a data root for QQ/WeChat cleanup, and what Ask AI sends out — all of it is written up item by item on its own User guide page, with an FAQ at the end.')}</div>
+    <div style="margin-top:10px"><button class="btn primary" id="abGuide">${L('打开使用说明','Open the user guide')}</button></div>
+  </div>
+  <div class="set-group about-group about-notes"><h2>${L('更新记录','Release notes')}</h2>
+    ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span>${r[3] ? `<span class="rel-test">${L('测试','Test')}</span>` : ''}<span class="rel-text">${esc(L(r[1], r[2]))}</span></div>`).join('')}
+  </div>
   <div class="set-group about-group"><h2>${L('使用前注意','Before you use it')}</h2>
     <div class="hint" style="line-height:1.75">${L('动手清理之前，先看清预览里列出的东西和你的勾选，确认都是你想清的，再点确认。','Before cleaning, read the preview list and your ticks carefully, make sure everything is what you intend to clean, then confirm.')}</div>
     <div class="hint" style="line-height:1.75">${L('重要数据请自己先备份好。','Back up important data yourself first.')}</div>
@@ -2066,11 +2872,14 @@ function renderAbout() {
     <div class="hint" style="line-height:1.75">${L('改系统设置（比如页面文件、休眠、组件存储的 ResetBase）之前，把每一项的说明和代价看完再决定，有些改完是撤不回来的。','Before changing system settings (page file, hibernation, component-store ResetBase, etc.), read each item’s explanation and cost — some changes cannot be undone.')}</div>
     <div class="hint" style="line-height:1.75">${L('极清是免费分享的个人作品，没法保证每台电脑上都万无一失；用之前先看清说明，发现问题可以在 GitHub 反馈，我都会看。','Jiqing is a free personal project and can\'t be guaranteed to work perfectly on every PC. Please read the notes first — if you run into a problem, report it on GitHub and I\'ll take a look.')}</div>
   </div>
-  <div class="set-group about-group about-notes"><h2>${L('更新记录','Release notes')}</h2>
-    ${RELEASE_NOTES.map((r) => `<div class="rel-row"><span class="rel-ver">${esc(r[0])}</span>${r[3] ? `<span class="rel-test">${L('测试','Test')}</span>` : ''}<span class="rel-text">${esc(L(r[1], r[2]))}</span></div>`).join('')}
-  </div>
   <div class="set-group about-group"><h2>${L('鸣谢','Credits')}</h2>
     <div class="hint" style="line-height:1.75">${L('部分清理规则的路径参考了肥鱼清理、winapp2、BleachBit 等公开资料，均经交叉核对后收录；规则的取舍、分档与安全边界由极清自定，代码与规则组织为原创。另感谢外部 AI 交叉验证对 v0.3.4.6 规则修订的贡献。','Some cleanup-rule paths reference public sources such as Feiyu Cleanup, winapp2 and BleachBit, cross-checked before inclusion; rule selection, tiering and safety boundaries are JiQing’s own, and the code and rule organisation are original. Thanks also to external AI cross-checking that contributed to the v0.3.4.6 rule revisions.')}</div>
+    <div style="margin-top:8px"><button class="link-btn" id="abCredToggle">${L('展开来源地址','Show source addresses')}</button></div>
+    <div id="abCredAddrs" style="display:none;margin-top:6px">
+      <div class="addr-row"><span class="addr-name">winapp2</span><span class="mono addr-text">https://github.com/MoscaDotTo/Winapp2</span><button class="btn small copy-btn" data-copy="https://github.com/MoscaDotTo/Winapp2">${L('复制','Copy')}</button></div>
+      <div class="addr-row"><span class="addr-name">BleachBit</span><span class="mono addr-text">https://github.com/bleachbit/bleachbit</span><button class="btn small copy-btn" data-copy="https://github.com/bleachbit/bleachbit">${L('复制','Copy')}</button></div>
+      <div class="hint" style="margin-top:6px;line-height:1.75">${L('肥鱼清理没有公开仓库，只在此留名致谢。地址特意做成纯文本，不会一点就跳走浏览器——想去看，点复制，自己粘贴到浏览器里打开。','Feiyu Cleanup has no public repository, so it is thanked by name only. The addresses are plain text on purpose — they never jump you into a browser; copy one and paste it yourself if you want to look.')}</div>
+    </div>
   </div>
   </div>`;
   const open = async (url) => {
@@ -2083,6 +2892,18 @@ function renderAbout() {
   const repo = $('#abRepo'); if (repo) repo.onclick = () => open('https://github.com/xiyanwanjiaa/jiqing');
   const upd = $('#abUpdate'); if (upd) upd.onclick = () => open('https://github.com/xiyanwanjiaa/jiqing/releases/latest');
   const fb = $('#abFeedback'); if (fb) fb.onclick = () => openFeedback();
+  // 使用说明入口（v0.3.23.0）：独立说明页，入口只留关于页这一处
+  const gd = $('#abGuide'); if (gd) gd.onclick = () => gotoGuide();
+  // 鸣谢来源地址展开区（v0.3.22.0）：默认收起，点开才露出纯文本地址
+  const ct = $('#abCredToggle');
+  if (ct) ct.onclick = () => {
+    const box = $('#abCredAddrs');
+    if (!box) return;
+    const show = box.style.display === 'none';
+    box.style.display = show ? '' : 'none';
+    ct.textContent = show ? L('收起来源地址','Hide source addresses') : L('展开来源地址','Show source addresses');
+  };
+  bindCopyBtns(view);
 }
 
 // 一键反馈弹窗（v0.3.11.0）：点开先看全「将要发送的全部内容」→ 可选填
@@ -2175,7 +2996,7 @@ function openFeedback() {
 // 把整个首页吞掉的（宿主侧根因已在 v0.2.0.3 修复，这里是前端侧的第二道防线）。
 function applyStaticLang() {
   if (window.LANG !== 'en') return;
-  const nav = { home: 'Home', analysis: 'Space analysis', sysspace: 'System space', residue: 'Leftover finder', clinic: 'Can’t-delete clinic', quarantine: 'Quarantine', history: 'History', settings: 'Settings', about: 'About' };
+  const nav = { home: 'Home', chatclean: 'QQ/WeChat cleanup', analysis: 'Space analysis', sysspace: 'System space', residue: 'Leftover finder', clinic: 'Can’t-delete clinic', quarantine: 'Quarantine', history: 'History', settings: 'Settings', about: 'About' };
   $$('#nav .nav-item').forEach((b) => {
     const t = nav[b.dataset.view];
     if (!t) return;

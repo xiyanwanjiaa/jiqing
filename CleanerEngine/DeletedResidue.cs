@@ -73,7 +73,7 @@ public static class DeletedResidueAnalyzer
             if (recNo == 5) return root;
             if (pathCache.TryGetValue(recNo, out var cached)) return cached;
             string? result = null;
-            if (depth <= 64 && map.TryGetValue(recNo, out var node) && node.Parent != recNo)
+            if (depth <= 512 && map.TryGetValue(recNo, out var node) && node.Parent != recNo)
             {
                 var pp = PathOf(node.Parent, depth + 1);
                 if (pp != null) result = pp.TrimEnd('\\') + "\\" + node.Name;

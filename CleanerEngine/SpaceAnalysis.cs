@@ -5,6 +5,9 @@ public sealed class RawEntry
 {
     public string FullPath { get; set; } = "";
     public bool IsDir { get; set; }
+    /// <summary>reparse 点（符号链接/junction），来自 MFT $FILE_NAME 属性位
+    /// 0x400（v0.3.24.0）；手工构造的条目（自测/遍历回填）默认 false。</summary>
+    public bool IsReparse { get; set; }
     public long Size { get; set; }
     public long Allocated { get; set; }
     public DateTime LastWriteUtc { get; set; }
@@ -281,9 +284,27 @@ public static class SpaceAnalyzer
 /// <summary>普通目录遍历路线（MFT 不可用时的回落）：跳过链接目录，分配大小按簇向上取整。</summary>
 public static class DirectoryWalker
 {
-    public static List<RawEntry> Walk(string rootPath, long clusterSize = 4096, CancellationToken ct = default, Action<string>? onDir = null)
+    /// <summary>遍历收集原始记录。根目录先过最终路径闸（A4，
+    /// v0.3.23.0）：旧实现只对子目录查 IsReparse，根从不过闸——用户自选
+    /// 的分析根若是 junction 指进 C:\Windows 一类受保护目录，整棵子树
+    /// 会被当普通文件夹全量枚举。现口径与 Scanner 目标闸一致：根命中
+    /// 黑名单直接拒收；根是链接链时取最终路径复检，解析不了或最终
+    /// 路径命中黑名单同样拒收（返回空）；过闸后枚举仍走所选路径。
+    /// onSkipped（B13）：目录级跳过（链接子目录/枚举失败）逐个回调——
+    /// 旧签名无回传通道，AnalysisResult.SkippedDirs 在遍历路线恒为 0。</summary>
+    public static List<RawEntry> Walk(string rootPath, long clusterSize = 4096, CancellationToken ct = default, Action<string>? onDir = null, Action<string>? onSkipped = null)
     {
         var entries = new List<RawEntry>();
+        var rootNorm = PathSafety.Normalize(rootPath);
+        if (PathSafety.IsBlacklisted(rootNorm, out _)) return entries;
+        // 最终路径复检只在 Windows 上有意义（GetFinalPath 的平台实现也
+        // 只在 Windows）：拿原始路径查链接链，规范化路径在非 Windows
+        // 自测环境里不是真实路径、查属性必失败，不能拿它判根的死活。
+        if (OperatingSystem.IsWindows() && (Scanner.IsReparse(rootPath) || Scanner.ChainContainsReparse(rootPath)))
+        {
+            var final = PathSafety.GetFinalPath(rootPath);
+            if (final == null || PathSafety.IsBlacklisted(final, out _)) return entries;
+        }
         var stack = new Stack<string>();
         stack.Push(rootPath);
         while (stack.Count > 0)
@@ -292,7 +313,7 @@ public static class DirectoryWalker
             var dir = stack.Pop();
             onDir?.Invoke(dir);
             IEnumerable<string> files;
-            try { files = Directory.EnumerateFiles(dir); } catch { continue; }
+            try { files = Directory.EnumerateFiles(dir); } catch { onSkipped?.Invoke(dir); continue; }
             foreach (var f in files)
             {
                 try
@@ -305,10 +326,10 @@ public static class DirectoryWalker
                 catch { /* 单个文件失败跳过 */ }
             }
             IEnumerable<string> subs;
-            try { subs = Directory.EnumerateDirectories(dir); } catch { continue; }
+            try { subs = Directory.EnumerateDirectories(dir); } catch { onSkipped?.Invoke(dir); continue; }
             foreach (var sub in subs)
             {
-                if (Scanner.IsReparse(sub)) continue;
+                if (Scanner.IsReparse(sub)) { onSkipped?.Invoke(sub); continue; }
                 try
                 {
                     var dattrs = new DirectoryInfo(sub).Attributes;

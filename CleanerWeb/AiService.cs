@@ -213,6 +213,24 @@ public static class AiService
         return new AskResult(true, call.Text, "", verdict, conflict, note);
     }
 
+    // ---------------- 空间分析整盘问 AI（v0.3.16.0） ----------------
+
+    /// <summary>第一层总览：报告由 Bridge 从当前分析会话现取（BuildAiReport，
+    /// 与导出报告同一份分层结构、同一脱敏口径），这里只拼提示词发一轮。
+    /// 严禁在此拼全量文件清单——报告本身就是分层总览，量级受控。</summary>
+    public static async Task<CallResult> AskAnalysisAsync(string reportMarkdown)
+    {
+        var (system, user) = AiAdvisor.BuildAnalysisOverviewPrompt(reportMarkdown, WebState.Settings.AiRedactPaths);
+        return await ChatAsync(system, user);
+    }
+
+    /// <summary>下钻续问：只发点名那一项的明细报告（BuildItemReport）。</summary>
+    public static async Task<CallResult> AskAnalysisDirAsync(string itemReportMarkdown)
+    {
+        var (system, user) = AiAdvisor.BuildAnalysisDrillPrompt(itemReportMarkdown, WebState.Settings.AiRedactPaths);
+        return await ChatAsync(system, user);
+    }
+
     // ---------------- 用户文件区 ----------------
 
     /// <summary>

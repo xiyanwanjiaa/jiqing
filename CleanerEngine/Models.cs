@@ -22,6 +22,11 @@ public sealed class RuleTarget
     public TargetMode Mode { get; set; } = TargetMode.Tree;
     /// <summary>文件名通配，如 "*.pf"、"thumbcache_*.db"；为空表示全部。</summary>
     public string FilePattern { get; set; } = "";
+    /// <summary>排除文件名通配（v0.3.18.0）：命中此通配的文件不收。给「整夹
+    /// 直属文件全收」型落点兜底用——如 QQ 的 Image/Video 根直属落点以图片
+    /// 视频为主，但万一混进 .db（聊天数据库本体），红线是任何 .db 都不许
+    /// 进可清理清单，故这两处落点钉 ExcludeFilePattern="*.db"。</summary>
+    public string ExcludeFilePattern { get; set; } = "";
     /// <summary>覆盖规则级年龄门槛（小时）；null 用规则级。</summary>
     public double? MinAgeHours { get; set; }
     /// <summary>每个目标目录保留最新 N 个文件不命中（日志类用）。</summary>
@@ -71,6 +76,10 @@ public sealed class FileHit
     public string Path { get; set; } = "";
     public long Size { get; set; }
     public DateTime LastWriteUtc { get; set; }
+    /// <summary>账号归属（v0.3.18.0 按账号出数）：Sub 里第一个通配段实际
+    /// 命中的目录名（如 QQ 的账号文件夹名）；无通配段或算不出时为空串。
+    /// 纯展示维度——呈现层据此把命中按账号分开摆，不影响清理口径。</summary>
+    public string Account { get; set; } = "";
 }
 
 /// <summary>跳过计数分类。</summary>
@@ -97,6 +106,16 @@ public sealed class ItemScanResult
     public List<string> HitDirs { get; } = new();
     public SkipStats Skips { get; } = new();
     public List<string> Warnings { get; } = new();
+    /// <summary>扫描时正在运行的守卫进程（v0.3.17.0 看删分离）：规则 SkipIfProcessRunning
+    /// 命中的进程名。非空只表示「清理那一刻若仍在运行将跳过本项」——扫描与文件
+    /// 清单不再被它拦截（用户口径：不应该是运行后才看得见）。清理侧在执行前
+    /// 按此名单复查，仍在运行才真跳过。</summary>
+    public List<string> RunningGuards { get; } = new();
+    /// <summary>全部目标目录（默认路径＋用户添加路径）一个都不存在（v0.3.17.0）：
+    /// 多半是用户把数据挪到了别的盘。呈现层据此在详情里明说「默认路径不存在，
+    /// 可能已更改存储位置」，与「扫到 0 个文件」「进程跳过」区分开。特殊项
+    /// （Special）不经扫描器，本标志恒 false。</summary>
+    public bool NoTargetDirFound { get; set; }
     /// <summary>特殊项无法用文件衡量的说明（如传递优化大小由系统统计）。</summary>
     public string? Note { get; set; }
     /// <summary>三档只报告项的明细行（孤立卸载条目、空目录等）。</summary>

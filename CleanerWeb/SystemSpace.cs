@@ -19,6 +19,20 @@ public static class SystemSpace
     private const string MemoryKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
     private const string PowerKey = @"SYSTEM\CurrentControlSet\Control\Power";
 
+    // 系统工具闸（A1，v0.3.23.0）：DISM/卷影/CAM 这几个长任务旧版无任何
+    // 并发闸——前端假超时后用户再点一次，两个 DISM 进程就能对撞（DISM
+    // 自己会报「另一个操作正在进行」，CAM 停服务流程对撞更危险）。与
+    // 扫描闸同口径：静态信号量串行化，后到者排队等前一个跑完（WaitAsync
+    // 无超时），不双开、不拒绝。
+    private static readonly SemaphoreSlim _toolGate = new(1, 1);
+
+    private static async Task<T> WithToolGate<T>(Func<Task<T>> body)
+    {
+        await _toolGate.WaitAsync();
+        try { return await body(); }
+        finally { _toolGate.Release(); }
+    }
+
     // ---------------- 状态读取 ----------------
 
     public static SysStateDto GetState()
@@ -211,7 +225,8 @@ public static class SystemSpace
 
     // ---------------- DISM 组件存储 ----------------
 
-    public static async Task<DismAnalyzeDto> DismAnalyzeAsync()
+    public static async Task<DismAnalyzeDto> DismAnalyzeAsync() => await WithToolGate(() => DismAnalyzeAsyncCore());
+    private static async Task<DismAnalyzeDto> DismAnalyzeAsyncCore()
     {
         if (!WebCleanerService.IsElevated())
             throw new Exception(Loc.T("分析组件存储需要管理员权限：先用左侧的「以管理员身份重启」，再回来分析。", "Analyzing the component store needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
@@ -237,7 +252,8 @@ public static class SystemSpace
     /// ResetBase 是单独一项（默认关）：把已装更新全部固化、之后无法卸载任何
     /// 已安装更新，且与系统重置有冲突——确认文案在前端写满，这里只执行官方命令。
     /// </summary>
-    public static async Task<OpResultDto> DismCleanupAsync(bool resetBase)
+    public static async Task<OpResultDto> DismCleanupAsync(bool resetBase) => await WithToolGate(() => DismCleanupAsyncCore(resetBase));
+    private static async Task<OpResultDto> DismCleanupAsyncCore(bool resetBase)
     {
         if (!WebCleanerService.IsElevated())
             throw new Exception(Loc.T("清理组件存储需要管理员权限：先用左侧的「以管理员身份重启」，再回来清理。", "Cleaning the component store needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
@@ -426,7 +442,8 @@ public static class SystemSpace
     /// System Volume Information 目录。删前把清单记入历史；部分失败如实报数。
     /// 强确认在前端（全删双重确认），这里是最后一道管理员闸。
     /// </summary>
-    public static async Task<OpResultDto> DeleteShadowsAsync(string mode)
+    public static async Task<OpResultDto> DeleteShadowsAsync(string mode) => await WithToolGate(() => DeleteShadowsAsyncCore(mode));
+    private static async Task<OpResultDto> DeleteShadowsAsyncCore(string mode)
     {
         if (!WebCleanerService.IsElevated())
             throw new Exception(Loc.T("删除还原点需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。", "Deleting restore points needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
@@ -483,7 +500,8 @@ public static class SystemSpace
     /// 校验（下限/单位）在引擎 ValidateShadowMaxSize，参数组装在引擎
     /// BuildResizeShadowArgs，口径单点。
     /// </summary>
-    public static async Task<OpResultDto> ResizeShadowStorageAsync(string drive, long maxGB)
+    public static async Task<OpResultDto> ResizeShadowStorageAsync(string drive, long maxGB) => await WithToolGate(() => ResizeShadowStorageAsyncCore(drive, maxGB));
+    private static async Task<OpResultDto> ResizeShadowStorageAsyncCore(string drive, long maxGB)
     {
         if (!WebCleanerService.IsElevated())
             throw new Exception(Loc.T("调整卷影上限需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。", "Adjusting the shadow copy cap needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));
@@ -587,7 +605,8 @@ public static class SystemSpace
     /// 运行就补启一次，仍失败在结果里显式告警＋记日志）→ 复量记账。
     /// 整个过程不碰数据库本体，权限历史数据都在 .db 里。
     /// </summary>
-    public static async Task<OpResultDto> CamCleanupAsync()
+    public static async Task<OpResultDto> CamCleanupAsync() => await WithToolGate(() => CamCleanupAsyncCore());
+    private static async Task<OpResultDto> CamCleanupAsyncCore()
     {
         if (!WebCleanerService.IsElevated())
             throw new Exception(Loc.T("清理这个文件需要管理员权限：先用左侧的「以管理员身份重启」，再回来操作。", "Cleaning this file needs administrator rights: restart JiQing as administrator from the left sidebar first, then come back."));

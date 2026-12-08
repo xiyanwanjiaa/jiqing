@@ -22,20 +22,15 @@ public static class CardCatalog
     };
 
     /// <summary>
-    /// 「因程序正在运行被整项跳过」的判定（v0.2.0.4 状态口径）：引擎跳过时 Files 为空
-    /// 且 Warnings 里有一条「进程 X 正在运行，已跳过本项（关闭后可再扫）」。呈现层据此
-    /// 把该项单独成态——跳过≠干净，卡面、折叠组与汇总计数都按此口径（引擎逻辑不动）。
+    /// 「对应程序正在运行」的判定（v0.2.0.4 立、v0.3.17.0 改基）：旧口径靠解析
+    /// 扫描跳过的警告文本；看删分离后扫描不再跳过，改读引擎 RunningGuards
+    /// 名单——语义也随之变：不再是「已被跳过」，而是「清理时若仍在运行将
+    /// 跳过」。仅供扫描历史汇总计数用；卡面行不再进跳过态（清单照常显示）。
     /// </summary>
     public static bool IsProcessSkipped(ItemScanResult item, out string procName)
     {
-        procName = "";
-        if (item.Files.Count > 0 || item.DisabledReason != null) return false;
-        foreach (var w in item.Warnings)
-        {
-            var m = System.Text.RegularExpressions.Regex.Match(w, "^进程 (.+) 正在运行，已跳过本项");
-            if (m.Success) { procName = m.Groups[1].Value; return true; }
-        }
-        return false;
+        procName = item.RunningGuards.Count > 0 ? item.RunningGuards[0] : "";
+        return item.RunningGuards.Count > 0;
     }
 
     public static List<CardDto> Build(List<ItemScanResult> scan, bool includeFiles)
@@ -57,12 +52,10 @@ public static class CardCatalog
             cards.Add(MakeCard(Loc.T(title, titleEn), Loc.T(desc, descEn), icon, appKey, members, reportBytes));
         }
 
-        Special("微信专项", "WeChat", "聊天缓存一档清，聊天图片视频与接收文件二档单独确认；聊天记录永不碰。",
-            "Chat cache is tier 1; chat images/videos and received files are tier 2 with separate confirmation. Chat history is never touched.",
-            "chat", "wechat", "wechat.cache", "wechat.media", "wechat.files");
-        Special("QQ专项", "QQ", "聊天缓存一档清，聊天图片视频、群内容与接收文件二档单独确认；聊天记录永不碰。",
-            "Chat cache is tier 1; chat images/videos, group content and received files are tier 2 with separate confirmation. Chat history is never touched.",
-            "chat", "qq", "qq.cache", "qq.media", "qq.group", "qq.files");
+        // QQ/微信专项卡自 v0.3.19.0 起不在首页出现：专清族在扫描层就被
+        // 排除（WebCleanerService.ScanSetAsync），本方法永远收不到它们；
+        // 这里也不再留合并调用——专清页走 BuildChat，两边结构上彻底分开，
+        // 不许靠「扫了但藏起来」假装切割。
         Special("显卡着色器缓存", "GPU shader cache", "NVIDIA、Intel、AMD 与 DirectX 的着色器缓存，删后首次启动重新编译、短时卡顿。",
             "Shader caches for NVIDIA, Intel, AMD and DirectX. They recompile on the next launch — briefly slower.",
             "gpu", "", "gpu.nvidia.cache", "gpu.intel.cache", "gpu.d3d.cache", "gpu.amd.cache");
@@ -93,10 +86,75 @@ public static class CardCatalog
         return ordered;
     }
 
+    /// <summary>
+    /// 专清页卡片构建（v0.3.19.0）：只吃专清族的扫描结果（LastChatScan），
+    /// 按引擎 ChatDataFamily 的分区名单分三区——QQ 可清合并成一张卡（行
+    /// 带卡面日期三模式、按账号出数，与首页时代的专项卡同形态）；仅报告
+    /// 四项（群文件、接收文件、消息备份、聊天数据库）各自单独成卡进报告
+    /// 区，与可清卡分开摆；微信可清合并成一张卡、radium 报告卡单跟其后。
+    /// 行 DTO 与首页共用 ToRow（替代根、账号、三模式下发同一口径）。
+    /// </summary>
+    public static ChatCardsDto BuildChat(List<ItemScanResult> scan)
+    {
+        var rows = scan.Select(item => ToRow(item, includeFiles: false)).ToList();
+        var reportBytes = scan.Where(i => i.ReportBytes > 0)
+            .ToDictionary(i => i.Rule.Id, i => i.ReportBytes);
+        var byId = rows.ToDictionary(r => r.RuleId, r => r);
+        var dto = new ChatCardsDto();
+
+        List<RowDto> Members(string[] ids) => ids.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+
+        var qqClean = Members(ChatDataFamily.QqCleanIds);
+        if (qqClean.Count > 0)
+            dto.QqCards.Add(MakeCard(
+                Loc.T("QQ", "QQ"),
+                Loc.T("缓存与缩略图一档清，私聊/群图片视频二档单独确认（卡面可按月挑）；聊天记录永不碰。",
+                      "Cache and thumbnails are tier 1; private/group images and videos are tier 2 with separate confirmation (pick by month on the card). Chat history is never touched."),
+                "chat", "qq", qqClean, reportBytes));
+
+        foreach (var id in ChatDataFamily.QqReportIds)
+        {
+            if (!byId.TryGetValue(id, out var row)) continue;
+            dto.ReportCards.Add(MakeCard(row.Name, row.Desc,
+                IconForRule(row.RuleId) ?? IconForGroup(row.Group),
+                AppKeyForRule(row.RuleId) ?? "", new List<RowDto> { row }, reportBytes));
+        }
+
+        var wxClean = Members(ChatDataFamily.WechatCleanIds);
+        if (wxClean.Count > 0)
+            dto.WechatCards.Add(MakeCard(
+                Loc.T("微信", "WeChat"),
+                Loc.T("聊天缓存一档清，聊天图片、视频与接收文件二档单独确认；聊天记录永不碰。",
+                      "Chat cache is tier 1; chat images, videos and received files are tier 2 with separate confirmation. Chat history is never touched."),
+                "chat", "wechat", wxClean, reportBytes));
+        foreach (var id in ChatDataFamily.WechatReportIds)
+        {
+            if (!byId.TryGetValue(id, out var row)) continue;
+            dto.WechatCards.Add(MakeCard(row.Name, row.Desc,
+                IconForRule(row.RuleId) ?? IconForGroup(row.Group),
+                AppKeyForRule(row.RuleId) ?? "", new List<RowDto> { row }, reportBytes));
+        }
+
+        int next = 0;
+        foreach (var c in dto.QqCards.Concat(dto.ReportCards).Concat(dto.WechatCards)) c.Id = next++;
+        return dto;
+    }
+
     private static CardDto MakeCard(string title, string desc, string icon, string appKey, List<RowDto> members,
         IReadOnlyDictionary<string, long>? reportBytes = null)
     {
         var card = new CardDto { Title = title, Desc = desc, Icon = icon, AppKey = appKey, Rows = members };
+        // 卡级按账号汇总（v0.3.18.0）：各行账号量按名合并、字节降序
+        card.Accounts = members.SelectMany(r => r.Accounts)
+            .GroupBy(a => a.Name)
+            .Select(g => new AccountDto
+            {
+                Name = g.Key,
+                Bytes = g.Sum(a => a.Bytes),
+                Count = g.Sum(a => a.Count),
+                SizeText = Format.Bytes(g.Sum(a => a.Bytes)),
+            })
+            .OrderByDescending(a => a.Bytes).ToList();
         card.TotalSize = members.Sum(r => r.TotalSize);
         card.FileCount = members.Sum(r => r.FileCount);
         card.WorstTier = members.Where(r => r.HasContent).Select(r => r.Tier).DefaultIfEmpty(1).Max();
@@ -124,7 +182,9 @@ public static class CardCatalog
     {
         var rule = item.Rule;
         bool canCheck = rule.Tier != Tier.Three && item.DisabledReason == null && (item.Files.Count > 0 || item.Note != null);
-        bool skipped = IsProcessSkipped(item, out var proc);
+        // 看删分离（v0.3.17.0）：行不再有「进程跳过」态——清单照常显示，
+        // RunningGuards 只经 Warnings 人话行呈现，跳过发生在清理执行时。
+        bool skipped = false;
         // 缩略图缓存的占用说明（呈现层补注，规则数据不动）：thumbcache_*.db 常年被
         // Explorer 锁着，删不掉的那部分走「占用跳过」，把这件事在项说明里讲清。
         string? note = item.DisabledReason ?? item.Note;
@@ -149,7 +209,7 @@ public static class CardCatalog
             Checked = rule.DefaultChecked && canCheck,
             HasContent = item.Files.Count > 0 || item.ReportLines.Count > 0 || item.Note != null || item.DisabledReason != null || item.Warnings.Count > 0,
             Skipped = skipped,
-            SkipText = skipped ? Loc.T($"已跳过 · {proc} 正在运行", $"Skipped · {proc} is running") : null,
+            SkipText = null,
             Note = note,
             DisabledReason = item.DisabledReason,
             Desc = Loc.Pick(rule.Description, rule.DescriptionEn),
@@ -159,6 +219,24 @@ public static class CardCatalog
             NoQuarantine = rule.NoQuarantine,
             Warnings = item.Warnings.ToList(),
             ReportLines = item.ReportLines.Take(200).ToList(),
+            // 路径三件呈现数据（v0.3.17.0）：默认路径不存在打标、用户已添加
+            // 的替代根清单、是否允许添加（普通规则＋QQ 数据根报告组——它们
+            // 的处理器同样认添加路径；其余 Special 自带落点逻辑，不开放
+            // 以免填了不生效。v0.3.18.0 起报告组由引擎 QqReportSpecials 统管）
+            PathsMissing = item.NoTargetDirFound,
+            ExtraRoots = ExtraRootSharing.UnionRoots(rule.Id),
+            CanAddPath = string.IsNullOrEmpty(rule.Special) || ExtraRoots.QqReportSpecials.Contains(rule.Special),
+            // 按账号出数（v0.3.18.0）：命中按引擎标好的账号归属聚合
+            Accounts = item.Files.Where(f => f.Account.Length > 0)
+                .GroupBy(f => f.Account)
+                .Select(g => new AccountDto
+                {
+                    Name = g.Key,
+                    Bytes = g.Sum(f => f.Size),
+                    Count = g.Count(),
+                    SizeText = Format.Bytes(g.Sum(f => f.Size)),
+                })
+                .OrderByDescending(a => a.Bytes).ToList(),
         };
         // 日期三模式（v0.3.9.0 着色器立、v0.3.10.0 扩 QQ 群文件）：分桶与
         // 默认模式子集量随行下发，前端按当前所选模式渲染大小；清理时
@@ -213,8 +291,13 @@ public static class CardCatalog
     {
         var utcNow = DateTime.UtcNow;
         var age30 = ShaderCache.Filter(item.Files, ShaderCache.Mode.Age30, null, utcNow);
+        // 上次选定的模式随 DTO 下发（v0.3.18.0）：前端无会话态时以此播种，
+        // 选过一次就记住，不再每次回默认。
+        WebState.Settings.ShaderModes.TryGetValue(item.Rule.Id, out var pref);
         return new ShaderDto
         {
+            SavedMode = pref?.Mode ?? "",
+            SavedMonths = pref?.Months.ToList() ?? new List<string>(),
             Buckets = ShaderCache.Bucketize(item.Files).Select(b => new ShaderBucketDto
             {
                 Key = b.Key,

@@ -25,9 +25,13 @@ public static class RuleLoader
         if (externalPath != null && File.Exists(externalPath))
         {
             sourceUsed = externalPath;
-            return Parse(File.ReadAllText(externalPath));
+            // 外置文件过合法域过滤（A6）：拒收清单留给宿主记账。
+            var rules = ParseExternal(File.ReadAllText(externalPath), new PathSafety(), out var rejected);
+            LastExternalRejections = rejected;
+            return rules;
         }
         sourceUsed = "embedded";
+        LastExternalRejections = Array.Empty<string>();
         return LoadEmbedded();
     }
 
@@ -36,6 +40,163 @@ public static class RuleLoader
         var rules = JsonSerializer.Deserialize<List<CleanRule>>(json, Opts) ?? new List<CleanRule>();
         Validate(rules);
         return rules;
+    }
+
+    // ---------------- 外置文件合法域（A6，v0.3.23.0） ----------------
+    // 背景：exe 同目录 rules.json 是「用户可审阅/修改」的开放面，但校验
+    // 以前只有字段域（F9）——一份被投毒/被改坏的外置文件写
+    // {"Root":"%USERPROFILE%","Sub":"","Mode":"Tree"} 就能让提权进程
+    // 把整个用户目录当清理目标，F9 的字段校验拦不住（每个字段都合法）。
+    // 本层只对外置文件启用：按「有效路径」（Root 变量展开＋Sub 的非
+    // 通配前缀段）判合法域，宽域即整条规则拒收并记账；内嵌规则不走
+    // 本层（发布流程已审）。拒收清单经 LastExternalRejections 交宿主
+    // 写启动日志——不许静默吞规则。
+
+    /// <summary>最近一次外置加载被拒收的规则与理由（宿主启动时读出记账）。</summary>
+    public static IReadOnlyList<string> LastExternalRejections { get; private set; } = Array.Empty<string>();
+
+    /// <summary>外置文件允许引用的变量白名单（与内置规则实际在用集合一致）。</summary>
+    private static readonly HashSet<string> KnownVars = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AppData", "LocalAppData", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
+        "SystemRoot", "SystemDrive", "TEMP", "USERPROFILE", "Steam"
+    };
+
+    /// <summary>外置文件允许使用的 Special 白名单：与宿主/引擎实际有
+    /// judge 分发的值一致（未知 Special 在宿主侧会落到默认扫描臂，
+    /// 语义与作者意图脱钩，故外置文件不许自创）。</summary>
+    private static readonly HashSet<string> KnownSpecials = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "recyclebin", "deliveryopt", "volumecache", "shortcuts", "uninstall-orphans",
+        "app-versions", "empty-dirs", "big-logs", "big-dumps", "dell-saremediation",
+        "emulator-data", "mobilesync-backup", "ollama-models", "jianying-drafts",
+        "wps-cloud-files", "steam-gamerecordings", "gamebar-captures", "amd-relive",
+        "bandicam-output", "lol-replays", "lol-highlights", "big-videos",
+        "ai-model-storage", "qianwen-report", "bcut-report", "huya-report",
+        "foxit-addon-report", "nvidia-applogs-report", "crashreportclient-report",
+        "wegame-recordings-report", "wechat-radium-report", "wsl-vhdx-report",
+        "docker-vhdx-report", "packagecache-report", "vs-packages-report",
+        "discord-clips-report", "eventlogs-report", "patchcache-report",
+        "officectr-report", "widgets-report", "ngen-report", "spotify-store-report",
+        "kimi-updater-report", "doubao-cache-report", "doubao-hotfix-report",
+        "codex-cache-report", "wemeet-recordings-report", "java-installcache-report",
+        "diagtrack-report", "uso-logs-report", "capabilityaccess-wal-report", "office-filecache-report",
+        "sunlogin-logs-report", "iqiyi-report", "jetbrains-logs-report",
+        "browsermetrics-report", "kuwo-report", "yuanbao-report",
+        "qq-group-files-report", "qq-files-report", "qq-msgbackup-report",
+        "qq-databases-report", "qq-nt-files-report", "qq-nt-voices-report",
+        "qq-nt-emoji-report", "qq-nt-databases-report", "qq-audio-report",
+        "wechat-migrate-report", "wechat-backup-report", "offline-videos",
+        "stale-downloads", "forgotten-archives", "project-artifacts"
+    };
+
+    private static readonly string[] ProfileShellFolders = { "Documents", "Pictures", "Desktop", "Downloads", "Videos", "Music" };
+
+    public static List<CleanRule> ParseExternal(string json, PathSafety safety, out List<string> rejected)
+    {
+        var rules = Parse(json);
+        var kept = FilterExternal(rules, safety, out rejected);
+        if (kept.Count == 0 && rules.Count > 0)
+            throw new InvalidOperationException("外置规则全部被合法域校验拒收（详见拒收清单）");
+        return kept;
+    }
+
+    /// <summary>外置合法域过滤：逐条判，坏一条拒一条（不连坐整份文件），
+    /// 拒收理由逐条进 rejected。有效路径口径见类注释。</summary>
+    public static List<CleanRule> FilterExternal(List<CleanRule> rules, PathSafety safety, out List<string> rejected)
+    {
+        rejected = new List<string>();
+        var forbidden = BuildForbiddenDomains(safety);
+        var kept = new List<CleanRule>();
+        foreach (var r in rules)
+        {
+            var why = ExternalViolation(r, safety, forbidden);
+            if (why != null) { rejected.Add($"规则 {r.Id}：{why}"); continue; }
+            kept.Add(r);
+        }
+        return kept;
+    }
+
+    private static HashSet<string> BuildForbiddenDomains(PathSafety safety)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? p) { if (!string.IsNullOrWhiteSpace(p)) set.Add(PathSafety.Normalize(p)); }
+        var profile = safety.GetVar("USERPROFILE");
+        Add(profile);
+        if (!string.IsNullOrWhiteSpace(profile))
+        {
+            foreach (var f in ProfileShellFolders) Add(profile + "\\" + f);
+            Add(profile + "\\AppData");
+        }
+        Add(safety.GetVar("SystemRoot"));
+        Add(safety.GetVar("ProgramFiles"));
+        Add(safety.GetVar("ProgramFiles(x86)"));
+        Add(safety.GetVar("ProgramData"));
+        Add(safety.GetVar("LocalAppData"));
+        Add(safety.GetVar("AppData"));
+        return set;
+    }
+
+    /// <summary>Windows 语义的绝对路径判定（盘符根或 UNC），不随运行平台变。</summary>
+    private static bool IsWindowsQualified(string p)
+        => (p.Length >= 3 && char.IsLetter(p[0]) && p[1] == ':' && p[2] == '\\')
+           || p.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static string? ExternalViolation(CleanRule r, PathSafety safety, HashSet<string> forbidden)
+    {
+        if (r.Targets.Count > 64) return $"Targets 过多（{r.Targets.Count}，外置上限 64）";
+        if (r.SkipIfProcessRunning.Count > 32) return $"SkipIfProcessRunning 过多（{r.SkipIfProcessRunning.Count}，外置上限 32）";
+        if (!string.IsNullOrWhiteSpace(r.Special) && !KnownSpecials.Contains(r.Special))
+            return $"Special 不在白名单：{r.Special}";
+        foreach (var t in r.Targets)
+        {
+            // 变量白名单先于展开：环境里恰好存在的变量（如 %OneDrive%）
+            // 也不许外置文件引用——引用面只开内置规则在用的这一组。
+            // Root 与 Sub 一起查（Sub 段同样会被运行时展开）。
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(t.Root + "\\" + (t.Sub ?? ""), @"%([^%]+)%"))
+                if (!KnownVars.Contains(m.Groups[1].Value))
+                    return $"Target 引用了白名单外变量 %{m.Groups[1].Value}%";
+            // 有效路径 = Root ＋ Sub 的非通配前缀段（通配段之后的路径由
+            // 扫描期逐个命中决定，不构成「整域」；Sub 为空或纯通配时
+            // 有效路径就是 Root 本身）。整串用与运行时同一个 PathSafety
+            // 展开：展开失败（Expand 返回 null）只可能是白名单变量在本机
+            // 不可解析（如未装 Steam 时的 %Steam%、服务上下文缺 TEMP）——
+            // 运行时对这种规则是整体跳过、本就不会执行，与「宽域」无关，
+            // 故保留规则、跳过该目标的域校验（宁按运行时语义，不误杀
+            // 出厂规则）；能展开的才判域。绝对性按 Windows 语义判
+            // （盘符根/UNC）——Path.IsPathFullyQualified 是平台相关的，
+            // 在非 Windows 自测环境里会把 C:\ 判成相对路径。
+            var rawEff = t.Root;
+            foreach (var seg in (t.Sub ?? "").Split('\\', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (seg.Contains('*') || seg.Contains('?')) break;
+                rawEff += "\\" + seg;
+            }
+            var expanded = safety.Expand(rawEff);
+            if (expanded == null) continue;
+            var eff = PathSafety.Normalize(expanded);
+            if (!IsWindowsQualified(eff)) return $"Target.Root 不是绝对路径：{t.Root}";
+            // 文件名限定豁免：FilesOnly＋具名 FilePattern 的目标只删有效
+            // 路径直属的匹配名文件，不递归、不吞整域——出厂规则里就有
+            // 这种正当形态（thumbcache 在 %LocalAppData% 直属删
+            // IconCache.db、sys.dumps 在 %SystemRoot% 直属删 MEMORY.DMP），
+            // 故整盘根/宽域顶层两道判定对它不适用。FilePattern 为空或
+            // 全通配（*、*.*）等于整夹直属全删，不豁免。
+            var pat = (t.FilePattern ?? "").Trim();
+            bool fileScoped = t.Mode == TargetMode.FilesOnly && pat.Length > 0 && pat != "*" && pat != "*.*";
+            if (fileScoped) continue;
+            // 整域根判定同样按 Windows 语义（盘符根/UNC 共享根），不靠
+            // 平台相关的 GetPathRoot（非 Windows 下对 C:\ 返回空）。
+            bool isDriveRoot = (eff.Length == 3 && char.IsLetter(eff[0]) && eff[1] == ':' && eff[2] == '\\')
+                || (eff.Length == 2 && char.IsLetter(eff[0]) && eff[1] == ':');
+            bool isUncRoot = eff.StartsWith(@"\\", StringComparison.Ordinal)
+                && eff[2..].Split('\\', StringSplitOptions.RemoveEmptyEntries).Length <= 2;
+            if (isDriveRoot || isUncRoot)
+                return $"有效路径是整盘/共享根：{eff}";
+            if (forbidden.Contains(eff))
+                return $"有效路径是受保护的宽域顶层（用户目录/系统目录/程序目录等本身）：{eff}";
+        }
+        return null;
     }
 
     /// <summary>

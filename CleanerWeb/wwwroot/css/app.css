@@ -241,10 +241,15 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 /* ---------- 主体布局 ---------- */
 #body { flex: 1; display: flex; min-height: 0; }
 #sidebar { width: 206px; flex: none; display: flex; flex-direction: column; padding: 6px 12px 14px; border-right: 1px solid var(--border-soft); }
-.sb-brand { display: flex; gap: 10px; align-items: center; padding: 8px 6px 16px; }
-.sb-logo { width: 36px; height: 36px; }
-.sb-name { font-size: 17px; font-weight: 700; letter-spacing: .5px; }
-.sb-slogan { color: var(--muted); font-size: 11px; margin-top: 1px; }
+/* 侧栏品牌头（v0.3.25.0 改版，用户四轮预览定版）：去掉大号应用图标，
+   「极清」字标改渐变字——渐变不新调色，直接用主按钮同款 --accent-grad
+   （与 .btn.primary 同一组色值、随主题走），background-clip:text 实现；
+   标语维持现行 --muted 深灰纯色、字标下方左对齐。标题栏的小图标是
+   另一处（.tb-logo），不在本次改版内。 */
+.sb-brand { padding: 10px 6px 16px; }
+.sb-name { font-size: 26px; font-weight: 700; letter-spacing: 1px; line-height: 1.15; }
+.brand-grad { background: var(--accent-grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.sb-slogan { color: var(--muted); font-size: 11px; margin-top: 3px; }
 #nav { display: flex; flex-direction: column; gap: 3px; }
 .nav-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; color: var(--muted); font-size: 13.5px; text-align: left; position: relative; }
 .nav-item:hover { background: var(--hover); color: var(--text); }
@@ -345,6 +350,8 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .card.checked .card-check { background: var(--accent-grad); border-color: transparent; color: var(--on-accent); }
 .card-check svg { width: 12px; height: 12px; }
 .card-size { font-size: 23px; font-weight: 700; margin-top: 9px; }
+.card-accts { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; }
+.card-accts .cacct { font-size: 11.8px; color: var(--faint); }
 .card-size.clean { color: var(--ok); font-size: 16px; padding: 3.5px 0; }
 .card-size.skip { color: var(--skip-ink); font-size: 16px; padding: 3.5px 0; }
 .card-rows { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
@@ -370,6 +377,19 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .crow[data-acc="teal"] { --acc-c: var(--acc-teal); }
 .crow[data-acc="violet"] { --acc-c: var(--acc-violet); }
 .crow[data-acc] .r-name { color: var(--acc-c); font-weight: 600; }
+/* 专清媒体行类型区分（v0.3.23.0，用户 14:44 真机亲点）：图片/视频同
+   卡成对、旧身份色同对同色分不开——媒体行改走类型色：行首类型标
+   （.mtag，白字饱和底）＋左侧竖条同色。取舍：媒体行让出 RULE_ACCENT
+   的逐行身份色（标题不再染色），类型优先；非媒体行身份色不变。类
+   型色是固定色值（不随主题/家族变），白字在明暗两主题都可读。模式
+   下拉所在行（.has-mode）只在专清作用域加整行浅底衬托，让下拉与它
+   所属的行一眼绑定、不串行；首页卡同名行不受影响（作用域限定）。 */
+.crow[data-mtype] { position: relative; padding-left: 10px; --mt-c: var(--muted); }
+.crow[data-mtype]::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px; width: 3px; border-radius: 2px; background: var(--mt-c); }
+.crow[data-mtype="img"] { --mt-c: #0e9f8a; }
+.crow[data-mtype="vid"] { --mt-c: #7c5cd6; }
+.mtag { flex: none; font-size: 11px; font-weight: 700; line-height: 1.55; padding: 0 6px; border-radius: 4px; color: #fff; background: var(--mt-c, var(--muted)); }
+#chatResults .crow.has-mode { background: var(--hover); border-radius: 8px; padding-top: 5px; padding-bottom: 5px; padding-right: 8px; }
 .crow.wrap { flex-wrap: wrap; }
 .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
 /* 卡片描述（v0.2.3.2）：同卡片标题——描述是要读的说明文字（如着色器卡的
@@ -421,6 +441,31 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .hist-row .h-det { color: var(--faint); font-size: 12px; white-space: pre-wrap; word-break: break-all; margin-top: 3px; display: none; }
 .hist-row .h-det.open { display: block; }
 
+/* ---------- QQ/微信专清页（v0.3.19.0） ---------- */
+.chat-roots { max-width: none; }
+.chat-root-group { margin-bottom: 12px; }
+.chat-root-group:last-child { margin-bottom: 0; }
+.chat-root-label { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.chat-scanbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 14px; }
+.chat-sec { font-size: 15px; font-weight: 700; margin: 18px 0 10px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.chat-sec .sub { color: var(--muted); font-size: 12.5px; font-weight: 400; }
+/* 报告区与可清卡视觉分开：虚线框＋整体降饱和，一眼看出「这边只看不动」。 */
+.chat-report-zone { border: 1.5px dashed var(--border-soft); border-radius: 14px; padding: 12px; }
+.chat-report-zone .card { opacity: .88; }
+/* 结果区排版（v0.3.20.0 真机回归）：共用 .cards 是 auto-fill——空轨道
+   不折叠，专清页每区常只有一张合并卡时会被钉死在一条约 340px 的
+   轨道里：右侧全空、卡名逐字竖排、账号数字被 .r-note 的 break-all
+   从中间断碎、月份 chips 一行一个竖堆成长列。以下只作用于专清页
+   结果区（#chatResults 为专清页独有容器）：改 auto-fit 折叠空轨道、
+   卡片拉满整行，最小列宽 340px——多卡并排、窄窗自动减列；账号行
+   只在分隔处断行、数字不断；着色器控件整行展开，月份 chips 在
+   整卡宽度里横向流式排布。首页 .cards 与共用行样式一字未动
+   （契约比对 46 钉死原样）。 */
+#chatResults .cards { grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+#chatResults .crow .r-note { word-break: normal; overflow-wrap: break-word; }
+#chatResults .card-title, #chatResults .crow .r-name { overflow-wrap: break-word; }
+#chatResults .shader-ctl { flex-basis: 100%; }
+
 /* ---------- 设置 ---------- */
 .set-group { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 16px 18px; margin-bottom: 12px; max-width: 760px; }
 .set-group h2 { font-size: 14.5px; font-weight: 600; margin-bottom: 12px; }
@@ -432,6 +477,12 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
    860px 现状一字不变，断点以上走双列去上限：左列基本信息＋鸣谢（上下
    排），右列更新记录跨两行（它条目最多、最长）。 */
 .about-group { max-width: 860px; }
+/* 使用说明入口提亮（v0.3.24.0，用户 15:55 亲点）：accent 描边＋浅底，
+   在关于页一排卡里第一眼先落到它；标题带书形图标、按钮是实心主按钮。 */
+.about-group.guide-entry { border: 1.6px solid var(--accent);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), var(--surface)); }
+.about-group.guide-entry h2 { display: flex; align-items: center; gap: 7px; }
+.about-group.guide-entry h2 .ic { color: var(--accent); width: 19px; height: 19px; }
 .about-grid { display: grid; grid-template-columns: 1fr; align-items: start; }
 @media (min-width: 1440px) {
   .about-grid { grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -445,6 +496,18 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .rel-ver { flex: none; width: 72px; font-weight: 600; }
 .rel-test { flex: none; align-self: center; padding: 1px 7px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .rel-text { flex: 1; min-width: 0; color: var(--muted); line-height: 1.6; }
+/* 食用指南（v0.3.22.0）：设置页顶部整组，小节标题＋正文；宽屏双列时
+   整组跨两列，长文不挤在半幅里。 */
+.guide-sec { margin-bottom: 13px; }
+.guide-sec:last-child { margin-bottom: 0; }
+.guide-sec h3 { font-size: 13.5px; font-weight: 600; margin-bottom: 4px; }
+.guide-sec p { color: var(--muted); font-size: 13px; line-height: 1.75; }
+.guide-sec h4 { font-size: 13px; font-weight: 600; margin: 10px 0 3px; }
+/* 纯文本地址行（v0.3.22.0）：鸣谢来源地址与小极详情页地址栏共用——名称
+   定宽、地址可断行、复制钮靠右；地址不做热链，防误触跳浏览器。 */
+.addr-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+.addr-name { flex: none; width: 76px; font-weight: 600; font-size: 13px; }
+.addr-text { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .set-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
 .set-row > label:not(.switch) { width: 168px; flex: none; color: var(--muted); }
 .set-row .grow { flex: 1; display: flex; gap: 8px; align-items: center; }
@@ -479,6 +542,9 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .modal-f .btn { flex: none; }
 .modal input[type="text"] { width: 100%; background: var(--input-bg); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; }
 .detail-files { max-height: 260px; overflow-y: auto; border: 1px solid var(--border-soft); border-radius: 8px; padding: 6px 10px; margin-top: 8px; }
+.extra-paths .xp-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; font-size: 12px; }
+.extra-paths .xp-row .p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.extra-paths .xp-row input { flex: 1; }
 .detail-files .df { display: flex; gap: 10px; padding: 3px 4px; font-size: 12px; border-radius: 5px; cursor: pointer; }
 .detail-files .df:hover { background: var(--hover); }
 .detail-files .df.sel { background: var(--selected); }
@@ -797,13 +863,31 @@ tr.more-row:hover td { text-decoration: underline; }
   padding: 10px 2px; margin-top: 6px; background: var(--bg); border-top: 1px solid var(--border-soft); z-index: 5; }
 /* 着色器缓存三模式控件（规则行内） */
 .shader-ctl { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-.shader-ctl .sh-mode { align-self: flex-start; background: var(--input-bg); border: 1px solid var(--border-soft);
-  border-radius: 6px; padding: 3px 6px; font-size: 12.5px; }
+/* 模式下拉（v0.3.22.0 起独立成行内元素，挂在行名之后与大小同行；
+   14:04 补正：不光挪位，还要醒目——强调色边框＋加粗，让用户点清理
+   前一眼看到当前是哪种模式，别灰扑扑地看不见、按错模式删错范围再
+   后悔。v0.3.23.0 修正（用户 14:38 真机亲点）：文字不要绿色——回
+   默认正文色，醒目只靠边框与字重） */
+.sh-mode { background: var(--input-bg); border: 1.6px solid var(--accent); color: var(--text);
+  border-radius: 6px; padding: 3px 6px; font-size: 12.5px; font-weight: 700; }
 .shader-months { display: flex; flex-wrap: wrap; gap: 6px; }
+.shader-months-ops { display: flex; gap: 6px; margin-top: 7px; }
 .shader-months label { display: inline-flex; gap: 5px; align-items: center; border: 1px solid var(--border-soft);
   border-radius: 999px; padding: 2px 9px; font-size: 12px; cursor: pointer; color: var(--muted); }
 .shader-months label.on { color: var(--text); border-color: var(--accent); }
 .shader-months input { margin: 0; }
+
+/* 专清直删最后一道闸（v0.3.22.0）：总量/文件数做大做亮（--bad 红字
+   加粗），逐项明细一行一项——名字、大小/文件数、当前模式（模式用
+   --accent 亮字，与卡片上下拉同口径）。这一窗是防后悔的，不许灰。 */
+.dd-big { font-size: 21px; font-weight: 800; color: var(--bad); margin-bottom: 10px; }
+.dd-warn { margin-bottom: 12px; line-height: 1.65; }
+.dd-list { border-top: 1px solid var(--border-soft); }
+.dd-row { display: flex; gap: 10px; align-items: baseline; padding: 7px 0;
+  border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; }
+.dd-name { font-weight: 600; }
+.dd-size { color: var(--muted); }
+.dd-mode { color: var(--accent); font-weight: 700; }
 
 /* ---------- v0.3.11.0：一键反馈弹窗 ---------- */
 .fb-note { width: 100%; min-height: 56px; resize: vertical; box-sizing: border-box;

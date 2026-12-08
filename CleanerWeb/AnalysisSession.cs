@@ -898,6 +898,28 @@ public sealed class AnalysisSession
             var t = f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
             sb.AppendLine($"| {f.FullPath} | {Format.Bytes(f.Size)} | {t} |");
         }
+        // 身份识别附注（v0.3.16.0）：Top 50 里命中浏览器 File System 无名
+        // 占用的逐个附身份卡——光给路径和大小，用户判断不了这是什么；
+        // 站点归属/文件头格式/成因/正规清理口一并写清（口径同 DescribeBrowserFile）。
+        var identities = new List<(FileNode File, BrowserIdentity Id)>();
+        foreach (var f in r.TopFiles.Take(50))
+        {
+            var id = DescribeBrowserFile(f.FullPath);
+            if (id != null) identities.Add((f, id));
+        }
+        if (identities.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine(Loc.T("## 浏览器网页应用暂存（身份识别）", "## Browser web-app staging (identified)"));
+            sb.AppendLine();
+            sb.AppendLine(Loc.T("下面这些大文件位于浏览器的 File System 暂存区，没有文件名。极清已逐个做了身份识别（只读文件头与归属库，未改动任何文件）：", "The large files below sit in a browser's File System staging area and have no file names. JiQing identified each of them (read-only header and origins-store inspection; nothing was modified):"));
+            foreach (var (f, id) in identities)
+            {
+                sb.AppendLine();
+                sb.AppendLine(Loc.T($"### {f.FullPath}（{Format.Bytes(f.Size)}）", $"### {f.FullPath} ({Format.Bytes(f.Size)})"));
+                foreach (var line in BrowserIdentityLines(id)) sb.AppendLine(line);
+            }
+        }
         sb.AppendLine();
         sb.AppendLine(Loc.T("## 按扩展名统计（Top 20）", "## By extension (Top 20)"));
         sb.AppendLine();
@@ -1035,6 +1057,15 @@ public sealed class AnalysisSession
             sb.AppendLine(Loc.T($"- 大小：{Format.Bytes(f.Size)}（分配 {Format.Bytes(f.Allocated)}）", $"- Size: {Format.Bytes(f.Size)} (allocated {Format.Bytes(f.Allocated)})"));
             sb.AppendLine(Loc.T($"- 类型：{(string.IsNullOrEmpty(f.Extension) ? "(无扩展名)" : f.Extension)}（{SpaceAnalyzer.TypeNameOf(f.Extension)}）", $"- Type: {(string.IsNullOrEmpty(f.Extension) ? "(no extension)" : f.Extension)} ({Loc.FileTypeName(SpaceAnalyzer.TypeNameOf(f.Extension))})"));
             sb.AppendLine(Loc.T($"- 修改时间：{(f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}", $"- Modified: {(f.LastWriteUtc == DateTime.MinValue ? "" : f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))}"));
+            // 身份识别附注（v0.3.16.0）：命中浏览器 File System 无名占用时附身份卡。
+            var browserId = DescribeBrowserFile(f.FullPath);
+            if (browserId != null)
+            {
+                sb.AppendLine();
+                sb.AppendLine(Loc.T("## 身份识别（浏览器网页应用暂存）", "## Identity (browser web-app staging)"));
+                sb.AppendLine();
+                foreach (var line in BrowserIdentityLines(browserId)) sb.AppendLine(line);
+            }
             if (parent != null)
             {
                 sb.AppendLine();
@@ -1210,6 +1241,125 @@ public sealed class AnalysisSession
             top = top.Parent;
         }
         return DriveRoot != null && ReferenceEquals(top, DriveRoot);
+    }
+
+    // ---------------- 浏览器 File System 无名占用：身份识别（v0.3.16.0） ----------------
+
+    /// <summary>身份卡数据：归属浏览器/配置、大小、最后写入、文件头格式、
+    /// ZIP 首条目、Origins 库里读到的站点、该浏览器 File System 总量。
+    /// 全部只读采集；读头/读库失败一律容错降级（浏览器正占用着文件是常态）。</summary>
+    public sealed record BrowserIdentity(
+        string Browser, string Profile, string Path, long Size, DateTime LastWriteUtc,
+        string FormatKey, string? ZipFirstEntry, List<string> Origins, long FileSystemTotal);
+
+    /// <summary>路径命中浏览器 File System 模式才返回身份卡，否则 null。
+    /// 大小/时间优先取分析模型（扫描口径），模型里没有再现查文件系统。</summary>
+    public BrowserIdentity? DescribeBrowserFile(string path)
+    {
+        var m = BrowserFileId.MatchPath(path);
+        if (m == null) return null;
+        var np = PathSafety.Normalize(path);
+        long size = 0; var when = DateTime.MinValue;
+        var node = FindFile(np);
+        if (node != null) { size = node.Size; when = node.LastWriteUtc; }
+        else
+        {
+            try { var fi = new FileInfo(path); if (fi.Exists) { size = fi.Length; when = fi.LastWriteTimeUtc; } } catch { }
+        }
+        string formatKey = "unknown"; string? firstEntry = null;
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var buf = new byte[65536];
+            int read = 0, n;
+            while (read < buf.Length && (n = fs.Read(buf, read, buf.Length - read)) > 0) read += n;
+            if (read > 0)
+            {
+                var sniff = BrowserFileId.SniffHead(buf.AsSpan(0, read));
+                formatKey = sniff.Format; firstEntry = sniff.ZipFirstEntry;
+            }
+        }
+        catch { /* 浏览器占用中/无权限：格式认不出就认不出，不许连累整张卡 */ }
+        var origins = new List<string>();
+        try
+        {
+            var originsDir = Path.Combine(m.FileSystemRoot, "Origins");
+            if (Directory.Exists(originsDir))
+            {
+                var bytes = new List<byte>();
+                foreach (var f in Directory.EnumerateFiles(originsDir))
+                {
+                    if (bytes.Count > 4 * 1024 * 1024) break;
+                    try
+                    {
+                        using var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        var buf = new byte[65536];
+                        int n;
+                        while (bytes.Count < 4 * 1024 * 1024 && (n = fs.Read(buf, 0, buf.Length)) > 0)
+                        { for (int i = 0; i < n && bytes.Count < 4 * 1024 * 1024; i++) bytes.Add(buf[i]); }
+                    }
+                    catch { }
+                }
+                origins = BrowserFileId.ExtractOrigins(bytes.ToArray());
+            }
+        }
+        catch { }
+        long fsTotal = 0;
+        var fsNode = FindDir(PathSafety.Normalize(m.FileSystemRoot));
+        if (fsNode != null) fsTotal = fsNode.TotalSize;
+        return new BrowserIdentity(m.Browser, m.Profile, path, size, when, formatKey, firstEntry, origins, fsTotal);
+    }
+
+    /// <summary>文件头格式键 → 人话（身份卡与报告共用一份口径）。</summary>
+    public static string BrowserFormatText(string formatKey) => formatKey switch
+    {
+        "zip" => Loc.T("ZIP 压缩包", "ZIP archive"),
+        "video" => Loc.T("视频文件（MP4 类容器）", "Video file (MP4-style container)"),
+        "pdf" => Loc.T("PDF 文档", "PDF document"),
+        "rar" => Loc.T("RAR 压缩包", "RAR archive"),
+        "7z" => Loc.T("7z 压缩包", "7z archive"),
+        "gzip" => Loc.T("gzip 压缩数据", "gzip-compressed data"),
+        "zstd" => Loc.T("zstd 压缩数据", "zstd-compressed data"),
+        "png" => Loc.T("PNG 图片", "PNG image"),
+        "jpeg" => Loc.T("JPEG 图片", "JPEG image"),
+        "gif" => Loc.T("GIF 图片", "GIF image"),
+        "webp" => Loc.T("WebP 图片", "WebP image"),
+        "sqlite" => Loc.T("SQLite 数据库", "SQLite database"),
+        "exe" => Loc.T("Windows 程序文件", "Windows program file"),
+        "text" => Loc.T("纯文本", "Plain text"),
+        _ => Loc.T("认不出（没有已知文件头特征）", "Unknown (no known file-header signature)"),
+    };
+
+    /// <summary>成因白话：身份卡与 AI 报告共用。</summary>
+    public static string BrowserFsCauseText() => Loc.T(
+        "这是网页应用通过浏览器的 File System 接口在本机暂存的数据：网站把文件先存到这里（下载暂存、离线数据、编辑中的工程等），用完本该自己回收，有些就一直留下了。它没有文件名，是因为这套存储按编号管理、不按文件名。",
+        "This is data a web app staged on this PC through the browser's File System API: sites park files here (download staging, offline data, in-progress projects) and are supposed to reclaim them afterwards — some never do. It has no file name because this storage is managed by numbers, not names.");
+
+    /// <summary>按站点清理指路：只指浏览器内正规入口，极清永不代删。</summary>
+    public static string BrowserFsGuidanceText(string browser) => browser switch
+    {
+        "Microsoft Edge" => Loc.T("要清请在 Edge 里按站点清：地址栏输入 edge://settings/content/all，按大小排序找到对应站点，点进去选「删除数据」；或打开 设置 → 隐私、搜索和服务 → 清除浏览数据。只清这一个站点的，别的网站登录状态不受影响。", "Clear it per-site inside Edge: type edge://settings/content/all in the address bar, sort by size, open the site and choose Delete data; or use Settings → Privacy, search, and services → Clear browsing data. Clearing one site leaves other sites' sign-ins alone."),
+        "Google Chrome" => Loc.T("要清请在 Chrome 里按站点清：地址栏输入 chrome://settings/content/all，按大小排序找到对应站点，点进去选「删除数据」；或打开 设置 → 隐私和安全 → 第三方 Cookie → 查看所有站点数据和权限。只清这一个站点的，别的网站登录状态不受影响。", "Clear it per-site inside Chrome: type chrome://settings/content/all in the address bar, sort by size, open the site and choose Delete data; or use Settings → Privacy and security → Third-party cookies → See all site data and permissions. Clearing one site leaves other sites' sign-ins alone."),
+        _ => Loc.T("要清请在浏览器里按站点清：打开 设置 → 隐私和安全 → 站点数据（各浏览器叫法略有不同），按大小排序找到对应站点，清除它的数据。只清这一个站点的，别的网站登录状态不受影响。", "Clear it per-site inside the browser: open Settings → Privacy and security → Site data (names vary slightly), sort by size, find the site and clear its data. Clearing one site leaves other sites' sign-ins alone."),
+    };
+
+    /// <summary>身份卡 → 报告行（整盘报告与单项报告共用；报告末尾统一脱敏）。</summary>
+    public static List<string> BrowserIdentityLines(BrowserIdentity id)
+    {
+        var lines = new List<string>
+        {
+            Loc.T($"- 归属浏览器：{id.Browser}（配置 {id.Profile}）", $"- Browser: {id.Browser} (profile {id.Profile})"),
+            Loc.T($"- 文件头识别：{BrowserFormatText(id.FormatKey)}", $"- File-header identification: {BrowserFormatText(id.FormatKey)}"),
+        };
+        if (id.ZipFirstEntry != null)
+            lines.Add(Loc.T($"- 压缩包内第一个文件：{id.ZipFirstEntry}", $"- First entry inside the archive: {id.ZipFirstEntry}"));
+        if (id.Origins.Count > 0)
+            lines.Add(Loc.T($"- 这台浏览器登记过的站点（从归属库读到）：{string.Join("、", id.Origins.Take(10))}", $"- Sites this browser has on record (read from the origins store): {string.Join(", ", id.Origins.Take(10))}"));
+        if (id.FileSystemTotal > 0)
+            lines.Add(Loc.T($"- 该浏览器 File System 暂存总量：{Format.Bytes(id.FileSystemTotal)}", $"- This browser's total File System staging: {Format.Bytes(id.FileSystemTotal)}"));
+        lines.Add(Loc.T($"- 成因：{BrowserFsCauseText()}", $"- Why it exists: {BrowserFsCauseText()}"));
+        lines.Add(Loc.T($"- 处理：极清对这类文件只报告、不提供删除入口（里面可能混着你的在线文档工程、网盘暂存等网页应用文件）。{BrowserFsGuidanceText(id.Browser)}", $"- Handling: JiQing only reports these files and offers no delete entry (online-document projects, netdisk staging and other web-app files can be mixed in). {BrowserFsGuidanceText(id.Browser)}"));
+        return lines;
     }
 
     /// <summary>模型变更后：派生数据（扩展名统计/Top 文件/配色）重算，与 WPF 版 RefreshAfterModelChange 等价。</summary>

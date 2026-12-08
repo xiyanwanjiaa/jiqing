@@ -10,6 +10,10 @@ public sealed class MftEntry
     public string Name { get; set; } = "";
     public long ParentRecord { get; set; }
     public bool IsDirectory { get; set; }
+    /// <summary>reparse 点（符号链接/junction）：取自 $FILE_NAME 属性位 0x400
+    /// （v0.3.24.0 新增）。属性串 Attributes 不含这一位（分析侧在用、不动），
+    /// 扫描层靠这个布尔与遍历路径的 FileAttributes.ReparsePoint 判定等价。</summary>
+    public bool IsReparse { get; set; }
     public long Size { get; set; }
     public long Allocated { get; set; }
     public DateTime LastWriteUtc { get; set; }
@@ -141,6 +145,8 @@ public static class MftParser
         /// <summary>USA 头不可用、未做扇区尾校验就放行的记录（F29）：解析照常，可信度打折，组装时计数。</summary>
         public bool UsaSkipped;
         public bool HasFileName;
+        /// <summary>$FILE_NAME 属性位 0x400（reparse 点）：任一 Win32/DOS 名带此位即记。</summary>
+        public bool IsReparse;
         public string BestName = "";
         public long ParentRecord = -1;
         public DateTime LastWriteUtc;
@@ -193,6 +199,7 @@ public static class MftParser
             Name = frag.BestName,
             ParentRecord = frag.ParentRecord,
             IsDirectory = frag.IsDirectory,
+            IsReparse = frag.IsReparse,
             Size = size,
             Allocated = alloc,
             LastWriteUtc = frag.LastWriteUtc,
@@ -254,6 +261,7 @@ public static class MftParser
                             if (ft > 0) { try { var t = DateTime.FromFileTimeUtc(ft); if (t > lastWrite) lastWrite = t; } catch { } }
                             uint fileAttrs = BitConverter.ToUInt32(buf, contentOff + 56);
                             if ((fileAttrs & 0x10000000) != 0) frag.IsDirectory = true;
+                            if ((fileAttrs & 0x400) != 0) frag.IsReparse = true;
                             var at = (frag.IsDirectory ? "D" : "")
                                 + ((fileAttrs & 0x01) != 0 ? "R" : "")
                                 + ((fileAttrs & 0x02) != 0 ? "H" : "")
@@ -418,6 +426,7 @@ public static class MftParser
                 Name = f.BestName,
                 ParentRecord = f.ParentRecord,
                 IsDirectory = f.IsDirectory,
+                IsReparse = f.IsReparse,
                 Size = size,
                 Allocated = alloc,
                 LastWriteUtc = f.LastWriteUtc,
@@ -892,6 +901,7 @@ public static class MftParser
             {
                 FullPath = BuildPath(e, 0),
                 IsDir = e.IsDirectory,
+                IsReparse = e.IsReparse,
                 Size = e.IsDirectory ? 0 : e.Size,
                 Allocated = e.IsDirectory ? 0 : e.Allocated,
                 LastWriteUtc = e.LastWriteUtc,

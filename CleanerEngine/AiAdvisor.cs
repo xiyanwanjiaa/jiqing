@@ -344,6 +344,39 @@ return (SystemPrompt, MaybeRedact(sb.ToString(), redact));
 }
 
 /// <summary>
+/// 空间分析整盘内置问 AI（v0.3.16.0）：第一层只发总览——与「导出报告·
+/// 给 AI 分析」同一份分层数据结构（概况＋Top 目录/文件＋扩展名统计＋
+/// 与上次对比，约 1–1.4 万 token 量级），由宿主 BuildAiReport 现成产出、
+/// 原样拼入。红线：严禁全量文件清单直灌（十万级文件＝几千万 token 的
+/// 烧钱低级做法）；需要细看时让 AI 点名目录，用户再走下钻续问
+/// （BuildAnalysisDrillPrompt）。报告正文已由宿主按脱敏开关处理过，
+/// 这里只做同一开关的收尾脱敏（幂等）。
+/// </summary>
+public static (string System, string User) BuildAnalysisOverviewPrompt(string reportMarkdown, bool redact)
+{
+var sb = new StringBuilder();
+sb.AppendLine("这是我用极清做的整盘空间分析报告（第一层总览：概况、最大的文件夹/文件、扩展名统计、与上次的对比）。请先帮我把总账看明白：空间主要被什么占了、哪几样最可疑、哪些能安全清理、哪些绝对不要手删。");
+sb.AppendLine("如果你觉得某个文件夹需要细看才能判断，请直接点名它的路径，我会把那个文件夹的明细再发给你续问——不要在信息不足时硬下结论，更不要建议我删除报告里标注为「仅报告/不要手删」的东西。");
+sb.AppendLine();
+sb.AppendLine(reportMarkdown);
+return (SystemPrompt, MaybeRedact(sb.ToString(), redact));
+}
+
+/// <summary>
+/// 空间分析下钻续问（v0.3.16.0）：用户按 AI 点名（或自己选）把某个文件
+/// 夹/文件的明细报告（宿主 BuildItemReport，与单项导出同一份结构）续发，
+/// 只发这一项的明细，不回头重发总览、不发全量清单。
+/// </summary>
+public static (string System, string User) BuildAnalysisDrillPrompt(string itemReportMarkdown, bool redact)
+{
+var sb = new StringBuilder();
+sb.AppendLine("接着刚才的整盘分析，这是你要细看的那一项的明细报告。请就这一项判断：它是什么、为什么这么大、能不能动、正确的处理方式是什么。拿不准就直说不确定，不要编。");
+sb.AppendLine();
+sb.AppendLine(itemReportMarkdown);
+return (SystemPrompt, MaybeRedact(sb.ToString(), redact));
+}
+
+/// <summary>
 /// 落点 C（v0.3.4 残留识别）：疑似残留文件夹的元数据 → 逐个断案。
 /// 隐私红线落法：在装清单只参与本地匹配，绝不进本提示词——这里只有
 /// 没认上亲的文件夹自身的名称/路径/大小/文件数，加上经验库命中的条文；

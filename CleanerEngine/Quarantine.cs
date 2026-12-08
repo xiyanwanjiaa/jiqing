@@ -27,6 +27,9 @@ public sealed class QuarantineBatch
     public string Source { get; set; } = "";
     public List<QuarantineEntry> Entries { get; set; } = new();
     [JsonIgnore] public string Dir { get; set; } = "";
+    /// <summary>无清单无 journal 的残存目录合成出的记录（v0.3.24.0 孤儿
+    /// 批次显形）：只在内存里标，不落盘。</summary>
+    [JsonIgnore] public bool IsOrphan { get; set; }
     public long TotalSize => Entries.Where(e => e.Status == "Quarantined").Sum(e => e.Size);
     public DateTime ExpiresUtc(int retentionDays) => CreatedUtc.AddDays(retentionDays);
 }
@@ -37,6 +40,11 @@ public sealed class MoveOutcome
     public int Failed { get; set; }
     public List<string> Errors { get; } = new();
 }
+
+/// <summary>彻底删除结果（v0.3.24.0）：Completed=false 时批次登记保留、
+/// manifest 已按实况重写（删掉的标 Purged、没删的仍 Quarantined），
+/// Errors 逐条指名是哪个文件、什么原因，用户可直接重试或改走还原。</summary>
+public sealed record PurgeOutcome(bool Completed, int DeletedFiles, List<string> Errors);
 
 /// <summary>隔离区改址迁移结果（v0.3.8.6）：Success=false 时保证源原样、
 /// 设置未切换（细节在 Error）；Success=true 时 Warnings 是非致命提示
@@ -81,13 +89,20 @@ public sealed class QuarantineStore
     /// 时恢复入账，不再成为不可见、不可还原、永不到期的孤儿。
     /// F4：dryRun 只在内存里组条目，绝不落盘（不写 journal/manifest），
     /// 隔离区里不会出现磁盘上不存在的幽灵批次。
+    /// A7（v0.3.23.0）：接 CancellationToken 逐文件检查——旧签名无取消
+    /// 通道，专清几十万文件点取消要等整批搬完。取消时先把已移入条目
+    /// Save 落账再抛 OCE：已移入的按已移入记账、没轮到的不在账上，
+    /// 账实一致，半成品批次可还原可到期。
     /// </summary>
-    public MoveOutcome MoveIn(QuarantineBatch batch, IEnumerable<(string Path, string RuleId, string RuleName)> files, bool dryRun = false)
+    public MoveOutcome MoveIn(QuarantineBatch batch, IEnumerable<(string Path, string RuleId, string RuleName)> files, bool dryRun = false, CancellationToken ct = default)
     {
         var outcome = new MoveOutcome();
         int sinceSave = 0;
+        try
+        {
         foreach (var (path, ruleId, ruleName) in files)
         {
+            ct.ThrowIfCancellationRequested();
             var entry = new QuarantineEntry { OriginalPath = path, RuleId = ruleId, RuleName = ruleName };
             try
             {
@@ -115,6 +130,12 @@ public sealed class QuarantineStore
             }
             batch.Entries.Add(entry);
             if (!dryRun && ++sinceSave >= 200) { Save(batch); sinceSave = 0; } // 增量落盘（journal 兜住两次保存之间）
+        }
+        }
+        catch (OperationCanceledException)
+        {
+            if (!dryRun) Save(batch); // A7：取消先落账再抛，半成品批次账实一致
+            throw;
         }
         if (!dryRun) Save(batch);
         return outcome;
@@ -161,14 +182,24 @@ public sealed class QuarantineStore
 
     public sealed record RestoreOutcome(int Restored, int Conflicts, int Failed, List<string> Messages);
 
-    /// <summary>还原：原路径已被占用 → 停下询问（记 Conflict，不覆盖）；还原后校验大小与哈希。</summary>
-    public RestoreOutcome Restore(QuarantineBatch batch, IEnumerable<string>? entryIds = null)
+    /// <summary>还原：原路径已被占用 → 停下询问（记 Conflict，不覆盖）；还原后校验大小与哈希。
+    /// A7（v0.3.23.0）：接 CancellationToken 逐条检查，取消时先 Save 已
+    /// 还原条目的状态再抛 OCE——已还原的记 Restored、没轮到的仍是
+    /// Quarantined，账实一致。</summary>
+    public RestoreOutcome Restore(QuarantineBatch batch, IEnumerable<string>? entryIds = null, CancellationToken ct = default)
     {
         var msgs = new List<string>();
         int restored = 0, conflicts = 0, failed = 0;
         var idSet = entryIds == null ? null : new HashSet<string>(entryIds);
+        try
+        {
         foreach (var e in batch.Entries.Where(e => e.Status == "Quarantined" && (idSet == null || idSet.Contains(e.Id))))
         {
+            ct.ThrowIfCancellationRequested();
+            // 孤儿批次的合成条目没有真实原路径（v0.3.24.0）：不许拿标记
+            // 文本当路径去建目录/搬文件，明确告知只能人工处理或彻底删除。
+            if (!Path.IsPathFullyQualified(e.OriginalPath))
+            { failed++; msgs.Add($"原路径无记录，无法还原（可打开隔离区目录人工处理，或彻底删除）：{e.OriginalPath}"); continue; }
             var stored = Path.Combine(batch.Dir, "files", e.StoredRelativePath);
             try
             {
@@ -198,14 +229,108 @@ public sealed class QuarantineStore
             }
             catch (Exception ex) { failed++; msgs.Add($"还原失败 {e.OriginalPath}：{ex.Message}"); }
         }
+        }
+        catch (OperationCanceledException)
+        {
+            Save(batch); // A7：取消先落账再抛
+            throw;
+        }
         Save(batch);
         return new RestoreOutcome(restored, conflicts, failed, msgs);
     }
 
-    /// <summary>真正删除一个批次（到期或用户确认）。</summary>
-    public void Purge(QuarantineBatch batch)
+    /// <summary>真正删除一个批次（到期或用户确认）。
+    /// v0.3.24.0 原子性重修（真机病案：旧实现一句递归删，删到某个只读
+    /// 文件时 Access denied 中途抛错，而 manifest 已在失败前被删掉——
+    /// 批次从账上消失、重试只报「批次不存在」、没删掉的残余文件成了
+    /// 应用看不见的孤儿）：改逐文件删——①删单个文件前先清只读属性；
+    /// ②中途失败不抛、能删的先删完，再把 manifest 按实况重写（存储
+    /// 副本还在的条目保留 Quarantined、已删的标 Purged），批次登记
+    /// 保留、Errors 指名道姓（哪个文件、什么原因），可直接重试或改
+    /// 走还原；③全部删净才删空目录、Completed=true。
+    /// beforeDeleteFile 仅供自测注入删除失败（模拟文件被占用/拒绝访问，
+    /// 与 MigrateTo 的 forceCopyPath 同款先例）：生产调用恒为 null。</summary>
+    public PurgeOutcome Purge(QuarantineBatch batch, Action<string>? beforeDeleteFile = null)
     {
-        if (Directory.Exists(batch.Dir)) Directory.Delete(batch.Dir, recursive: true);
+        var errors = new List<string>();
+        if (!Directory.Exists(batch.Dir)) return new PurgeOutcome(true, 0, errors);
+        var manifestPath = Path.Combine(batch.Dir, "manifest.json");
+        List<string> files;
+        try { files = Directory.EnumerateFiles(batch.Dir, "*", SearchOption.AllDirectories).ToList(); }
+        catch (Exception ex) { return new PurgeOutcome(false, 0, new List<string> { $"读取批次目录失败：{ex.Message}" }); }
+        // manifest 最后删：失败收尾还要靠重写它对账
+        files.Sort((a, b) => string.Equals(a, manifestPath, StringComparison.OrdinalIgnoreCase) ? 1
+                           : string.Equals(b, manifestPath, StringComparison.OrdinalIgnoreCase) ? -1 : 0);
+        int deleted = 0;
+        foreach (var f in files)
+        {
+            try
+            {
+                beforeDeleteFile?.Invoke(f);
+                ClearReadOnly(f);
+                File.Delete(f);
+                deleted++;
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"删除被拒：{DisplayNameFor(batch, f)}（{ex.Message}）");
+            }
+        }
+        if (errors.Count == 0)
+        {
+            try
+            {
+                foreach (var d in Directory.EnumerateDirectories(batch.Dir, "*", SearchOption.AllDirectories).OrderByDescending(s => s.Length))
+                    ClearReadOnly(d);
+                ClearReadOnly(batch.Dir);
+                Directory.Delete(batch.Dir, recursive: true);
+            }
+            catch (Exception ex) { errors.Add($"删除批次目录失败：{ex.Message}"); }
+            if (!Directory.Exists(batch.Dir)) return new PurgeOutcome(true, deleted, errors);
+        }
+        // 失败收尾：按实况对账后原子重写 manifest，批次继续在账上
+        foreach (var e in batch.Entries)
+        {
+            if (e.Status != "Quarantined") continue;
+            if (!StoredExists(batch, e)) e.Status = "Purged";
+        }
+        try { Save(batch); } catch { /* 写不回也已尽力：目录还在，下轮 ListBatches 仍按磁盘对账 */ }
+        return new PurgeOutcome(false, deleted, errors);
+    }
+
+    /// <summary>存储副本是否还在（正式批次在 files 子目录下；孤儿批次的
+    /// 合成条目可能以批次目录为根，两处都查；存储路径被同名目录占住也
+    /// 算还在——没删掉就是没删掉）。</summary>
+    private static bool StoredExists(QuarantineBatch batch, QuarantineEntry e)
+        => File.Exists(Path.Combine(batch.Dir, "files", e.StoredRelativePath))
+           || File.Exists(Path.Combine(batch.Dir, e.StoredRelativePath))
+           || Directory.Exists(Path.Combine(batch.Dir, "files", e.StoredRelativePath));
+
+    private static void ClearReadOnly(string path)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            var cleared = attrs & ~FileAttributes.ReadOnly;
+            if (cleared != attrs) File.SetAttributes(path, cleared);
+        }
+        catch { /* 清不动就让删除自己报错，错误会指名 */ }
+    }
+
+    /// <summary>报错里的文件称呼：对得上条目的报原路径（用户认得出），
+    /// 对不上的报隔离区内的相对位置。</summary>
+    private static string DisplayNameFor(QuarantineBatch batch, string storedFullPath)
+    {
+        var filesRoot = Path.Combine(batch.Dir, "files");
+        string rel = "";
+        try { rel = Path.GetRelativePath(filesRoot, storedFullPath); } catch { }
+        if (!string.IsNullOrEmpty(rel) && !rel.StartsWith(".."))
+        {
+            var entry = batch.Entries.FirstOrDefault(e => string.Equals(e.StoredRelativePath, rel, StringComparison.OrdinalIgnoreCase));
+            if (entry != null) return entry.OriginalPath;
+            return rel;
+        }
+        try { return Path.GetRelativePath(batch.Dir, storedFullPath); } catch { return storedFullPath; }
     }
 
     public List<QuarantineBatch> ListBatches()
@@ -224,14 +349,23 @@ public sealed class QuarantineStore
             }
             if (b == null)
             {
-                // 没有 manifest 也没有 journal 的目录不是批次（杂目录/刚建一半），跳过
-                if (!hasManifest && !File.Exists(JournalPath(new QuarantineBatch { Dir = dir }))) continue;
-                b = new QuarantineBatch
+                if (!hasManifest && !File.Exists(JournalPath(new QuarantineBatch { Dir = dir })))
                 {
-                    BatchId = Path.GetFileName(dir),
-                    CreatedUtc = Directory.GetCreationTimeUtc(dir),
-                    Source = "（清单缺失或损坏，已由隔离日志重建）"
-                };
+                    // v0.3.24.0：没有 manifest 也没有 journal 的残存目录＝
+                    // 孤儿批次（旧版彻底删除中途失败留下的残余、或清单被
+                    // 外部删掉）。旧口径直接跳过＝应用看不见、用户删不掉；
+                    // 改按磁盘实况合成一条可操作记录显形（见 SynthesizeOrphan）。
+                    b = SynthesizeOrphan(dir);
+                }
+                else
+                {
+                    b = new QuarantineBatch
+                    {
+                        BatchId = Path.GetFileName(dir),
+                        CreatedUtc = Directory.GetCreationTimeUtc(dir),
+                        Source = "（清单缺失或损坏，已由隔离日志重建）"
+                    };
+                }
             }
             b.Dir = dir;
             MergeJournal(b); // F5：崩溃时只活在 journal 里的条目并回账上
@@ -240,11 +374,54 @@ public sealed class QuarantineStore
         return list.OrderByDescending(b => b.CreatedUtc).ToList();
     }
 
+    /// <summary>按磁盘实况合成孤儿批次（v0.3.24.0）：files 子目录（没有
+    /// 就整个批次目录）下的每个文件合成一条 Quarantined 条目，原路径无从
+    /// 得知、OriginalPath 标「（原路径无记录）＋相对位置」。合成结果只在
+    /// 内存里——除非一次失败的 Purge 在收尾时 Save 把它落成正式 manifest。
+    /// 读不到目录也照样显形一个空批次：至少能被彻底删除、不再隐形。</summary>
+    private static QuarantineBatch SynthesizeOrphan(string dir)
+    {
+        var b = new QuarantineBatch
+        {
+            BatchId = Path.GetFileName(dir),
+            Source = "（无清单记录的残留批次）",
+            Dir = dir,
+            IsOrphan = true
+        };
+        try { b.CreatedUtc = Directory.GetCreationTimeUtc(dir); } catch { b.CreatedUtc = DateTime.UtcNow; }
+        var filesRoot = Path.Combine(dir, "files");
+        var scanRoot = Directory.Exists(filesRoot) ? filesRoot : dir;
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(scanRoot, "*", SearchOption.AllDirectories))
+            {
+                if (string.Equals(f, Path.Combine(dir, "manifest.json"), StringComparison.OrdinalIgnoreCase)) continue;
+                var rel = Path.GetRelativePath(filesRoot, f);
+                if (rel.StartsWith("..")) rel = Path.GetRelativePath(dir, f);
+                FileInfo fi;
+                try { fi = new FileInfo(f); } catch { continue; }
+                b.Entries.Add(new QuarantineEntry
+                {
+                    OriginalPath = "（原路径无记录）" + rel,
+                    StoredRelativePath = rel,
+                    Size = fi.Length,
+                    LastWriteUtc = fi.LastWriteTimeUtc,
+                    Status = "Quarantined",
+                    RuleName = "残留批次"
+                });
+            }
+        }
+        catch { /* 读不到就只显形空批次 */ }
+        return b;
+    }
+
     /// <summary>
     /// 按总量上限淘汰最旧批次（F7）：Quarantined 总量超过 capBytes 时，从最旧的
     /// 批次起整批删除，直到回到上限之内；返回被淘汰的批次（供上层记历史）。
     /// capBytes &lt;= 0 表示不设上限。由上层在启动与每次真实清理前调用——新批次
     /// 尚未创建，不会误伤进行中的批次。
+    /// v0.3.24.0：Purge 改逐文件删后可能部分失败——按 Purge 后的实况账
+    /// 只扣真删掉的量，部分失败的批次不进 purged 名单（它还在账上）。
     /// </summary>
     public List<QuarantineBatch> EnforceCap(long capBytes)
     {
@@ -256,9 +433,12 @@ public sealed class QuarantineStore
         {
             if (total <= capBytes) break;
             if (b.TotalSize <= 0) continue;
-            Purge(b);
-            total -= b.TotalSize;
-            purged.Add(b);
+            long before = b.TotalSize;
+            var outcome = Purge(b);
+            // 成功时整批已消失（内存条目未改账，按整批扣）；部分失败时
+            // Purge 已按实况改账，只扣真删掉的差值。
+            total -= outcome.Completed ? before : before - b.TotalSize;
+            if (outcome.Completed) purged.Add(b);
         }
         return purged;
     }

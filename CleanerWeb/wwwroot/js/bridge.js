@@ -75,7 +75,38 @@
   // 超时后宿主迟到的回复会因 pending 已清被静默丢弃，不会串话。
   // quarantine.migrate（v0.3.8.6）：跨盘搬迁要复制＋逐个校验，时长同样不可
   // 预估，走 quarantine.migrateProgress 推送报进度，同列不设超时。
-  const NO_TIMEOUT = new Set(['scan.start', 'analysis.start', 'clean.execute', 'quarantine.migrate']);
+  // chat.scan / scan.rule / residue.scan（v0.3.19.1 真机定案）：同为扫描类
+  // 长任务、都走进度推送。专清扫 259GB/80 万文件的 QQ 数据根是分钟级，
+  // 旧版 chat.scan 不在此列，30 秒就被判「宿主没有回应」，可扫描其实还
+  // 在跑；用户重试又撞宿主「正在进行中」异常——假错误叠假错误。单项
+  // 重扫（scan.rule）扫的同样是整族大树、残留扫描时长同样不可预估，
+  // 一并归入不设超时；宿主侧三扫描＋残留扫描已改排队口径（不再抛
+  // 「进行中」），两边对齐后「还在扫」与「真超时」才是两回事。
+  // A1（v0.3.23.0）：第二批补入——逐个对账过宿主真实上限，不拍脑袋：
+  // · sys.dismAnalyze/sys.dismCleanup：宿主 RunTool 上限就是 10/30 分钟
+  //   （DISM 自己的节奏），前端 30 秒判死纯属误杀；宿主已加工具闸防双开。
+  // · ai.ask/ai.askAnalysis/ai.askAnalysisDir/ai.interpretScan：宿主 AI
+  //   HTTP 超时 60 秒＞前端 30 秒，慢一点的模型必被误杀成「宿主没回应」。
+  // · ai.censusAsk/ai.censusExport：全盘盘点（遍历＋注册表＋AI 往返）
+  //   分钟级，宿主已加盘点闸排队。
+  // · quarantine.restoreAll/restoreEntry/purge：整批搬移/删除分钟级，
+  //   宿主已改异步＋隔离区互斥（A9）；旧版同步臂＋30 秒判死，用户重试
+  //   还会叠第二发同批操作。
+  // · userfiles.get：用户文件夹三处全树遍历，老盘/大盘分钟级；
+  //   userfiles.explain/residue.explain：AI 解读，同 60 秒口径；
+  //   userfiles.sendToClean/residue.sendToClean：往清理账收集整批文件，
+  //   量大时超 30 秒（residue 侧宿主本有 sendCancel 取消臂）。
+  // · sys.deleteShadows/sys.resizeShadow：vssadmin/WMI 逐个删卷影，
+  //   宿主 RunTool 2 分钟级；sys.camCleanup：停服务＋授权＋删文件＋
+  //   启服务校验，多步各 60 秒级。
+  // · node.deleteCommit：分析页删整棵目录树，大树分钟级。
+  const NO_TIMEOUT = new Set(['scan.start', 'analysis.start', 'clean.execute', 'quarantine.migrate',
+    'chat.scan', 'scan.rule', 'residue.scan',
+    'sys.dismAnalyze', 'sys.dismCleanup', 'sys.deleteShadows', 'sys.resizeShadow', 'sys.camCleanup',
+    'ai.ask', 'ai.askAnalysis', 'ai.askAnalysisDir', 'ai.interpretScan', 'ai.censusAsk', 'ai.censusExport',
+    'quarantine.restoreAll', 'quarantine.restoreEntry', 'quarantine.purge',
+    'userfiles.get', 'userfiles.explain', 'userfiles.sendToClean',
+    'residue.explain', 'residue.sendToClean', 'node.deleteCommit']);
   const CALL_TIMEOUT_MS = 30000;
 
   window.B = {

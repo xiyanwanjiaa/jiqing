@@ -184,6 +184,30 @@ public sealed class PathSafety
     public static bool IsBlacklisted(string path, out string reason)
     {
         var p = Normalize(path);
+        // F2 残口（A5，v0.3.23.0）：8.3 短名先展开再比——纯字符串口径下
+        // C:\WINDOW~1、C:\Windows\System~1 这类短名形态不命中 System32 等
+        // 前缀，Win32 打开时却解析到真身。展开后按长名再过一遍同一套
+        // 校验；路径含短名却展开不了（不存在/非 Windows/API 失败）按
+        // fail-closed 拦下：查不清来历的路径不许蒙混过关。
+        var expanded = ExpandShortName(p);
+        if (expanded == null)
+        {
+            reason = "路径含 8.3 短名且无法展开核实，按黑名单拦截";
+            return true;
+        }
+        if (CheckBlacklistNormalized(p, out reason)) return true;
+        if (!expanded.Equals(p, StringComparison.OrdinalIgnoreCase)
+            && CheckBlacklistNormalized(expanded, out reason))
+        {
+            reason += "（8.3 短名展开后命中）";
+            return true;
+        }
+        reason = "";
+        return false;
+    }
+
+    private static bool CheckBlacklistNormalized(string p, out string reason)
+    {
         foreach (var pre in BlacklistPrefixes)
             if (IsWithin(p, pre)) { reason = $"命中黑名单目录 {pre}"; return true; }
         var segs = p.Split('\\', StringSplitOptions.RemoveEmptyEntries);
@@ -214,6 +238,44 @@ public sealed class PathSafety
     private static extern uint GetFinalPathNameByHandle(IntPtr h, System.Text.StringBuilder buf, uint len, uint flags);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr h);
+
+    /// <summary>8.3 短名签名：任一段含「~＋数字」（如 ~1、~2）。</summary>
+    private static bool HasShortNameSignature(string path)
+    {
+        for (int i = 0; i + 1 < path.Length; i++)
+            if (path[i] == '~' && char.IsDigit(path[i + 1])) return true;
+        return false;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint GetLongPathName(string shortPath, System.Text.StringBuilder longPath, uint bufferLength);
+
+    /// <summary>展开路径中的 8.3 短名（A5）：短名的签名是段内「~＋数字」
+    /// （PROGRA~1/WINDOW~1 一类）；没有这个签名的路径——包括
+    /// $Windows.~BT 这种名字里带 ~ 的真长名——原样返回（热路径零成本）。
+    /// 有签名时调 GetLongPathName 取长名再 Normalize。展开失败（非
+    /// Windows／路径不存在／API 失败）返回 null——短名形态恰好是
+    /// 「字符串看着人畜无害、系统却解析到别处」的一类，查不清就来历
+    /// 不明，调用方按 fail-closed 处理。</summary>
+    public static string? ExpandShortName(string path)
+    {
+        if (!HasShortNameSignature(path)) return path;
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var sb = new System.Text.StringBuilder(512);
+            uint n = GetLongPathName(path, sb, (uint)sb.Capacity);
+            if (n == 0) return null;
+            if (n > sb.Capacity)
+            {
+                sb.Capacity = (int)n;
+                n = GetLongPathName(path, sb, (uint)sb.Capacity);
+                if (n == 0 || n > sb.Capacity) return null;
+            }
+            return Normalize(sb.ToString());
+        }
+        catch { return null; }
+    }
 
     /// <summary>
     /// 取路径的最终形态：解析掉沿途全部 junction/符号链接与 8.3 短名，得到

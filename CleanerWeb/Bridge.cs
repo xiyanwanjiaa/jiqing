@@ -17,6 +17,18 @@ public sealed class Bridge
     private readonly MainForm _form;
     private readonly AnalysisSession _analysis = new();
     private CancellationTokenSource? _scanCts;
+    // 扫描门（v0.3.19.1 真机定案）：首页/单项/专清三扫描共用——进行中再来
+    // 一发不许抛「扫描正在进行中」给用户（旧口径下专清扫 259GB 数据根时
+    // 前端先超时、用户重试正撞这条异常，两条错误叠成一条假 toast）。
+    // 新口径：后来者排队等前一轮扫完再跑自己这轮，结果照常回。_scanCts
+    // 仍是「正有一轮在执行」的标记（scan.cancel 与隔离区搬迁守卫认它）。
+    private readonly SemaphoreSlim _scanGate = new(1, 1);
+    // 残留扫描同病同治：自有门＋自有令牌，与上面三扫描互不阻塞。
+    private readonly SemaphoreSlim _residueGate = new(1, 1);
+    // AI 盘点闸（A1，v0.3.23.0）：census 两臂旧版无闸且传
+    // CancellationToken.None——全盘盘点（遍历＋注册表）跑几分钟期间
+    // 再点一次就是两份全盘遍历＋两路 AI 请求对撞。排队口径同扫描闸。
+    private readonly SemaphoreSlim _censusGate = new(1, 1);
     private CancellationTokenSource? _cleanCts;
     private CancellationTokenSource? _analysisCts;
     // 隔离区搬迁令牌（v0.3.8.6）：非 null＝正在搬——搬迁期间清理/扫描/隔离区
@@ -200,18 +212,30 @@ public sealed class Bridge
         "window.setDragRect" => WindowOp(() => Ui(() => _form.SetDragRect(PD(p, "y"), PD(p, "h"), PD(p, "btnX")))),
         "window.setTheme" => WindowOp(() => Ui(() => _form.SetTheme(PB(p, "dark", true), PS(p, "bg")))),
         "scan.start" => await ScanStartAsync(),
+        "scan.rule" => await ScanRuleRescanAsync(p),
+        "rules.setShaderMode" => RuleSetShaderMode(p),
         "scan.cancel" => ScanCancel(),
         "scan.getLast" => ScanGetLast(),
+        "chat.scan" => await ChatScanAsync(),
+        "chat.getLast" => ChatGetLast(),
+        "chat.roots" => ChatRoots(),
+        "chat.setIntroDismissed" => ChatSetIntroDismissed(p),
         "card.detail" => CardDetail(p),
+        "rules.addPath" => RuleAddPath(p),
+        "rules.pickPath" => RulePickPath(p),
+        "rules.removePath" => RuleRemovePath(p),
         "card.openTargetDir" => CardOpenTargetDir(p),
         "card.exportItem" => CardExportItem(p),
         "clean.execute" => await CleanExecuteAsync(p),
         "clean.cancel" => CleanCancel(),
         "report.get" => WebState.LastReport == null ? null : ReportDto(WebState.LastReport),
         "quarantine.list" => QuarantineListDto(),
-        "quarantine.restoreAll" => QuarantineRestoreAll(p),
-        "quarantine.restoreEntry" => QuarantineRestoreEntry(p),
-        "quarantine.purge" => QuarantinePurge(p),
+        "quarantine.restoreAll" => await QuarantineRestoreAllAsync(p),
+        "quarantine.restoreEntry" => await QuarantineRestoreEntryAsync(p),
+        "quarantine.purge" => await QuarantinePurgeAsync(p),
+        "quarantine.lockSet" => QuarantineLockSet(p),
+        "quarantine.lockChange" => QuarantineLockChange(p),
+        "quarantine.lockDisable" => QuarantineLockDisable(p),
         "quarantine.openDir" => OpenDir(WebState.Settings.QuarantineRoot),
         "quarantine.migrate" => await QuarantineMigrateAsync(p),
         "quarantine.migrateCancel" => QuarantineMigrateCancel(),
@@ -244,6 +268,7 @@ public sealed class Bridge
         "analysis.export" => await AnalysisLightAsync("analysis.export", () => AnalysisExport(p)),
         "analysis.pickFolder" => AnalysisPickFolder(),
         "analysis.exportItem" => await AnalysisLightAsync("analysis.exportItem", () => AnalysisExportItem(p)),
+        "analysis.identify" => await AnalysisLightAsync("analysis.identify", () => AnalysisIdentify(p)),
         "node.open" => await AnalysisLightAsync("node.open", () => NodeOpen(p)),
         "node.openInExplorer" => await AnalysisLightAsync("node.openInExplorer", () => NodeOpenInExplorer(p)),
         "node.locateInExplorer" => await AnalysisLightAsync("node.locateInExplorer", () => NodeLocate(p)),
@@ -271,10 +296,13 @@ public sealed class Bridge
         "ai.censusExport" => await AiCensusExportAsync(p),
         "ai.interpretScan" => await AiInterpretScanAsync(),
         "ai.ask" => await AiAskAsync(p),
+        "ai.askAnalysis" => await AiAskAnalysisAsync(),
+        "ai.askAnalysisDir" => await AiAskAnalysisDirAsync(p),
         "userfiles.get" => await UserFilesGetAsync(),
         "userfiles.explain" => await UserFilesExplainAsync(),
         "userfiles.sendToClean" => await UserFilesSendToCleanAsync(p),
         "residue.scan" => await ResidueScanAsync(),
+        "residue.cancel" => ResidueCancel(),
         "residue.explain" => await ResidueExplainAsync(),
         "residue.manualUnlock" => ResidueManualUnlock(),
         "residue.export" => ResidueExport(p),
@@ -327,16 +355,21 @@ public sealed class Bridge
     }
 
     /// <summary>
-    /// 外链打开（app.openUrl，v0.3.7.3 关于页）：只允许本项目 GitHub 地址，
-    /// 用系统默认浏览器打开（UseShellExecute）。打不开回 ok=false＋人话，
-    /// 前端给一行提示——不许抛错崩壳。关于页「检查更新」按钮同走这里：
-    /// 点了才开浏览器。另有 v0.3.8.2 的启动一次性轻量检查（UpdateService）：
-    /// 只查版本号、只挂一行提醒，下载永远由用户在这里点开页面手动完成。
+    /// 外链打开（app.openUrl，v0.3.7.3 关于页）：只允许本项目地址——极清
+    /// GitHub 仓库前缀，或小极人设页这一个固定地址（v0.3.23.0 改判：
+    /// 软件内不再嵌小极详情页，指南入口点开用系统浏览器看人设页；只放
+    /// 行这一个固定地址，不做任意 URL 通用口）。用系统默认浏览器打开
+    /// （UseShellExecute）。打不开回 ok=false＋人话，前端给一行提示——
+    /// 不许抛错崩壳。关于页「检查更新」按钮同走这里：点了才开浏览器。
+    /// 另有 v0.3.8.2 的启动一次性轻量检查（UpdateService）：只查版本号、
+    /// 只挂一行提醒，下载永远由用户在这里点开页面手动完成。
     /// </summary>
     private object OpenExternalUrl(JsonElement p)
     {
         var url = PS(p, "url");
-        if (!url.StartsWith("https://github.com/xiyanwanjiaa/jiqing", StringComparison.Ordinal))
+        bool allowed = url.StartsWith("https://github.com/xiyanwanjiaa/jiqing", StringComparison.Ordinal)
+            || url.Equals("https://xiyanwanjiaa.github.io/jiqing/xiaoji.html", StringComparison.Ordinal);
+        if (!allowed)
             return new { ok = false, message = Loc.T("只允许打开极清的 GitHub 项目页。", "Only the JiQing GitHub project page may be opened.") };
         try
         {
@@ -468,6 +501,10 @@ public sealed class Bridge
         long t12 = 0;
         if (WebState.LastScan.Count > 0)
             t12 = WebState.LastScan.Where(i => i.Rule.Tier != Tier.Three).Sum(i => i.TotalSize);
+        // 专清直删预判（v0.3.22.0 起，A8 于 v0.3.23.0 改可用额）：前端确认
+        // 弹窗同口径比对整批总量与上限 − 存量；最终判定在引擎
+        // DecideBatchDisposal。注释不挂字段行尾：契约解析按逗号切分，
+        // 行尾注释会粘到下一字段头上让它解析不到。
         return new
         {
             driveText = Loc.T($"{root} 盘空间", $"Drive {root} space"),
@@ -489,6 +526,8 @@ public sealed class Bridge
             dryRun = WebState.Settings.DryRun,
             retentionDays = WebState.Settings.RetentionDays,
             quarantineRoot = WebState.Settings.QuarantineRoot,
+            quarantineCapGB = WebState.Settings.QuarantineCapGB,
+            quarantineUsedBytes = WebState.Quarantine.TotalQuarantinedBytes(),
             isAdmin = WebCleanerService.IsElevated()
         };
     }
@@ -498,19 +537,101 @@ public sealed class Bridge
     private async Task<object> ScanStartAsync()
     {
         ThrowIfMigrating();
-        if (_scanCts != null) throw new Exception(Loc.T("扫描正在进行中。", "A scan is already running."));
-        _scanCts = new CancellationTokenSource();
+        // 进行中再点：排队等前一轮结束再扫，不抛异常（v0.3.19.1 扫描门口径）。
+        await _scanGate.WaitAsync();
         try
         {
-            var progress = new Progress<string>(s => Push("scan.progress", new { text = s }));
-            var result = await WebCleanerService.ScanAllAsync(_scanCts.Token, progress);
-            WebState.LastScan = result;
-            return new { cards = CardCatalog.Build(result, includeFiles: false) };
+            _scanCts = new CancellationTokenSource();
+            try
+            {
+                var progress = new Progress<string>(s => Push("scan.progress", new { text = s }));
+                var result = await WebCleanerService.ScanAllAsync(_scanCts.Token, progress);
+                WebState.LastScan = result;
+                return new { cards = CardCatalog.Build(result, includeFiles: false) };
+            }
+            finally { _scanCts.Dispose(); _scanCts = null; }
         }
-        finally { _scanCts.Dispose(); _scanCts = null; }
+        finally { _scanGate.Release(); }
     }
 
     private object ScanCancel() { _scanCts?.Cancel(); return new { ok = true }; }
+
+    /// <summary>
+    /// 单项重扫（v0.3.18.0）：给规则加/删替代根后，前端调它把该规则的整个
+    /// 「根族」重扫一遍并并回 LastScan（保序替换；LastScan 为空时直接置入），
+    /// 免得为一条路径重扫全盘。与全量扫描共用 _scanGate 排队（v0.3.19.1：
+    /// 进行中不抛异常，等前一轮扫完再重扫——加完路径正赶上整轮扫描时，
+    /// 旧口径会把「扫描正在进行中」当错误甩给用户）。
+    /// </summary>
+    private async Task<object> ScanRuleRescanAsync(JsonElement p)
+    {
+        ThrowIfMigrating();
+        var ruleId = PS(p, "ruleId");
+        var rule = WebState.Rules.FirstOrDefault(r => r.Id == ruleId)
+                   ?? throw new Exception(Loc.T("没有这条规则。", "No such rule."));
+        await _scanGate.WaitAsync();
+        try
+        {
+            _scanCts = new CancellationTokenSource();
+            try
+            {
+            var family = ExtraRootSharing.FamilyIds(rule.Id);
+            var fresh = await WebCleanerService.RescanRulesAsync(family, _scanCts.Token);
+            var byId = fresh.ToDictionary(i => i.Rule.Id, StringComparer.OrdinalIgnoreCase);
+            // 专清族的重扫只并回 LastChatScan 并回专清页载荷（v0.3.19.0）：
+            // 绝不许把 QQ/微信结果并进 LastScan——那等于首页又能看到它们，
+            // 切割当场破功。非专清族沿用旧路并回 LastScan。
+            if (ChatDataFamily.IsFamily(rule.Id))
+            {
+                if (WebState.LastChatScan.Count == 0) WebState.LastChatScan = fresh;
+                else
+                    WebState.LastChatScan = WebState.LastChatScan
+                        .Select(i => byId.TryGetValue(i.Rule.Id, out var n) ? n : i).ToList();
+                var dto = CardCatalog.BuildChat(WebState.LastChatScan);
+                return new
+                {
+                    chat = true,
+                    hasScan = WebState.LastChatScan.Count > 0,
+                    qqCards = dto.QqCards,
+                    reportCards = dto.ReportCards,
+                    wechatCards = dto.WechatCards
+                };
+            }
+            if (WebState.LastScan.Count == 0) WebState.LastScan = fresh;
+            else
+                WebState.LastScan = WebState.LastScan
+                    .Select(i => byId.TryGetValue(i.Rule.Id, out var n) ? n : i).ToList();
+            return new { cards = CardCatalog.Build(WebState.LastScan, includeFiles: false) };
+            }
+            finally { _scanCts.Dispose(); _scanCts = null; }
+        }
+        finally { _scanGate.Release(); }
+    }
+
+    /// <summary>
+    /// 记住一条日期三模式规则的模式选择（v0.3.18.0）：前端每次改下拉/勾月
+    /// 都顺手存一份，下次打开直接是上次的样子。只对名单内规则生效。
+    /// </summary>
+    private object RuleSetShaderMode(JsonElement p)
+    {
+        var ruleId = PS(p, "ruleId");
+        if (!ShaderCache.IsShaderRule(ruleId))
+            throw new Exception(Loc.T("这一项没有日期清理模式。", "This item has no date-based clean modes."));
+        var mode = ShaderCache.ParseMode(PS(p, "mode")) switch
+        {
+            ShaderCache.Mode.All => "all",
+            ShaderCache.Mode.Months => "months",
+            ShaderCache.Mode.None => "none",
+            _ => "age30",
+        };
+        var months = new List<string>();
+        if (p.TryGetProperty("months", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var m in arr.EnumerateArray())
+                if (m.ValueKind == JsonValueKind.String && m.GetString() is { Length: 7 } s) months.Add(s);
+        WebState.Settings.ShaderModes[ruleId] = new ShaderModePref { Mode = mode, Months = months };
+        WebState.SaveSettings();
+        return new { ok = true };
+    }
 
     private object ScanGetLast() => new
     {
@@ -518,13 +639,182 @@ public sealed class Bridge
         cards = CardCatalog.Build(WebState.LastScan, includeFiles: false)
     };
 
+    // ---------------- QQ/微信专清页（v0.3.19.0） ----------------
+    // 专清族自成一页：进页不自动扫，用户在页首选/确认数据根后自己点扫描；
+    // 扫描只走 ChatScanAsync、结果只落 LastChatScan，与首页 LastScan 互不
+    // 串账。数据根的增删仍走 rules.addPath / rules.pickPath /
+    // rules.removePath 既有端点（代表规则取各族的缓存条：根族共享会把
+    // 添加传播到全族），本节只负责「列已加的根」与「扫」。
+
+    /// <summary>专清页扫描：与首页扫描共用 _scanGate 排队（两边不许同时扫；
+    /// 进行中再来一发排队等候、不抛异常——v0.3.19.1 真机定案：259GB 数据
+    /// 根全族扫完是分钟级，旧口径前端 30 秒先判超时、重试又撞「进行中」
+    /// 异常，两条错误叠成一条假 toast，扫描本身其实一直在跑）。</summary>
+    private async Task<object> ChatScanAsync()
+    {
+        ThrowIfMigrating();
+        await _scanGate.WaitAsync();
+        try
+        {
+            _scanCts = new CancellationTokenSource();
+            try
+            {
+                var progress = new Progress<string>(s => Push("chat.progress", new { text = s }));
+                var result = await WebCleanerService.ChatScanAsync(_scanCts.Token, progress);
+                WebState.LastChatScan = result;
+                return ChatPayload();
+            }
+            finally { _scanCts.Dispose(); _scanCts = null; }
+        }
+        finally { _scanGate.Release(); }
+    }
+
+    private object ChatGetLast() => ChatPayload();
+
+    /// <summary>专清页进页说明弹窗的「不再提示」开关（v0.3.22.0）：说明窗里
+    /// 勾选后置 true、设置页重置时置 false；只存这一个布尔，立即落盘。</summary>
+    private object ChatSetIntroDismissed(JsonElement p)
+    {
+        WebState.Settings.ChatIntroDismissed = PB(p, "dismissed", false);
+        WebState.SaveSettings();
+        return new { ok = true, chatIntroDismissed = WebState.Settings.ChatIntroDismissed };
+    }
+
+    /// <summary>专清页三区卡片载荷：hasScan 只认专清自己的扫描。</summary>
+    private object ChatPayload()
+    {
+        var dto = CardCatalog.BuildChat(WebState.LastChatScan);
+        return new
+        {
+            hasScan = WebState.LastChatScan.Count > 0,
+            qqCards = dto.QqCards,
+            reportCards = dto.ReportCards,
+            wechatCards = dto.WechatCards
+        };
+    }
+
+    /// <summary>专清页页首的数据根清单：QQ 与微信各一份（代表规则的根族
+    /// 并集，与详情里给单条规则加路径看到的是同一份）。</summary>
+    private object ChatRoots() => new
+    {
+        qq = RootsDto("qq.cache"),
+        wechat = RootsDto("wechat.cache")
+    };
+
+    private static object RootsDto(string repRuleId) => new
+    {
+        repRuleId,
+        roots = ExtraRootSharing.UnionRoots(repRuleId)
+            .Select(p => new { path = p, exists = Directory.Exists(p) }).ToList()
+    };
+
+    /// <summary>跨两份扫描结果找一项（v0.3.19.0）：明细/导出/打开目录/问 AI
+    /// 这些按规则取项的入口，首页项查 LastScan、专清项查 LastChatScan，
+    /// 先首页后专清（两边 Id 不重叠，不会串）。</summary>
+    private static ItemScanResult? FindScannedItem(string ruleId) =>
+        WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
+        ?? WebState.LastChatScan.FirstOrDefault(i => i.Rule.Id == ruleId);
+
     private object CardDetail(JsonElement p)
     {
         var ruleId = PS(p, "ruleId");
-        var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
+        var item = FindScannedItem(ruleId)
                    ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
         var cards = CardCatalog.Build(new List<ItemScanResult> { item }, includeFiles: true);
         return cards[0].Rows[0];
+    }
+
+    // ---------------- 规则手动添加路径（v0.3.17.0） ----------------
+    // 用户给单条规则添加「替代根目录」（如挪到别的盘的 QQ 数据根）：只扩展
+    // 引擎「去哪找」，规则自身的清理模式/年龄门槛/文件范围/黑名单约束对新
+    // 路径同样生效（引擎 ExtraRoots 口径）。存 settings.json 与其余设置同处，
+    // 升级不丢；开放范围与 CardCatalog 的 CanAddPath 同口径（普通规则＋
+    // QQ 数据根报告组，v0.3.18.0 起由引擎 QqReportSpecials 统管），其余
+    // Special 填了不生效、一律拒绝，免得用户白填。
+
+    private CleanRule RuleForPathEdit(JsonElement p)
+    {
+        var ruleId = PS(p, "ruleId");
+        var rule = WebState.Rules.FirstOrDefault(r => r.Id == ruleId)
+                   ?? throw new Exception(Loc.T("没有这条规则。", "No such rule."));
+        if (!(string.IsNullOrEmpty(rule.Special) || ExtraRoots.QqReportSpecials.Contains(rule.Special)))
+            throw new Exception(Loc.T("这一项的位置由程序自己定位，不用手动添加路径。", "This item locates its files itself; no manual path is needed."));
+        return rule;
+    }
+
+    private object RuleAddPath(JsonElement p)
+    {
+        var rule = RuleForPathEdit(p);
+        var raw = PS(p, "path").Trim();
+        if (raw.Length == 0) throw new Exception(Loc.T("先填一个路径。", "Enter a path first."));
+        string full;
+        try { full = Path.GetFullPath(raw); }
+        catch { throw new Exception(Loc.T("这个路径看不懂，检查一下再填。", "That path could not be parsed — check it and try again.")); }
+        if (!Path.IsPathFullyQualified(raw))
+            // 示例口径（v0.3.20.0）：与前端 xpExampleFor 同规矩——按规则族
+            // 给真实目录名（QQ=Tencent Files、微信=WeChat Files），其余给
+            // 真实存在的系统目录示意完整路径的样子，不用自造名、不串词。
+            throw new Exception(rule.Id.StartsWith("wechat.")
+                ? Loc.T("要填完整路径（如 D:\\WeChat Files），不能是相对路径。", "Use a full path (e.g. D:\\WeChat Files), not a relative one.")
+                : rule.Id.StartsWith("qq.")
+                    ? Loc.T("要填完整路径（如 D:\\Tencent Files），不能是相对路径。", "Use a full path (e.g. D:\\Tencent Files), not a relative one.")
+                    : Loc.T("要填完整路径（如 C:\\Users\\Public），不能是相对路径。", "Use a full path (e.g. C:\\Users\\Public), not a relative one."));
+        var settings = WebState.Settings;
+        // 根族共享（v0.3.17.1）：同锚规则共用一份替代根——在任意一条里
+        // 添加，全族同步落存；判重与上限按全族并集算。
+        var union = ExtraRootSharing.UnionRoots(rule.Id);
+        if (union.Any(x => string.Equals(WebState.RootKey(x), WebState.RootKey(full), StringComparison.OrdinalIgnoreCase)))
+            throw new Exception(Loc.T("这个路径已经加过了。", "That path is already added."));
+        if (union.Count >= 8)
+            throw new Exception(Loc.T("最多加 8 个路径，先删掉不用的再加。", "At most 8 paths — remove one you no longer need first."));
+        foreach (var id in ExtraRootSharing.FamilyIds(rule.Id))
+        {
+            if (!settings.RuleExtraRoots.TryGetValue(id, out var list))
+                settings.RuleExtraRoots[id] = list = new List<string>();
+            if (!list.Any(x => string.Equals(WebState.RootKey(x), WebState.RootKey(full), StringComparison.OrdinalIgnoreCase)))
+                list.Add(full);
+        }
+        WebState.SaveSettings();
+        return new { ok = true, extraRoots = ExtraRootSharing.UnionRoots(rule.Id), exists = Directory.Exists(full) };
+    }
+
+    /// <summary>
+    /// 添加路径的「选择文件夹…」（v0.3.18.1）：用户不必手打/粘贴路径——原生
+    /// 文件夹对话框选好根目录，回前端回填输入框，再走既有 rules.addPath 同一
+    /// 添加流程（校验、根族共享传播、加完自动单项重扫全在那条路上，本方法不
+    /// 另起逻辑）。资格与 RuleAddPath 同口径、先经 RuleForPathEdit 把关（不许
+    /// 给定位自理的项白开对话框）；对话框在 UI 线程上开、owner 是主窗体
+    /// （Ui()＋ShowDialog(_form)，与 PickQuarantineDir 等既有选择框同模式）；
+    /// 用户取消回 path=null，前端什么都不做。
+    /// </summary>
+    private object RulePickPath(JsonElement p)
+    {
+        RuleForPathEdit(p);
+        string? picked = Ui(() =>
+        {
+            using var dlg = new FolderBrowserDialog { Description = Loc.T("选择数据实际存放的根目录", "Pick the root folder where the data actually lives"), UseDescriptionForTitle = true };
+            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.SelectedPath : null;
+        });
+        return new { path = picked };
+    }
+
+    private object RuleRemovePath(JsonElement p)
+    {
+        var rule = RuleForPathEdit(p);
+        var raw = PS(p, "path").Trim();
+        var settings = WebState.Settings;
+        // 根族共享（v0.3.17.1）：删除同样全族同步——在任意一条里删掉，
+        // 全族每个成员的存储清单都摘除，免得并集里又冒出来。
+        foreach (var id in ExtraRootSharing.FamilyIds(rule.Id))
+        {
+            if (settings.RuleExtraRoots.TryGetValue(id, out var list))
+            {
+                list.RemoveAll(x => string.Equals(WebState.RootKey(x), WebState.RootKey(raw), StringComparison.OrdinalIgnoreCase));
+                if (list.Count == 0) settings.RuleExtraRoots.Remove(id);
+            }
+        }
+        WebState.SaveSettings();
+        return new { ok = true, extraRoots = ExtraRootSharing.UnionRoots(rule.Id) };
     }
 
     /// <summary>
@@ -536,7 +826,7 @@ public sealed class Bridge
     private object CardExportItem(JsonElement p)
     {
         var ruleId = PS(p, "ruleId");
-        var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
+        var item = FindScannedItem(ruleId)
                    ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
         bool redact = PB(p, "redact", true);
         string safeName = string.Concat(item.Rule.Name.Select(c =>
@@ -565,7 +855,7 @@ public sealed class Bridge
     private object CardOpenTargetDir(JsonElement p)
     {
         var ruleId = PS(p, "ruleId");
-        var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == ruleId)
+        var item = FindScannedItem(ruleId)
                    ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
         var rule = item.Rule;
         if (rule.Targets.Count == 0)
@@ -630,7 +920,11 @@ public sealed class Bridge
         try
         {
             var ids = new HashSet<string>(PList(p, "ruleIds"));
-            var selected = WebState.LastScan
+            // 清理来源（v0.3.19.0）：scope=chat＝专清页发起，选项只从
+            // LastChatScan 取、批次与历史带「QQ/微信专清」来源；缺省＝首页，
+            // 从 LastScan 取、口径不变。两份扫描的规则 Id 不重叠，不串账。
+            bool fromChat = PS(p, "scope") == "chat";
+            var selected = (fromChat ? WebState.LastChatScan : WebState.LastScan)
                 .Where(i => ids.Contains(i.Rule.Id) && i.Rule.Tier != Tier.Three && i.DisabledReason == null)
                 .ToList();
             if (selected.Count == 0) throw new Exception(Loc.T("还没有勾选任何可清理项。", "Nothing cleanable is selected yet."));
@@ -661,10 +955,21 @@ public sealed class Bridge
                     selected[i] = copy;
                 }
             }
+            // A3（v0.3.23.0，用户授权口径）：专清整批直删过密码锁。直删是
+            // 与「彻底删除」同级、且不可恢复的动作——密码锁开启时，预判
+            // 本批走直删（ForecastChatBatch 与执行同源）就必须先过锁，
+            // 与 purge 同口径（GateQuarantineAction：未设密码直通、没带
+            // 密码回 Required、带错回 Denied）；锁关（默认）时行为不变。
+            // 演习（DryRun）不删任何东西，不拦。前端在确认弹窗阶段已先
+            // 问过密码并随本次调用带上（见 app.js doChatClean）。
+            if (fromChat && !WebState.Settings.DryRun
+                && WebCleanerService.ForecastChatBatch(selected, fromChat).DirectDelete)
+                GateQuarantineAction(p);
             var progress = new Progress<string>(s => Push("clean.progress", new { text = s }));
             try
             {
-                var report = await WebCleanerService.CleanAsync(selected, WebState.Settings.DryRun, _cleanCts.Token, progress);
+                var report = await WebCleanerService.CleanAsync(selected, WebState.Settings.DryRun, _cleanCts.Token, progress,
+                    fromChat ? Loc.T("QQ/微信专清", "QQ/WeChat cleanup") : null, fromChat);
                 WebState.LastReport = report;
                 return ReportDto(report);
             }
@@ -743,6 +1048,8 @@ public sealed class Bridge
         return new
         {
             summary,
+            // 密码锁状态（v0.3.16.0）：前端据此决定恢复/彻底删除前要不要先问密码
+            lockSet = QuarantineLock.IsSet(WebState.Settings.QuarantineLockSalt, WebState.Settings.QuarantineLockHash),
             leftovers = LeftoverDtos(),
             batches = batches.Select(b =>
             {
@@ -772,60 +1079,184 @@ public sealed class Bridge
         };
     }
 
-    private object QuarantineRestoreAll(JsonElement p)
+    // ---------------- 隔离区密码锁（v0.3.16.0） ----------------
+    // 形态定版：锁「彻底删除」「恢复」「改隔离区设置（位置/保留天数/
+    // 上限）」三个动作，v0.3.23.0（A3）起加第四个：专清整批直删（与
+    // 彻底删除同级、不可恢复，见 CleanExecuteAsync）；密码只存 PBKDF2
+    // 哈希＋盐，校验全在本地。解锁不落状态——每个动作各自带 password
+    // 字段过闸，天然只活在当前这一次操作里。输错不锁定（无惩罚），靠
+    // 明确报错让用户重试。到期自动清理与容量回收是宿主内部逻辑，不经
+    // 这里，锁开着也照常工作。
+
+    /// <summary>受锁动作过闸：未设密码直接放行；设了密码必须带对的密码。</summary>
+    private static void GateQuarantineAction(JsonElement p)
     {
-        ThrowIfMigrating();
-        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception(Loc.T("批次不存在（可能已被清理）。", "This batch no longer exists (it may have been purged)."));
-        var o = WebState.Quarantine.Restore(b);
-        WebState.History.Append(new HistoryStore.Record
-        {
-            TimeUtc = DateTime.UtcNow,
-            Kind = "restore",
-            Summary = $"隔离区整批还原 {b.BatchId}：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}",
-            BatchId = b.BatchId
-        });
-        return new
-        {
-            message = Loc.T($"还原完成：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}。", $"Restore done: {o.Restored} restored, {o.Conflicts} conflicts, {o.Failed} failed.") + (o.Messages.Count > 0 ? "\n" + string.Join("\n", o.Messages.Take(3)) : ""),
-            list = QuarantineListDto()
-        };
+        var s = WebState.Settings;
+        ThrowIfGateFails(QuarantineLock.Decide(s.QuarantineLockSalt, s.QuarantineLockHash, PS(p, "password")));
     }
 
-    private object QuarantineRestoreEntry(JsonElement p)
+    private static void ThrowIfGateFails(QuarantineLock.Gate gate)
+    {
+        switch (gate)
+        {
+            case QuarantineLock.Gate.Required:
+                throw new Exception(Loc.T("隔离区密码锁已开启：这个操作要先输入密码，这次没有执行。", "The quarantine password lock is on: this action needs the password first — nothing was done."));
+            case QuarantineLock.Gate.Denied:
+                throw new Exception(Loc.T("密码不对，这个操作没有执行。再试一次；实在想不起来，可以照使用说明「常见问题」里的办法，清掉设置里的锁记录再重设新密码。", "Wrong password — this action was not performed. Try again; if you truly cannot remember it, the FAQ in the user guide explains how to clear the lock record in the settings file and set a new password."));
+        }
+    }
+
+    /// <summary>设置变更过闸：只有隔离区三项（位置/保留天数/上限）真的变了
+    /// 才要密码——主题、语言等其它设置同表保存时不许被这把锁误伤。比较
+    /// 口径与 ApplySettingsPayload 的落值口径一致（天数钳制 1–30、上限
+    /// 非正数视为不改、位置按 RootKey 归一化比）。</summary>
+    private static void GateQuarantineSettingsChange(JsonElement p)
+    {
+        var s = WebState.Settings;
+        if (!QuarantineLock.IsSet(s.QuarantineLockSalt, s.QuarantineLockHash)) return;
+        var root = PS(p, "quarantineRoot");
+        bool rootChanged = !string.IsNullOrWhiteSpace(root)
+            && !string.Equals(WebState.RootKey(root.Trim()), WebState.RootKey(s.QuarantineRoot), StringComparison.OrdinalIgnoreCase);
+        int days = Math.Clamp(PI(p, "retentionDays", s.RetentionDays), 1, 30);
+        double cap = PD(p, "capGB", s.QuarantineCapGB);
+        bool changed = rootChanged || days != s.RetentionDays || (cap > 0 && cap != s.QuarantineCapGB);
+        // 设置表的密码字段叫 quarantinePassword（与隔离区动作的 password
+        // 分开，免得整表里混进同名字段时口径漂移）。
+        if (changed) ThrowIfGateFails(QuarantineLock.Decide(s.QuarantineLockSalt, s.QuarantineLockHash, PS(p, "quarantinePassword")));
+    }
+
+    private static void CheckNewPassword(string password)
+    {
+        if (password.Length < 4) throw new Exception(Loc.T("密码至少 4 位。", "The password must be at least 4 characters."));
+        if (password.Length > 64) throw new Exception(Loc.T("密码太长了（最多 64 位）。", "The password is too long (64 characters max)."));
+    }
+
+    private object QuarantineLockSet(JsonElement p)
+    {
+        var s = WebState.Settings;
+        if (QuarantineLock.IsSet(s.QuarantineLockSalt, s.QuarantineLockHash))
+            throw new Exception(Loc.T("密码锁已经开启了——改密码请用「修改密码」，关闭请用「关闭密码锁」。", "The password lock is already on — use Change password to change it, or Turn off to disable it."));
+        var password = PS(p, "password");
+        CheckNewPassword(password);
+        (s.QuarantineLockSalt, s.QuarantineLockHash) = QuarantineLock.CreateHash(password);
+        WebState.SaveSettings();
+        return new { ok = true, message = Loc.T("密码锁已开启。", "Password lock is on."), settings = SettingsGet() };
+    }
+
+    private object QuarantineLockChange(JsonElement p)
+    {
+        var s = WebState.Settings;
+        if (!QuarantineLock.IsSet(s.QuarantineLockSalt, s.QuarantineLockHash))
+            throw new Exception(Loc.T("密码锁还没开启。", "The password lock is not on yet."));
+        // 改密先验旧密码：不知道旧密码的人不许换锁（与关锁同一口径）。
+        if (QuarantineLock.Decide(s.QuarantineLockSalt, s.QuarantineLockHash, PS(p, "currentPassword")) != QuarantineLock.Gate.Granted)
+            throw new Exception(Loc.T("现在的密码不对，密码没有改。再试一次；实在想不起来，可以照使用说明「常见问题」里的办法，清掉设置里的锁记录再重设新密码。", "The current password is wrong — the password was not changed. Try again; if you truly cannot remember it, the FAQ in the user guide explains how to clear the lock record in the settings file and set a new password."));
+        var password = PS(p, "password");
+        CheckNewPassword(password);
+        (s.QuarantineLockSalt, s.QuarantineLockHash) = QuarantineLock.CreateHash(password);
+        WebState.SaveSettings();
+        return new { ok = true, message = Loc.T("密码已修改。", "Password changed."), settings = SettingsGet() };
+    }
+
+    private object QuarantineLockDisable(JsonElement p)
+    {
+        var s = WebState.Settings;
+        if (!QuarantineLock.IsSet(s.QuarantineLockSalt, s.QuarantineLockHash))
+            throw new Exception(Loc.T("密码锁还没开启。", "The password lock is not on yet."));
+        if (QuarantineLock.Decide(s.QuarantineLockSalt, s.QuarantineLockHash, PS(p, "currentPassword")) != QuarantineLock.Gate.Granted)
+            throw new Exception(Loc.T("密码不对，密码锁没有关闭。再试一次；实在想不起来，可以照使用说明「常见问题」里的办法，清掉设置里的锁记录再重设新密码。", "Wrong password — the password lock was not turned off. Try again; if you truly cannot remember it, the FAQ in the user guide explains how to clear the lock record in the settings file and set a new password."));
+        s.QuarantineLockSalt = ""; s.QuarantineLockHash = "";
+        WebState.SaveSettings();
+        return new { ok = true, message = Loc.T("密码锁已关闭。", "Password lock is off."), settings = SettingsGet() };
+    }
+
+    // A9（v0.3.23.0）：还原/彻底删除改异步——旧版是同步方法、在桥消息
+    // 线程上跑完整批搬移/删除（几十万文件＝几分钟），消息泵被占死、
+    // 前端 30 秒假超时后重试又叠一发。现在：Task.Run 执行＋与清理的
+    // EnforceQuarantineCap 共用 QuarantineOpsMutex，还原/删除/淘汰三者
+    // 互斥，同一批次不会被两边同时动。过锁与找批次仍在取互斥之前
+    // （毫秒级，不占锁）。
+
+    private async Task<object> QuarantineRestoreAllAsync(JsonElement p)
     {
         ThrowIfMigrating();
+        GateQuarantineAction(p);
+        var b = FindBatch(PS(p, "batchId")) ?? throw new Exception(Loc.T("批次不存在（可能已被清理）。", "This batch no longer exists (it may have been purged)."));
+        await WebCleanerService.QuarantineOpsMutex.WaitAsync();
+        try
+        {
+            var o = await Task.Run(() => WebState.Quarantine.Restore(b));
+            WebState.History.Append(new HistoryStore.Record
+            {
+                TimeUtc = DateTime.UtcNow,
+                Kind = "restore",
+                Summary = $"隔离区整批还原 {b.BatchId}：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}",
+                BatchId = b.BatchId
+            });
+            return new
+            {
+                message = Loc.T($"还原完成：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}。", $"Restore done: {o.Restored} restored, {o.Conflicts} conflicts, {o.Failed} failed.") + (o.Messages.Count > 0 ? "\n" + string.Join("\n", o.Messages.Take(3)) : ""),
+                list = QuarantineListDto()
+            };
+        }
+        finally { WebCleanerService.QuarantineOpsMutex.Release(); }
+    }
+
+    private async Task<object> QuarantineRestoreEntryAsync(JsonElement p)
+    {
+        ThrowIfMigrating();
+        GateQuarantineAction(p);
         var b = FindBatch(PS(p, "batchId")) ?? throw new Exception(Loc.T("批次不存在（可能已被清理）。", "This batch no longer exists (it may have been purged)."));
         var entry = b.Entries.FirstOrDefault(e => e.Id == PS(p, "entryId")) ?? throw new Exception(Loc.T("该文件记录不存在。", "This file record no longer exists."));
-        var o = WebState.Quarantine.Restore(b, new[] { entry.Id });
-        WebState.History.Append(new HistoryStore.Record
+        await WebCleanerService.QuarantineOpsMutex.WaitAsync();
+        try
         {
-            TimeUtc = DateTime.UtcNow,
-            Kind = "restore",
-            Summary = $"隔离区还原：{entry.OriginalPath}（批次 {b.BatchId}）",
-            BatchId = b.BatchId
-        });
-        return new
-        {
-            message = o.Restored > 0 ? Loc.T("已还原。", "Restored.") : Loc.T("还原失败：", "Restore failed: ") + string.Join(Loc.T("；", "; "), o.Messages.Take(2)),
-            list = QuarantineListDto()
-        };
+            var o = await Task.Run(() => WebState.Quarantine.Restore(b, new[] { entry.Id }));
+            WebState.History.Append(new HistoryStore.Record
+            {
+                TimeUtc = DateTime.UtcNow,
+                Kind = "restore",
+                Summary = $"隔离区还原：{entry.OriginalPath}（批次 {b.BatchId}）",
+                BatchId = b.BatchId
+            });
+            return new
+            {
+                message = o.Restored > 0 ? Loc.T("已还原。", "Restored.") : Loc.T("还原失败：", "Restore failed: ") + string.Join(Loc.T("；", "; "), o.Messages.Take(2)),
+                list = QuarantineListDto()
+            };
+        }
+        finally { WebCleanerService.QuarantineOpsMutex.Release(); }
     }
 
-    private object QuarantinePurge(JsonElement p)
+    private async Task<object> QuarantinePurgeAsync(JsonElement p)
     {
         ThrowIfMigrating();
+        GateQuarantineAction(p);
         var b = FindBatch(PS(p, "batchId")) ?? throw new Exception(Loc.T("批次不存在（可能已被清理）。", "This batch no longer exists (it may have been purged)."));
-        try { WebState.Quarantine.Purge(b); }
-        catch (Exception ex) { throw new Exception(HumanError.Wrap(Loc.T("删除失败", "Delete failed"), ex)); }
-        WebState.History.Append(new HistoryStore.Record
+        await WebCleanerService.QuarantineOpsMutex.WaitAsync();
+        try
         {
-            TimeUtc = DateTime.UtcNow,
-            Kind = "purge",
-            Summary = $"隔离区彻底删除批次 {b.BatchId}（{Format.Bytes(b.TotalSize)}）",
-            Bytes = b.TotalSize,
-            BatchId = b.BatchId
-        });
-        return new { message = Loc.T("已彻底删除。", "Permanently deleted."), list = QuarantineListDto() };
+            long bytesBefore = b.TotalSize;
+            PurgeOutcome outcome;
+            try { outcome = await Task.Run(() => WebState.Quarantine.Purge(b)); }
+            catch (Exception ex) { throw new Exception(HumanError.Wrap(Loc.T("删除失败", "Delete failed"), ex)); }
+            // v0.3.24.0：逐文件删可能部分失败——批次登记已由引擎按实况
+            // 保留，这时不许报「已彻底删除」假成功：把删不掉的文件指名
+            // 道姓抛给前端，历史也不记这笔（没删完不算删）。
+            if (!outcome.Completed)
+                throw new Exception(Loc.T("没能删干净，批次已保留，可以重试或改走还原：", "Not fully deleted — the batch has been kept, so you can retry or restore instead: ")
+                    + string.Join(Loc.T("；", "; "), outcome.Errors.Take(3)));
+            WebState.History.Append(new HistoryStore.Record
+            {
+                TimeUtc = DateTime.UtcNow,
+                Kind = "purge",
+                Summary = $"隔离区彻底删除批次 {b.BatchId}（{Format.Bytes(bytesBefore)}）",
+                Bytes = bytesBefore,
+                BatchId = b.BatchId
+            });
+            return new { message = Loc.T("已彻底删除。", "Permanently deleted."), list = QuarantineListDto() };
+        }
+        finally { WebCleanerService.QuarantineOpsMutex.Release(); }
     }
 
     /// <summary>改址遗留提示 DTO（v0.3.8.6）：设置页与隔离区页共用同一份。</summary>
@@ -842,6 +1273,7 @@ public sealed class Bridge
     /// </summary>
     private async Task<object> QuarantineMigrateAsync(JsonElement p)
     {
+        GateQuarantineSettingsChange(p);
         if (_migrateCts != null) throw new Exception(Loc.T("隔离区正在搬迁中。", "Quarantine is being moved."));
         if (_cleanCts != null) throw new Exception(Loc.T("清理正在进行中，等它完成再搬迁隔离区。", "A cleanup is running — wait for it to finish before moving quarantine."));
         if (_scanCts != null) throw new Exception(Loc.T("扫描正在进行中，等它完成再搬迁隔离区。", "A scan is running — wait for it to finish before moving quarantine."));
@@ -932,6 +1364,9 @@ public sealed class Bridge
         aiModel = WebState.Settings.AiModel,
         aiHasKey = AiService.HasKey,
         aiRedact = WebState.Settings.AiRedactPaths,
+        // 隔离区密码锁（v0.3.16.0）：只回「有没有设」，哈希/盐永不回前端
+        quarantineLockSet = QuarantineLock.IsSet(WebState.Settings.QuarantineLockSalt, WebState.Settings.QuarantineLockHash),
+        chatIntroDismissed = WebState.Settings.ChatIntroDismissed, // 专清页进页说明弹窗（v0.3.22.0）：true＝用户勾过「不再提示」
         // 界面语言（v0.3.9.0）："zh" / "en"，前端据此渲染
         language = Loc.Code
     };
@@ -1005,6 +1440,7 @@ public sealed class Bridge
     private object SettingsSave(JsonElement p)
     {
         ThrowIfMigrating();
+        GateQuarantineSettingsChange(p);
         var s = WebState.Settings;
         var oldRoot = s.QuarantineRoot;
         ApplySettingsPayload(p);
@@ -1175,14 +1611,18 @@ public sealed class Bridge
         // 原文弹到用户脸上）。校验逻辑在引擎 AnalysisTarget，自测钉死。
         var targetCheck = AnalysisTarget.Validate(PS(p, "drive", ""));
         if (!targetCheck.Ok) throw new Exception(targetCheck.Error);
+        // 取门同样走带超时的入口（v0.3.7.4）：万一门被占死，分析起不来也只是
+        // 回一句人话，不许把 UI 线程拖进无限等。
+        // A2（v0.3.23.0）：_analysisCts 必须在取门成功之后才建——旧顺序
+        // 先建 CTS 再取门，取门失败的 throw 在 try/finally 之外，CTS 没人
+        // 清理，「分析正在进行中」的守卫从此恒成立，分析功能在进程内
+        // 永久锁死（只能重启软件）。现在失败路径上根本不存在 CTS。
+        if (!await AcquireAnalysisGateAsync("analysis.start", HeavyGateTimeout))
+            throw new Exception(Loc.T("分析正忙（另一项分析操作还没结束），请稍等一下再试。", "Analysis is busy (another analysis operation has not finished) — wait a moment and try again."));
         _analysisCts = new CancellationTokenSource();
         // 扫描全程持门（v0.3.7.3）：StartAsync 会整体换掉会话结果树，期间不许
         // 其它分析臂读到半成品；扫描期间前端停在进度态、本就不会发其它分析
         // 调用，持门不挡任何人。取消走 AnalysisCancel（不取门）照常生效。
-        // 取门同样走带超时的入口（v0.3.7.4）：万一门被占死，分析起不来也只是
-        // 回一句人话，不许把 UI 线程拖进无限等。
-        if (!await AcquireAnalysisGateAsync("analysis.start", HeavyGateTimeout))
-            throw new Exception(Loc.T("分析正忙（另一项分析操作还没结束），请稍等一下再试。", "Analysis is busy (another analysis operation has not finished) — wait a moment and try again."));
         try
         {
             await _analysis.StartAsync(targetCheck.Normalized, _analysisCts.Token);
@@ -1365,6 +1805,34 @@ public sealed class Bridge
         return new { saved = true, path = file };
     }
 
+    /// <summary>
+    /// 身份识别（v0.3.16.0）：空间分析里对浏览器 File System 无名占用出
+    /// 身份卡。只读采集（文件头＋Origins 归属库），没有任何删除入口；
+    /// 路径不命中模式时回 found=false，前端就不显示这一项。
+    /// </summary>
+    private object AnalysisIdentify(JsonElement p)
+    {
+        var path = PS(p, "path");
+        var id = _analysis.DescribeBrowserFile(path);
+        if (id == null) return new BrowserIdentityDto { Found = false };
+        return new BrowserIdentityDto
+        {
+            Found = true,
+            Browser = id.Browser,
+            Profile = id.Profile,
+            Path = id.Path,
+            Size = id.Size,
+            SizeText = Format.Bytes(id.Size),
+            LastWriteText = id.LastWriteUtc == DateTime.MinValue ? "" : id.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+            FormatText = AnalysisSession.BrowserFormatText(id.FormatKey),
+            ZipFirstEntry = id.ZipFirstEntry,
+            Origins = id.Origins,
+            FileSystemTotalText = id.FileSystemTotal > 0 ? Format.Bytes(id.FileSystemTotal) : "",
+            Cause = AnalysisSession.BrowserFsCauseText(),
+            Guidance = AnalysisSession.BrowserFsGuidanceText(id.Browser),
+        };
+    }
+
     // ---------------- 内置 AI（v0.3.0） ----------------
 
     private object AiStatus() => new
@@ -1392,28 +1860,38 @@ public sealed class Bridge
     {
         if (!AiService.Configured)
             return new { configured = false, ok = false, text = "", error = Loc.T("尚未配置 AI。", "AI is not configured yet.") };
-        var r = await CensusService.AskAsync(redact: true, CancellationToken.None);
-        return new { configured = true, ok = r.Ok, text = r.Text, error = r.Error };
+        await _censusGate.WaitAsync();
+        try
+        {
+            var r = await CensusService.AskAsync(redact: true, CancellationToken.None);
+            return new { configured = true, ok = r.Ok, text = r.Text, error = r.Error };
+        }
+        finally { _censusGate.Release(); }
     }
 
     /// <summary>未配 Key 时导出询问包文件（模板＋盘点数据），用户可丢给任意 AI；风格同既有导出。</summary>
     private async Task<object> AiCensusExportAsync(JsonElement p)
     {
         bool redact = PB(p, "redact", true);
-        var data = await CensusService.CollectAsync(CancellationToken.None);
-        var package = AiAdvisor.BuildCensusPackage(data, redact);
-        string? file = Ui(() =>
+        await _censusGate.WaitAsync();
+        try
         {
-            using var dlg = new SaveFileDialog
+            var data = await CensusService.CollectAsync(CancellationToken.None);
+            var package = AiAdvisor.BuildCensusPackage(data, redact);
+            string? file = Ui(() =>
             {
-                Filter = Loc.T("Markdown 文件|*.md", "Markdown files|*.md"),
-                FileName = Loc.T($"一键询问AI盘点-{DateTime.Now:yyyyMMdd-HHmm}.md", $"ask-ai-census-{DateTime.Now:yyyyMMdd-HHmm}.md")
-            };
-            return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
-        });
-        if (file == null) return new { saved = false };
-        await File.WriteAllTextAsync(file, package);
-        return new { saved = true, path = file };
+                using var dlg = new SaveFileDialog
+                {
+                    Filter = Loc.T("Markdown 文件|*.md", "Markdown files|*.md"),
+                    FileName = Loc.T($"一键询问AI盘点-{DateTime.Now:yyyyMMdd-HHmm}.md", $"ask-ai-census-{DateTime.Now:yyyyMMdd-HHmm}.md")
+                };
+                return dlg.ShowDialog(_form) == DialogResult.OK ? dlg.FileName : null;
+            });
+            if (file == null) return new { saved = false };
+            await File.WriteAllTextAsync(file, package);
+            return new { saved = true, path = file };
+        }
+        finally { _censusGate.Release(); }
     }
 
     private static object AskDto(AiService.AskResult r) => new
@@ -1437,7 +1915,7 @@ public sealed class Bridge
     {
         if (PS(p, "kind") == "rule")
         {
-            var item = WebState.LastScan.FirstOrDefault(i => i.Rule.Id == PS(p, "ruleId"))
+            var item = FindScannedItem(PS(p, "ruleId"))
                        ?? throw new Exception(Loc.T("该项不在最近一次扫描结果里。", "This item is not in the latest scan result."));
             return AskDto(await AiService.AskRuleAsync(item));
         }
@@ -1469,6 +1947,34 @@ public sealed class Bridge
             timeText = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm");
         }
         return AskDto(await AiService.AskPathAsync(path, isDir, size, fileCount, dirCount, typeName, timeText));
+    }
+
+    /// <summary>
+    /// 空间分析整盘问 AI（v0.3.16.0）：第一层只发总览——当前分析会话的
+    /// BuildAiReport（与导出报告同一份分层结构、同一脱敏口径）。未配
+    /// Key 时回未配置态，前端引导走导出路线（免费 AI 也能看同一份报告）。
+    /// </summary>
+    private async Task<object> AiAskAnalysisAsync()
+    {
+        if (!_analysis.HasResult) throw new Exception(Loc.T("还没有分析结果，先完成一次空间分析再问 AI。", "There is no analysis result yet — finish a space analysis first, then ask the AI."));
+        if (!AiService.Configured)
+            return new { configured = false, ok = false, text = "", error = Loc.T("尚未配置 AI。可以先用上面的「导出报告」把报告拿去问任意 AI（免费的也行）。", "AI is not configured yet. You can use Export report above and take the report to any AI (free ones work too).") };
+        var report = _analysis.BuildAiReport(WebState.Settings.AiRedactPaths);
+        var r = await AiService.AskAnalysisAsync(report);
+        return new { configured = true, ok = r.Ok, text = r.Text, error = r.Error };
+    }
+
+    /// <summary>下钻续问（v0.3.16.0）：只发点名目录/文件的明细报告。</summary>
+    private async Task<object> AiAskAnalysisDirAsync(JsonElement p)
+    {
+        if (!_analysis.HasResult) throw new Exception(Loc.T("还没有分析结果。", "There is no analysis result yet."));
+        if (!AiService.Configured)
+            return new { configured = false, ok = false, text = "", error = Loc.T("尚未配置 AI。", "AI is not configured yet.") };
+        var path = PS(p, "path");
+        bool isDir = PB(p, "isDir", true);
+        var itemReport = _analysis.BuildItemReport(path, isDir, WebState.Settings.AiRedactPaths);
+        var r = await AiService.AskAnalysisDirAsync(itemReport);
+        return new { configured = true, ok = r.Ok, text = r.Text, error = r.Error };
     }
 
     // ---------------- 用户文件区（v0.3.0） ----------------
@@ -1567,16 +2073,22 @@ public sealed class Bridge
 
     private async Task<object> ResidueScanAsync()
     {
-        if (_residueCts != null) throw new Exception(Loc.T("残留扫描正在进行中。", "A leftover scan is already running."));
-        StartupLog.Stage("[残留] 扫描开始");
-        _residueCts = new CancellationTokenSource();
+        // 同口径收口（v0.3.19.1）：残留扫描也是长任务＋进度推送，进行中
+        // 再来一发排队等候、不抛异常，前端亦归入不设超时一类。
+        await _residueGate.WaitAsync();
         try
         {
-            var progress = new Progress<string>(s => Push("residue.progress", new { text = s }));
-            await ResidueService.ScanResidueAsync(_residueCts.Token, progress);
-            return ResidueDto();
+            StartupLog.Stage("[残留] 扫描开始");
+            _residueCts = new CancellationTokenSource();
+            try
+            {
+                var progress = new Progress<string>(s => Push("residue.progress", new { text = s }));
+                await ResidueService.ScanResidueAsync(_residueCts.Token, progress);
+                return ResidueDto();
+            }
+            finally { _residueCts.Dispose(); _residueCts = null; }
         }
-        finally { _residueCts.Dispose(); _residueCts = null; }
+        finally { _residueGate.Release(); }
     }
 
     private async Task<object> ResidueExplainAsync()
@@ -1616,6 +2128,20 @@ public sealed class Bridge
     {
         _residueSendCts?.Cancel();
         StartupLog.Stage("[残留] 送去清理已取消（用户）");
+        return new { ok = true };
+    }
+
+    /// <summary>残留扫描取消（v0.3.25.0 补齐）：_residueCts 自 v0.3.4 起
+    /// 就存在、令牌也一路传进 ResidueScanner，但桥上一直没有取消臂、
+    /// 前端也没有按钮——令牌无从触发，扫描只能等它跑完。本臂只 Cancel
+    /// 令牌（与 scan.cancel 同形态、不取 _residueGate，扫描中必须随时
+    /// 能进）；扫描臂的 OCE 由分发层统一回「已取消。」。</summary>
+    private object ResidueCancel()
+    {
+        // 扫描臂收尾会 Dispose 并置空 _residueCts：与它擦肩而过时
+        // Cancel 可能撞上已释放的 CTS——取消是尽力而为，吞掉不报。
+        try { _residueCts?.Cancel(); } catch { }
+        StartupLog.Stage("[残留] 扫描已取消（用户）");
         return new { ok = true };
     }
 

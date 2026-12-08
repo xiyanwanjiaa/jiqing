@@ -56,13 +56,17 @@ public static class SystemSpaceLogic
     public static string FormatPageFileEntry(PageFileEntry e) => $"{e.Drive}\\pagefile.sys {e.InitialMB} {e.MaxMB}";
 
     /// <summary>
-    /// 一行原文的归属盘：先剥 NT 命名空间前缀 \??\ 再取盘符（"\??\C:\pagefile.sys"
+    /// 一行原文的归属盘：先剥 NT 命名空间前缀再取盘符（"\??\C:\pagefile.sys"
     /// 归 C:）；取不到返回 null（这行到底是什么，本函数不猜）。
+    /// B1（v0.3.23.0）：旧实现只剥 \\?\ 前缀，可注册表 PagingFiles 的真实
+    /// 形态是 \??\（单反斜杠）——剥不掉，整行归属盘取不到、被当「解析不
+    /// 了的行」；两种前缀都剥，注释与实现对齐。
     /// </summary>
     public static string? DriveOfRawLine(string rawLine)
     {
         var line = (rawLine ?? "").Trim();
-        if (line.StartsWith(@"\\?\", StringComparison.Ordinal)) line = line[4..];
+        if (line.StartsWith(@"\??\", StringComparison.Ordinal)) line = line[4..];
+        else if (line.StartsWith(@"\\?\", StringComparison.Ordinal)) line = line[4..];
         var first = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return first.Length == 0 ? null : DriveOfPath(first[0]);
     }

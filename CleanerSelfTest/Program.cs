@@ -92,11 +92,14 @@ var brRule = new CleanRule
 var r4 = scanner.ScanRule(brRule);
 Check("browser-profile-wildcard", r4.Files.Count == 2 && r4.TotalSize == 85, $"count={r4.Files.Count} size={r4.TotalSize}");
 
-// 进程运行跳过
+// 进程守卫（v0.3.17.0 改判：看删分离——旧口径「进程在跑＝整项跳过、
+// 清单消失」废除；扫描照常出清单，只把守卫进程记进 RunningGuards，
+// 真跳过由清理侧在执行前复查）
 var scanner2 = new Scanner(safety, runningProcesses: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "chrome.exe" });
 var procRule = new CleanRule { Id = "t.proc", Tier = Tier.One, SkipIfProcessRunning = { "chrome.exe" }, Targets = { new RuleTarget { Root = "%TEMP%", Mode = TargetMode.Tree } } };
 var r5 = scanner2.ScanRule(procRule);
-Check("process-skip", r5.Files.Count == 0 && r5.Warnings.Count >= 1);
+Check("process-guard-scan-still-lists", r5.Files.Count > 0 && r5.RunningGuards.Contains("chrome.exe") && r5.Warnings.Count >= 1,
+    $"files={r5.Files.Count} guards={r5.RunningGuards.Count}");
 
 // ============ 3. 规则库与规格对账 ============
 Console.WriteLine("[Rules vs Spec]");
@@ -117,8 +120,22 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["empty.dirs"] = (3, false), ["windows.old"] = (2, false),
     // v0.1.4 新增：AMD 缓存、驱动残留、微信/QQ 专项、网易云、软媒对账补缺
     ["gpu.amd.cache"] = (2, false), ["drivers.residue"] = (2, false),
-    ["wechat.cache"] = (1, true), ["wechat.media"] = (2, false), ["wechat.files"] = (2, false),
-    ["qq.cache"] = (1, true), ["qq.media"] = (2, false), ["qq.group"] = (2, false), ["qq.files"] = (2, false),
+    ["wechat.cache"] = (1, true), ["wechat.files"] = (2, false),
+    // v0.3.18.0：wechat.media 拆图片/视频两条（落点沿现行已实测目标）
+    ["wechat.chat.images"] = (2, false), ["wechat.chat.videos"] = (2, false),
+    ["qq.cache"] = (1, true),
+    // v0.3.18.0 专项大改：qq.media 拆私聊图片（一档）/私聊视频（二档），缩略图
+    // 缓存独立一档；qq.files 转三档仅报告，消息备份/聊天数据库新立三档仅报告
+    ["qq.chat.images"] = (1, true), ["qq.chat.videos"] = (2, false), ["qq.thumbnails"] = (1, true),
+    ["qq.files"] = (3, false), ["qq.msgbackup"] = (3, false), ["qq.databases"] = (3, false),
+    // v0.3.17.0：QQ 群内容拆三挡（群图片一档/群视频二档/群文件三档仅报告），旧 qq.group 退役
+    ["qq.group.images"] = (1, true), ["qq.group.videos"] = (2, false), ["qq.group.files"] = (3, false),
+    // v0.3.21.0 结构补齐：QQ NT 图片（一档）/视频（二档）可清，NT 文件/语音/
+    // 表情/数据库＋经典语音五项仅报告；微信迁移数据/备份两项仅报告
+    ["qq.nt.images"] = (1, true), ["qq.nt.videos"] = (2, false),
+    ["qq.nt.files"] = (3, false), ["qq.nt.voices"] = (3, false), ["qq.nt.emoji"] = (3, false),
+    ["qq.nt.databases"] = (3, false), ["qq.audio"] = (3, false),
+    ["wechat.migrate"] = (3, false), ["wechat.backup"] = (3, false),
     ["media.cloudmusic"] = (1, true), ["media.qqmusic"] = (1, true),
     ["social.telegram"] = (1, true), ["social.whatsapp"] = (1, true),
     // v0.2.1 规则包补齐：钉钉/飞书/企业微信/LINE 只收缓存（一档默认勾）
@@ -214,7 +231,25 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["social.teams.new"] = (2, false), ["app.todesk.logs"] = (2, false),
     ["dev.unreal.ddc"] = (2, false), ["sys.wsl.vhdx"] = (3, false),
     ["dev.docker.vhdx"] = (3, false), ["sys.packagecache"] = (3, false),
-    ["dev.vs.packages"] = (3, false), ["social.discord.clips"] = (3, false)
+    ["dev.vs.packages"] = (3, false), ["social.discord.clips"] = (3, false),
+    // v0.3.16.0 攒批：靠谱可清 7 条 + 仅报告 21 条（形状细验在第 22 节）
+    ["social.whatsapp.new"] = (1, true), ["social.whatsapp.transfers"] = (2, false),
+    ["dev.trae.cache"] = (1, true), ["media.douyin.cache"] = (2, false),
+    ["app.baidunetdisk.updatepkgs"] = (2, false), ["dev.java.cache"] = (2, false),
+    ["app.doubao.webcache"] = (2, false),
+    ["sys.eventlogs.report"] = (3, false), ["sys.patchcache.report"] = (3, false),
+    ["app.officectr.report"] = (3, false), ["sys.widgets.cache"] = (3, false),
+    ["dev.ngen.report"] = (3, false), ["media.spotify.store.report"] = (3, false),
+    ["ai.kimi.updater.report"] = (3, false), ["app.doubao.cache.report"] = (3, false),
+    ["app.doubao.hotfix.report"] = (3, false), ["dev.codex.cache.report"] = (3, false),
+    ["social.wemeet.recordings.report"] = (3, false), ["sys.java.installcache.report"] = (3, false),
+    ["sys.diagtrack.etl"] = (3, false), ["sys.uso.logs"] = (3, false),
+    // v0.3.26.0 新增：权限记录日志（CapabilityAccessManager.db-wal）异常膨胀仅报告
+    ["sys.capabilityaccess.wal.report"] = (3, false),
+    ["app.office.filecache"] = (3, false), ["app.sunlogin.logs"] = (3, false),
+    ["media.iqiyi.cache"] = (3, false), ["dev.jetbrains.logs.report"] = (3, false),
+    ["browser.metrics.report"] = (3, false), ["app.kuwo.cache"] = (3, false),
+    ["ai.yuanbao.report"] = (3, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -263,6 +298,12 @@ Check("biglogs-disp-50g", SpecialJudges.DecideOversizedLogDisposal(50 * GiB, 20 
 Check("biglogs-disp-unlimited", SpecialJudges.DecideOversizedLogDisposal(50 * GiB, 0, 0) == SpecialJudges.OversizedLogDisposal.Quarantine);
 Check("biglogs-disp-used-over", SpecialJudges.DecideOversizedLogDisposal(GiB, 20 * GiB, 25 * GiB) == SpecialJudges.OversizedLogDisposal.DirectDelete
     && SpecialJudges.DecideOversizedLogDisposal(15 * GiB, 20 * GiB, 10 * GiB) == SpecialJudges.OversizedLogDisposal.DirectDelete);
+// 专清整批分流（v0.3.22.0）：装得下整批进隔离区（含恰好装满）、超上限整批直删、无上限恒隔离
+Check("batch-disp-fits", SpecialJudges.DecideBatchDisposal(10 * GiB, 20 * GiB, 0) == SpecialJudges.BatchDisposal.Quarantine);
+Check("batch-disp-exact-fit", SpecialJudges.DecideBatchDisposal(20 * GiB, 20 * GiB, 0) == SpecialJudges.BatchDisposal.Quarantine);
+Check("batch-disp-over-by-one", SpecialJudges.DecideBatchDisposal(20 * GiB + 1, 20 * GiB, 0) == SpecialJudges.BatchDisposal.DirectDelete);
+Check("batch-disp-112g", SpecialJudges.DecideBatchDisposal(112 * GiB, 20 * GiB, 0) == SpecialJudges.BatchDisposal.DirectDelete);
+Check("batch-disp-unlimited", SpecialJudges.DecideBatchDisposal(112 * GiB, 0, 0) == SpecialJudges.BatchDisposal.Quarantine);
 // 选择逻辑：合成全盘记录——命中/小文件漏/大非日志漏/黑名单计数/去重/降序/目录跳过
 var synthetic = new List<RawEntry>
 {
@@ -1590,11 +1631,18 @@ var wfiles = rules.First(r => r.Id == "wechat.files");
 Check("wechat-files-4x-narrowed", wfiles.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\file")
     && wfiles.Targets.All(t => t.Sub != @"xwechat_files\*\msg"));
 // wechat.media 补齐 4.x 的 attach/video，3.x 的 Image/Video 保持不动
-var wmedia = rules.First(r => r.Id == "wechat.media");
-Check("wechat-media-4x-added", wmedia.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\attach")
-    && wmedia.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\video")
-    && wmedia.Targets.Any(t => t.Sub == @"WeChat Files\*\FileStorage\Image")
-    && wmedia.Targets.Any(t => t.Sub == @"WeChat Files\*\FileStorage\Video"));
+// （v0.3.18.0 改判：wechat.media 拆为 wechat.chat.images / wechat.chat.videos
+// 两条，落点逐条原样继承本断言的四个目标——图片吃 Image+attach、视频吃
+// Video+video，不许串）
+var wimg = rules.First(r => r.Id == "wechat.chat.images");
+var wvid = rules.First(r => r.Id == "wechat.chat.videos");
+Check("wechat-media-4x-added", wimg.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\attach")
+    && wimg.Targets.Any(t => t.Sub == @"WeChat Files\*\FileStorage\Image")
+    && wimg.Targets.Count == 2
+    && wvid.Targets.Any(t => t.Sub == @"xwechat_files\*\msg\video")
+    && wvid.Targets.Any(t => t.Sub == @"WeChat Files\*\FileStorage\Video")
+    && wvid.Targets.Count == 2
+    && rules.All(r => r.Id != "wechat.media"));
 // P1：飞书缓存本体不得再含 sdk_storage；登录状态单列二档、落点与原文案对齐
 var feishu = rules.First(r => r.Id == "social.feishu");
 Check("feishu-cache-no-sdk", feishu.Targets.Count == 3 && feishu.Targets.All(t => !t.Sub.Contains("sdk_storage")));
@@ -1602,10 +1650,12 @@ var feishuLogin = rules.First(r => r.Id == "social.feishu.login");
 Check("feishu-login-split", feishuLogin.Targets.Count == 4 && feishuLogin.Targets.All(t => t.Sub.Contains("sdk_storage"))
     && feishuLogin.Cost.Contains("退出飞书登录") && feishuLogin.Cost.Contains("重新扫码登录"));
 // 追加：Discord 补 Code Cache / GPUCache（与 Cache 同根同档）
+// （v0.3.16.0 改判：PTB/Canary 两根同构子项并入后，根不再只有 discord
+// 一根——三根并列，子项口径不变；新形状细验在第 22 节 discord-ptb-canary）
 var discord = rules.First(r => r.Id == "social.discord");
 Check("discord-code-gpu-cache", discord.Targets.Any(t => t.Sub == "Cache")
     && discord.Targets.Any(t => t.Sub == "Code Cache") && discord.Targets.Any(t => t.Sub == "GPUCache")
-    && discord.Targets.All(t => t.Root == @"%AppData%\discord"));
+    && discord.Targets.All(t => t.Root is @"%AppData%\discord" or @"%AppData%\DiscordPTB" or @"%AppData%\DiscordCanary"));
 // 追加：Telegram 补根目录 log.txt / debug.log（FilesOnly，不碰 tdata）
 var telegram = rules.First(r => r.Id == "social.telegram");
 Check("telegram-root-logs", telegram.Targets.Any(t => t.Mode == TargetMode.FilesOnly && t.Sub == "" && t.FilePattern == "log.txt")
@@ -1684,6 +1734,17 @@ var dellRule = rules.First(r => r.Id == "dell.saremediation");
 var emuRule = rules.First(r => r.Id == "emulators.data");
 Check("report-rules-shape", dellRule.Tier == Tier.Three && dellRule.Special == "dell-saremediation" && dellRule.Targets.Count == 0
     && emuRule.Tier == Tier.Three && emuRule.Special == "emulator-data" && emuRule.Targets.Count == 0);
+
+// ---- v0.3.26.0：权限记录日志异常膨胀（仅报告）形状与口径 ----
+// 三档仅报告、Special 专用处理器、无目标（永不进清理链）、不默认勾、
+// 不单独确认；文案必须带正解（KB5095093）与「不要直接删」的丑话，
+// 且阈值口径与系统空间 CAM 专项同源（引擎 CamLogic 的 1 GB 常量）。
+var walRule = rules.First(r => r.Id == "sys.capabilityaccess.wal.report");
+Check("wal-rule-shape", walRule.Tier == Tier.Three && walRule.Special == "capabilityaccess-wal-report"
+    && walRule.Targets.Count == 0 && walRule.Group == "系统" && !walRule.DefaultChecked && !walRule.SeparateConfirm);
+Check("wal-rule-guidance", walRule.Description.Contains("KB5095093") && walRule.Description.Contains("不要直接删")
+    && walRule.DescriptionEn.Contains("KB5095093") && CamLogic.WalReportThresholdBytes == 1024L * 1024 * 1024
+    && CamLogic.WalFileName == "CapabilityAccessManager.db-wal");
 
 // ---- v0.3.7.9 B 站狩猎 6 条：形状与收窄口径（报告为准，不许放宽） ----
 // WeMeet：只收两个日志子目录，根目录（混登录信息/会议记录/下载）永不命中
@@ -2275,11 +2336,16 @@ Console.WriteLine("[v0.3.8.1]");
 // v0.3.9.0 被遗忘的压缩包进三档后同步为 199 = 一档 96 / 二档 83 / 三档 20；
 // v0.3.14.0 单源情报仅报告转正批 8 条全进三档后同步为 207 = 96 / 83 / 28；
 // v0.3.15.0 立项批 5 条（一档 1＋二档 4）＋仅报告 5 条全进三档后同步为
-// 217 = 97 / 87 / 33） ----
-Check("rules-tier-dist-217", rules.Count == 217
-    && rules.Count(r => r.Tier == Tier.One) == 97
-    && rules.Count(r => r.Tier == Tier.Two) == 87
-    && rules.Count(r => r.Tier == Tier.Three) == 33,
+// 217 = 97 / 87 / 33；v0.3.16.0 攒批（可清 7 条：一档 2＋二档 5；仅报告
+// 21 条全进三档）后同步为 245 = 99 / 92 / 54；v0.3.17.0 QQ 群拆三挡
+// （二档 1 条拆为一档 1＋二档 1＋三档 1）后同步为 247 = 100 / 92 / 55；
+// v0.3.18.0 专项大改（qq.media/wechat.media 各拆二、qq.files 二档转三档、
+// 新立缩略图一档＋消息备份/数据库三档两条）后同步为 252 = 102 / 92 / 58，
+// 总量断言自本版起移交第 25 节 qqwx-distribution，本处只留档位结构哨兵） ----
+Check("rules-tier-dist-245", rules.Count == 262
+    && rules.Count(r => r.Tier == Tier.One) == 103
+    && rules.Count(r => r.Tier == Tier.Two) == 93
+    && rules.Count(r => r.Tier == Tier.Three) == 66,
     $"total={rules.Count} t1={rules.Count(r => r.Tier == Tier.One)} t2={rules.Count(r => r.Tier == Tier.Two)} t3={rules.Count(r => r.Tier == Tier.Three)}");
 
 // ---- 新规则形状与边界 ----
@@ -2770,8 +2836,10 @@ var arc = rules.First(r => r.Id == "archives.forgotten");
 Check("archives-rule-shape", arc.Tier == Tier.Three && arc.Special == "forgotten-archives"
     && arc.Targets.Count == 0 && !arc.DefaultChecked && arc.Source.Contains("极清自研"));
 // 着色器五条：二档默认不勾、MinAgeHours 必须 0（三模式在宿主/前端裁剪，
-// 绝不能被 WebState 的 720/48 小时改龄劫持）
-Check("shader-rules-shape", ShaderCache.RuleIds.All(id =>
+// 绝不能被 WebState 的 720/48 小时改龄劫持）。v0.3.17.0 改判：名单已含
+// QQ 群图片（一档）/群视频（二档），档位断言只钉着色器五条本身。
+var shaderFive = new[] { "gpu.nvidia.cache", "gpu.amd.cache", "gpu.intel.cache", "gpu.d3d.cache", "game.steam.shadercache" };
+Check("shader-rules-shape", shaderFive.All(id =>
 {
     var r = rules.First(x => x.Id == id);
     return r.Tier == Tier.Two && !r.DefaultChecked;
@@ -2817,15 +2885,27 @@ Check("shader-parsemode", ShaderCache.ParseMode("all") == ShaderCache.Mode.All
     && ShaderCache.ParseMode(null) == ShaderCache.Mode.Age30);
 Check("shader-isrule", ShaderCache.IsShaderRule("gpu.nvidia.cache") && ShaderCache.IsShaderRule("game.steam.shadercache")
     && !ShaderCache.IsShaderRule("gpu.nvidia.downloader") && !ShaderCache.IsShaderRule("temp.user"));
-// 日期三模式扩到 QQ 群（v0.3.10.0）：只上群这一项——QQ 个人聊天图片/视频、
-// QQ 接收文件、微信各行明确不在名单（用户拍板的范围红线，逐条钉死）
-var qqg = rules.First(r => r.Id == "qq.group");
-Check("datedmode-qqgroup-in", ShaderCache.IsShaderRule("qq.group")
-    && qqg.Tier == Tier.Two && !qqg.DefaultChecked && qqg.MinAgeHours == 0
-    && qqg.Description.Contains("仅删 30 天前") && qqg.DescriptionEn.Contains("30 days"));
-Check("datedmode-scope-lock", !ShaderCache.IsShaderRule("qq.media") && !ShaderCache.IsShaderRule("qq.files")
-    && !ShaderCache.IsShaderRule("wechat.media") && !ShaderCache.IsShaderRule("wechat.files")
+// 日期三模式在 QQ 群的范围（v0.3.10.0 立、v0.3.17.0 改判）：拆三挡后
+// 群图片（一档默认勾）/群视频（二档）两条入名单、各自带三模式文案；
+// 群文件转三档仅报告不入名单。QQ 个人聊天图片/视频、QQ 接收文件、
+// 微信各行明确不在名单（用户拍板的范围红线，逐条钉死）
+var qqi = rules.First(r => r.Id == "qq.group.images");
+var qqv = rules.First(r => r.Id == "qq.group.videos");
+Check("datedmode-qqgroup-in", ShaderCache.IsShaderRule("qq.group.images") && ShaderCache.IsShaderRule("qq.group.videos")
+    && qqi.Tier == Tier.One && qqi.DefaultChecked && qqi.MinAgeHours == 0
+    && qqv.Tier == Tier.Two && !qqv.DefaultChecked && qqv.MinAgeHours == 0
+    && qqi.Description.Contains("仅删 30 天前") && qqv.Description.Contains("仅删 30 天前")
+    && qqi.DescriptionEn.Contains("30 days") && qqv.DescriptionEn.Contains("30 days"));
+// （v0.3.18.0 改判：qq.media/wechat.media 已拆条退役——私聊/微信聊天图片
+// 视频按稿入名单（下条 datedmode-chat-in 钉）；仍在名单外的钉死不变：
+// 接收文件、群文件报告、缓存两条不给日期模式）
+Check("datedmode-scope-lock", !ShaderCache.IsShaderRule("qq.files")
+    && !ShaderCache.IsShaderRule("qq.group.files") && !ShaderCache.IsShaderRule("qq.group")
+    && !ShaderCache.IsShaderRule("qq.msgbackup") && !ShaderCache.IsShaderRule("qq.databases")
+    && !ShaderCache.IsShaderRule("wechat.files")
     && !ShaderCache.IsShaderRule("wechat.cache") && !ShaderCache.IsShaderRule("qq.cache"));
+Check("datedmode-chat-in", ShaderCache.IsShaderRule("qq.chat.images") && ShaderCache.IsShaderRule("qq.chat.videos")
+    && ShaderCache.IsShaderRule("wechat.chat.images") && ShaderCache.IsShaderRule("wechat.chat.videos"));
 
 // ---- 被遗忘的压缩包（引擎 SelectForgottenArchives） ----
 Check("archives-name", SpecialJudges.IsForgottenArchiveName("a.zip") && SpecialJudges.IsForgottenArchiveName("B.ISO")
@@ -2933,15 +3013,19 @@ foreach (var (id, special) in report15)
     var r = rules.First(x => x.Id == id);
     Check($"report15-{id}-shape", r.Tier == Tier.Three && r.Special == special && r.Targets.Count == 0 && !r.DefaultChecked);
 }
-// ---- Cursor：一档 6 个点名缓存子目录，User 目录（设置/聊天）绝不入选 ----
+// ---- Cursor：一档点名缓存子目录，User 目录（设置/聊天）绝不入选 ----
+// （v0.3.16.0 改判：补 Dawn 系缓存/字典/Crashpad 5 子项后 6 → 11，
+// User 红线不变；新形状细验在第 22 节 cursor-dawn-batch）
 var cursorRule = rules.First(r => r.Id == "dev.cursor.cache");
 Check("cursor-shape", cursorRule.Tier == Tier.One && cursorRule.DefaultChecked
-    && cursorRule.Targets.Count == 6
+    && cursorRule.Targets.Count == 11
     && cursorRule.Targets.All(t => t.Root == @"%AppData%\Cursor")
     && cursorRule.SkipIfProcessRunning.Contains("Cursor.exe"));
 Check("cursor-no-user-dir", cursorRule.Targets.All(t =>
-    new[] { "Cache", "Code Cache", "GPUCache", "CachedData", "CachedExtensionVSIXs", "logs" }.Contains(t.Sub)
+    new[] { "Cache", "Code Cache", "GPUCache", "CachedData", "CachedExtensionVSIXs", "logs",
+            "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", @"Shared Dictionary\cache", @"Crashpad\reports" }.Contains(t.Sub)
     && !t.Sub.Contains("User")));
+
 // ---- QQ音乐 Local 侧：二档，只收 Cache 与 Log 两个子目录 ----
 var qqmLocal = rules.First(r => r.Id == "media.qqmusic.localcache");
 Check("qqmusic-local-shape", qqmLocal.Tier == Tier.Two && !qqmLocal.DefaultChecked
@@ -2972,12 +3056,1385 @@ Check("unreal-ddc-shape", unrealDdc.Tier == Tier.Two && !unrealDdc.DefaultChecke
     && unrealDdc.Targets.Select(t => t.Sub).OrderBy(s => s).SequenceEqual(new[] { "DerivedDataCache", "Zen" }));
 // ---- VS Code 补 Insiders：目标 6 → 12，Insiders 根同名子目录一套，
 // User/workspaceStorage 不随之放大（仍只限原 6 个点名子目录） ----
+// （v0.3.16.0 改判：两根各补 Dawn 系 5 子项后 12 → 22、Insiders 6 → 11，
+// 两根子项集仍同构；细验在第 22 节 vscode-dawn-batch）
 var vscodeRule = rules.First(r => r.Id == "dev.vscode.cache");
-Check("vscode-insiders", vscodeRule.Targets.Count == 12
-    && vscodeRule.Targets.Count(t => t.Root == @"%AppData%\Code - Insiders") == 6
+Check("vscode-insiders", vscodeRule.Targets.Count == 22
+    && vscodeRule.Targets.Count(t => t.Root == @"%AppData%\Code - Insiders") == 11
     && vscodeRule.Targets.Where(t => t.Root == @"%AppData%\Code - Insiders").Select(t => t.Sub)
         .OrderBy(s => s).SequenceEqual(vscodeRule.Targets.Where(t => t.Root == @"%AppData%\Code").Select(t => t.Sub).OrderBy(s => s))
     && vscodeRule.Description.Contains("Insiders"));
+
+// ============ 22. v0.3.16.0：攒批（规则 28 条 + 身份识别 + 整盘问 AI + 隔离区密码锁） ============
+Console.WriteLine("[v0.3.16.0 Stockpile Batch]");
+// ---- 总量口径：245 条 = 一档 99 / 二档 92 / 三档 54（v0.3.17.0 改判：
+// QQ 群拆三挡后 247 = 100 / 92 / 55；v0.3.18.0 再改判：专项大改后
+// 252 = 102 / 92 / 58，总量断言移交第 25 节 qqwx-distribution，
+// 本节只留本批 28 条的形状断言） ----
+Check("batch245-total", rules.Count == 262, $"count={rules.Count}"); // v0.3.21.0 改判：252 → 261（结构补齐增 9 条）；v0.3.26.0 改判：261 → 262（wal 报告增 1 条）
+Check("batch245-tiers", rules.Count(r => r.Tier == Tier.One) == 103
+    && rules.Count(r => r.Tier == Tier.Two) == 93
+    && rules.Count(r => r.Tier == Tier.Three) == 66);
+// ---- 仅报告 21 条形状：三档 + Special 对位 + 零路径目标 + 默认不勾 ----
+var report16 = new Dictionary<string, string>
+{
+    ["sys.eventlogs.report"] = "eventlogs-report",
+    ["sys.patchcache.report"] = "patchcache-report",
+    ["app.officectr.report"] = "officectr-report",
+    ["sys.widgets.cache"] = "widgets-report",
+    ["dev.ngen.report"] = "ngen-report",
+    ["media.spotify.store.report"] = "spotify-store-report",
+    ["ai.kimi.updater.report"] = "kimi-updater-report",
+    ["app.doubao.cache.report"] = "doubao-cache-report",
+    ["app.doubao.hotfix.report"] = "doubao-hotfix-report",
+    ["dev.codex.cache.report"] = "codex-cache-report",
+    ["social.wemeet.recordings.report"] = "wemeet-recordings-report",
+    ["sys.java.installcache.report"] = "java-installcache-report",
+    ["sys.diagtrack.etl"] = "diagtrack-report",
+    ["sys.uso.logs"] = "uso-logs-report",
+    ["app.office.filecache"] = "office-filecache-report",
+    ["app.sunlogin.logs"] = "sunlogin-logs-report",
+    ["media.iqiyi.cache"] = "iqiyi-report",
+    ["dev.jetbrains.logs.report"] = "jetbrains-logs-report",
+    ["browser.metrics.report"] = "browsermetrics-report",
+    ["app.kuwo.cache"] = "kuwo-report",
+    ["ai.yuanbao.report"] = "yuanbao-report",
+};
+foreach (var (id, special) in report16)
+{
+    var r = rules.First(x => x.Id == id);
+    Check($"report16-{id}-shape", r.Tier == Tier.Three && r.Special == special && r.Targets.Count == 0 && !r.DefaultChecked);
+}
+// ---- 靠谱可清 7 条形状 ----
+var waNew = rules.First(r => r.Id == "social.whatsapp.new");
+Check("whatsapp-new-shape", waNew.Tier == Tier.One && waNew.DefaultChecked && waNew.Targets.Count == 4
+    && waNew.Targets.All(t => t.Root.Contains("5319275A.WhatsAppDesktop") && t.Root.EndsWith(@"EBWebView\Default"))
+    && waNew.Targets.Select(t => t.Sub).OrderBy(s => s).SequenceEqual(new[] { "Cache", "Code Cache", "GPUCache", @"Service Worker\CacheStorage" }.OrderBy(s => s)));
+var waTr = rules.First(r => r.Id == "social.whatsapp.transfers");
+Check("whatsapp-transfers-shape", waTr.Tier == Tier.Two && !waTr.DefaultChecked && waTr.Targets.Count == 2
+    && waTr.Targets.All(t => t.Root.EndsWith("LocalState")));
+var trae = rules.First(r => r.Id == "dev.trae.cache");
+Check("trae-shape", trae.Tier == Tier.One && trae.DefaultChecked && trae.Targets.Count == 22
+    && trae.Targets.Any(t => t.Root == @"%AppData%\Trae") && trae.Targets.Any(t => t.Root == @"%AppData%\Trae CN"));
+Check("trae-no-user-data", trae.Targets.All(t => !t.Sub.Contains("User") && !t.Sub.Contains("VMCache") && !t.Sub.Contains("ModularData")));
+var douyin = rules.First(r => r.Id == "media.douyin.cache");
+Check("douyin-shape", douyin.Tier == Tier.Two && !douyin.DefaultChecked && douyin.Targets.Count == 1
+    && douyin.Targets[0].Root == @"%LocalAppData%\Douyin" && douyin.Targets[0].Sub == "Cache");
+var bdUp = rules.First(r => r.Id == "app.baidunetdisk.updatepkgs");
+Check("baidunetdisk-updatepkgs-shape", bdUp.Tier == Tier.Two && !bdUp.DefaultChecked && bdUp.MinAgeHours == 48
+    && bdUp.Targets.Count == 1 && bdUp.Targets[0].Sub == "Download");
+var javaCache = rules.First(r => r.Id == "dev.java.cache");
+Check("java-cache-shape", javaCache.Tier == Tier.Two && !javaCache.DefaultChecked && javaCache.Targets.Count == 2
+    && javaCache.Targets.Any(t => t.Sub == "*Cache") && javaCache.Targets.Any(t => t.Sub == "SystemCache"));
+var dbWeb = rules.First(r => r.Id == "app.doubao.webcache");
+Check("doubao-webcache-shape", dbWeb.Tier == Tier.Two && !dbWeb.DefaultChecked && dbWeb.Targets.Count == 1
+    && dbWeb.Targets[0].Sub == @"Default\Cache");
+// ---- 存量补子项：VS Code 12 → 22（Dawn 系+字典+Crashpad，两根各一份）、
+// Cursor 6 → 11、Discord 补 PTB/Canary（缓存 3 → 9、日志 1 → 3）、
+// Spotify 补官网版 Data 目录 ----
+Check("vscode-dawn-batch", vscodeRule.Targets.Count == 22
+    && vscodeRule.Targets.Count(t => t.Sub == "DawnCache") == 2
+    && vscodeRule.Targets.Count(t => t.Sub == @"Shared Dictionary\cache") == 2
+    && vscodeRule.Targets.Count(t => t.Sub == @"Crashpad\reports") == 2);
+Check("cursor-dawn-batch", cursorRule.Targets.Count == 11 && cursorRule.Targets.Any(t => t.Sub == "DawnWebGPUCache"));
+var discordRule = rules.First(r => r.Id == "social.discord");
+Check("discord-ptb-canary", discordRule.Targets.Count == 9
+    && discordRule.Targets.Any(t => t.Root == @"%AppData%\DiscordPTB")
+    && discordRule.Targets.Any(t => t.Root == @"%AppData%\DiscordCanary"));
+var discordLogs = rules.First(r => r.Id == "social.discord.logs");
+Check("discord-logs-ptb-canary", discordLogs.Targets.Count == 3
+    && discordLogs.Targets.All(t => t.Sub == "logs"));
+var spotifyRule = rules.First(r => r.Id == "media.spotify");
+Check("spotify-data-dir", spotifyRule.Targets.Any(t => t.Root == @"%LocalAppData%\Spotify" && t.Sub == "Data"));
+// ---- 浏览器 File System 身份识别（引擎纯函数） ----
+var edgePath = @"C:\Users\ExampleUser\AppData\Local\Microsoft\Edge\User Data\Default\File System\002\t\00\00000009";
+var match = BrowserFileId.MatchPath(edgePath);
+Check("browserid-match-edge", match != null && match.Browser == "Microsoft Edge" && match.Profile == "Default"
+    && match.Bucket == "002" && match.FileSystemRoot.EndsWith(@"\Default\File System"));
+Check("browserid-match-none", BrowserFileId.MatchPath(@"C:\Users\ExampleUser\Documents\a.zip") == null
+    && BrowserFileId.MatchPath(@"C:\Program Files\File System\x") == null);
+var zipHead = new List<byte> { 0x50, 0x4B, 0x03, 0x04 };
+zipHead.AddRange(new byte[22]);
+var entryName = Encoding.UTF8.GetBytes("Conversation with Muse AI.txt");
+zipHead.Add((byte)entryName.Length); zipHead.Add(0); zipHead.Add(0); zipHead.Add(0);
+zipHead.AddRange(entryName);
+var sniffZip = BrowserFileId.SniffHead(zipHead.ToArray());
+Check("browserid-sniff-zip", sniffZip.Format == "zip" && sniffZip.ZipFirstEntry == "Conversation with Muse AI.txt");
+var mp4Head = new byte[] { 0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'i', (byte)'s', (byte)'o', (byte)'m' };
+Check("browserid-sniff-video", BrowserFileId.SniffHead(mp4Head).Format == "video");
+Check("browserid-sniff-unknown", BrowserFileId.SniffHead(new byte[64]).Format == "unknown");
+var originsBytes = Encoding.ASCII.GetBytes("xxhttps://muse.ai\x00yyhttps://example.com:8443/zzhttps://muse.ai");
+var origins = BrowserFileId.ExtractOrigins(originsBytes);
+Check("browserid-origins", origins.Count == 2 && origins[0] == "https://muse.ai" && origins[1] == "https://example.com:8443");
+// ---- 空间分析整盘问 AI 提示词（分层口径：只拼报告，不拼全量清单） ----
+var (ovSys, ovUser) = AiAdvisor.BuildAnalysisOverviewPrompt("REPORT-MARKER 总览正文", false);
+Check("analysis-ai-overview", ovUser.Contains("REPORT-MARKER") && ovUser.Contains("点名") && ovSys == AiAdvisor.SystemPrompt);
+var (drSys, drUser) = AiAdvisor.BuildAnalysisDrillPrompt("ITEM-MARKER 明细正文", false);
+Check("analysis-ai-drill", drUser.Contains("ITEM-MARKER") && drSys == AiAdvisor.SystemPrompt);
+// ---- 隔离区密码锁（用户点名五项口径） ----
+Check("qlock-unset-open", !QuarantineLock.IsSet("", "")
+    && QuarantineLock.Decide("", "", null) == QuarantineLock.Gate.NotSet
+    && QuarantineLock.Decide("", "", "anything") == QuarantineLock.Gate.NotSet);
+var (qSalt, qHash) = QuarantineLock.CreateHash("correct horse");
+Check("qlock-set-blocks-without", QuarantineLock.IsSet(qSalt, qHash)
+    && QuarantineLock.Decide(qSalt, qHash, null) == QuarantineLock.Gate.Required
+    && QuarantineLock.Decide(qSalt, qHash, "") == QuarantineLock.Gate.Required);
+Check("qlock-correct-opens", QuarantineLock.Verify("correct horse", qSalt, qHash)
+    && QuarantineLock.Decide(qSalt, qHash, "correct horse") == QuarantineLock.Gate.Granted);
+Check("qlock-wrong-denied", !QuarantineLock.Verify("wrong", qSalt, qHash)
+    && QuarantineLock.Decide(qSalt, qHash, "wrong") == QuarantineLock.Gate.Denied);
+var (qSalt2, qHash2) = QuarantineLock.CreateHash("correct horse");
+Check("qlock-salt-random", qSalt != qSalt2 && qHash != qHash2 && QuarantineLock.Verify("correct horse", qSalt2, qHash2));
+Check("qlock-off-open-again", QuarantineLock.Decide("", "", null) == QuarantineLock.Gate.NotSet);
+Check("qlock-corrupt-store-denied", !QuarantineLock.Verify("correct horse", "!!!", "!!!")
+    && QuarantineLock.Decide("!!!", "!!!", "correct horse") == QuarantineLock.Gate.Denied);
+
+// ============ 23. v0.3.17.0：路径三件＋QQ 群拆三挡 ============
+Console.WriteLine("[v0.3.17.0 Paths/QQSplit]");
+// ---- 替代根余段纯函数：QQ 形（锚＝Tencent Files，余段按账号展开）、
+// 叶子形（余段＝最后一段）、通配打头（余段＝全段）、空 Sub ----
+Check("xroot-remainder-qq", ExtraRoots.Remainder(@"Tencent Files\*\Image\Group") == @"*\Image\Group"
+    && ExtraRoots.AnchorSegments(@"Tencent Files\*\Image\Group") == 1);
+Check("xroot-remainder-leaf", ExtraRoots.Remainder("Temp") == "Temp" && ExtraRoots.AnchorSegments("Temp") == 0);
+Check("xroot-remainder-globfirst", ExtraRoots.Remainder(@"*\Cache") == @"*\Cache" && ExtraRoots.AnchorSegments(@"*\Cache") == 0);
+Check("xroot-remainder-mid", ExtraRoots.Remainder(@"users\*\dict") == @"*\dict" && ExtraRoots.AnchorSegments(@"users\*\dict") == 1);
+Check("xroot-remainder-lit2", ExtraRoots.Remainder(@"Shared Dictionary\cache") == "cache" && ExtraRoots.AnchorSegments(@"Shared Dictionary\cache") == 1);
+Check("xroot-remainder-empty", ExtraRoots.Remainder("") == "" && ExtraRoots.Remainder(null) == "");
+
+// ---- 扫描行为：默认路径与用户添加路径（替代根）双命中 ----
+var env17 = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    ["USERPROFILE"] = Path.Combine(fx, "x17", "user"),
+    ["TEMP"] = Path.Combine(fx, "x17", "temp"),
+    ["LocalAppData"] = Path.Combine(fx, "x17", "local"),
+    ["AppData"] = Path.Combine(fx, "x17", "roaming"),
+    ["SystemRoot"] = Path.Combine(fx, "x17", "win"),
+    ["ProgramData"] = Path.Combine(fx, "x17", "programdata"),
+};
+var safety17 = new PathSafety(env17);
+string XFile(string baseDir, string rel, int size, double ageHours)
+{
+    // rel 是 Windows 风格反斜杠分段：逐段 Combine 拼成本机路径（Linux 下
+    // 整段塞给 Path.Combine 会被当成一个带反斜杠的文件名，夹具就造错了）
+    var p = baseDir;
+    foreach (var seg in rel.Split('\\', StringSplitOptions.RemoveEmptyEntries)) p = Path.Combine(p, seg);
+    Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+    File.WriteAllBytes(p, new byte[size]);
+    File.SetLastWriteTimeUtc(p, DateTime.UtcNow.AddHours(-ageHours));
+    return p;
+}
+var imgRule = new CleanRule
+{
+    Id = "t.qqimg", Tier = Tier.One, MinAgeHours = 48,
+    Targets = { new RuleTarget { Root = @"%USERPROFILE%\Documents", Sub = @"Tencent Files\*\Image\Group", Mode = TargetMode.Tree } }
+};
+var defBase = Path.Combine(fx, "x17", "user", "Documents");
+var altBase = Path.Combine(fx, "x17", "qqdata");   // 替代根（D:\Tencent Files）等价物
+XFile(defBase, @"Tencent Files\111\Image\Group\def.jpg", 10, 96);
+XFile(altBase, @"222\Image\Group\alt.jpg", 20, 96);
+XFile(altBase, @"222\Image\Group\young.jpg", 30, 1);        // 年龄门槛在新路径同样生效
+XFile(altBase, @"222\Image\Group\Login Data", 40, 96);      // 黑名单在新路径同样生效
+var scanPlain = new Scanner(safety17).ScanRule(imgRule);
+Check("xroot-default-only", scanPlain.Files.Count == 1 && scanPlain.Files[0].Path.EndsWith("def.jpg"), $"n={scanPlain.Files.Count}");
+var extras17 = new Dictionary<string, IReadOnlyList<string>> { ["t.qqimg"] = new List<string> { altBase } };
+var scanAlt = new Scanner(safety17, extraRoots: extras17).ScanRule(imgRule);
+Check("xroot-alt-hit", scanAlt.Files.Any(f => f.Path.EndsWith("alt.jpg")) && scanAlt.Files.Any(f => f.Path.EndsWith("def.jpg")), $"n={scanAlt.Files.Count}");
+Check("xroot-alt-age-gate", !scanAlt.Files.Any(f => f.Path.EndsWith("young.jpg")) && scanAlt.Skips.TooYoung >= 1);
+Check("xroot-alt-blacklist", !scanAlt.Files.Any(f => f.Path.EndsWith("Login Data")) && scanAlt.Skips.Blacklisted >= 1);
+Check("xroot-dirs-found", !scanAlt.NoTargetDirFound && !scanPlain.NoTargetDirFound);
+
+// ---- 默认路径不存在打标：全不存在=true；有一处在=false；目录在但空=false ----
+var missRule = new CleanRule
+{
+    Id = "t.miss", Tier = Tier.One, MinAgeHours = 0,
+    Targets = { new RuleTarget { Root = @"%USERPROFILE%\Documents", Sub = @"Tencent Files\*\Image\Group", Mode = TargetMode.Tree } }
+};
+var envMiss = new Dictionary<string, string>(env17, StringComparer.OrdinalIgnoreCase)
+    { ["USERPROFILE"] = Path.Combine(fx, "x17", "nouser") };
+var scanMiss = new Scanner(new PathSafety(envMiss)).ScanRule(missRule);
+Check("paths-missing-flag", scanMiss.NoTargetDirFound && scanMiss.Files.Count == 0);
+var scanMissAlt = new Scanner(new PathSafety(envMiss), extraRoots: extras17).ScanRule(
+    new CleanRule { Id = "t.qqimg", Tier = Tier.One, MinAgeHours = 48, Targets = imgRule.Targets });
+Check("paths-missing-alt-saves", !scanMissAlt.NoTargetDirFound && scanMissAlt.Files.Any(f => f.Path.EndsWith("alt.jpg")));
+Directory.CreateDirectory(Path.Combine(fx, "x17", "user", "Documents", "Tencent Files", "333", "Image", "Group"));
+var scanEmptyDir = new Scanner(safety17).ScanRule(imgRule);
+Check("paths-empty-dir-not-missing", !scanEmptyDir.NoTargetDirFound);
+
+// ---- QQ 群拆三挡形状：图片/视频目标精确、文件三档 Special 无目标、旧 ID 退役 ----
+var gImg = rules.First(r => r.Id == "qq.group.images");
+var gVid = rules.First(r => r.Id == "qq.group.videos");
+var gFil = rules.First(r => r.Id == "qq.group.files");
+// （v0.3.18.0 改判：群图片并入 Image 根直属散图——目标增至三条，根直属
+// 一条 FilesOnly 且钉 *.db 排除；总量断言移交第 25 节 qqwx-distribution）
+Check("qqsplit-images-targets", gImg.Targets.Select(t => t.Sub).OrderBy(s => s).SequenceEqual(
+    new[] { @"Tencent Files\*\Image\Group", @"Tencent Files\*\Image\Group2", @"Tencent Files\*\Image" }.OrderBy(s => s))
+    && gImg.Targets.Single(t => t.Sub == @"Tencent Files\*\Image").Mode == TargetMode.FilesOnly
+    && gImg.Targets.Single(t => t.Sub == @"Tencent Files\*\Image").ExcludeFilePattern == "*.db");
+Check("qqsplit-videos-targets", gVid.Targets.Select(t => t.Sub).OrderBy(s => s).SequenceEqual(
+    new[] { @"Tencent Files\*\Video\Group", @"Tencent Files\*\Video\Group2", @"Tencent Files\*\Video" }.OrderBy(s => s))
+    && gVid.Targets.Single(t => t.Sub == @"Tencent Files\*\Video").Mode == TargetMode.FilesOnly
+    && gVid.Targets.Single(t => t.Sub == @"Tencent Files\*\Video").ExcludeFilePattern == "*.db");
+Check("qqsplit-files-report-shape", gFil.Tier == Tier.Three && gFil.Special == "qq-group-files-report"
+    && gFil.Targets.Count == 0 && !gFil.DefaultChecked);
+Check("qqsplit-old-id-gone", rules.All(r => r.Id != "qq.group"));
+
+// ============ 24. v0.3.17.1：群视频补 Video 根直属＋替代根根族共享 ============
+Console.WriteLine("[v0.3.17.1 VideoRoot/FamilyRoots]");
+// ---- 根族划分：QQ 的 Tencent Files 锚一族（含无目标的群文件报告项），
+// 微信不入族、反向也不入 ----
+var famVid = ExtraRoots.FamilyOf("qq.group.videos", rules);
+Check("family-qq-clan", new[] { "qq.cache", "qq.files", "qq.chat.images", "qq.chat.videos", "qq.thumbnails", "qq.group.images", "qq.group.videos", "qq.group.files", "qq.msgbackup", "qq.databases" }
+    .All(id => famVid.Contains(id, StringComparer.OrdinalIgnoreCase)), string.Join(",", famVid));
+var wechatId = rules.First(r => r.Id.Contains("wechat", StringComparison.OrdinalIgnoreCase)).Id;
+Check("family-wechat-out", !famVid.Contains(wechatId, StringComparer.OrdinalIgnoreCase)
+    && !ExtraRoots.FamilyOf(wechatId, rules).Contains("qq.group.videos", StringComparer.OrdinalIgnoreCase));
+Check("family-files-joins", ExtraRoots.FamilyOf("qq.group.files", rules)
+    .Contains("qq.group.videos", StringComparer.OrdinalIgnoreCase));
+
+// ---- 真机结构夹具（用户 2026-12-08 实测形态）：账号夹 Image\Group 有图、
+// Video 根直属平铺文件、Video\Group 另有一份、C2C 是私聊地盘、Video 根
+// 混着黑名单文件。默认位置留空，只靠加到替代根命中 ----
+var env171 = new Dictionary<string, string>(env17, StringComparer.OrdinalIgnoreCase)
+    { ["USERPROFILE"] = Path.Combine(fx, "x171", "user") };
+var safety171 = new PathSafety(env171);
+var qqRoot171 = Path.Combine(fx, "x171", "qqroot");
+XFile(qqRoot171, @"1234567890\Image\Group\pic.jpg", 11, 96);
+XFile(qqRoot171, @"1234567890\Image\C2C\priv.jpg", 12, 96);
+XFile(qqRoot171, @"1234567890\Video\a1b2c3.png", 21, 96);   // Video 根直属（hash 名平铺）
+XFile(qqRoot171, @"1234567890\Video\Group\g.mp4", 22, 96);
+XFile(qqRoot171, @"1234567890\Video\C2C\c.mp4", 23, 96);     // 私聊视频：群视频不许染指
+XFile(qqRoot171, @"1234567890\Video\Login Data", 24, 96);    // 黑名单在新落点同样生效
+var extras171 = new Dictionary<string, IReadOnlyList<string>>
+{
+    ["qq.group.images"] = new List<string> { qqRoot171 },
+    ["qq.group.videos"] = new List<string> { qqRoot171 },
+};
+var scanImg171 = new Scanner(safety171, extraRoots: extras171).ScanRule(gImg);
+Check("vidroot-images-hit", scanImg171.Files.Count == 1 && scanImg171.Files[0].Path.EndsWith("pic.jpg"),
+    $"n={scanImg171.Files.Count}");
+var scanVid171 = new Scanner(safety171, extraRoots: extras171).ScanRule(gVid);
+Check("vidroot-videos-hit-nodup", scanVid171.Files.Count == 2
+    && scanVid171.Files.Any(f => f.Path.EndsWith("a1b2c3.png"))
+    && scanVid171.Files.Any(f => f.Path.EndsWith("g.mp4"))
+    && scanVid171.Files.Sum(f => f.Size) == 43,
+    $"n={scanVid171.Files.Count}");
+Check("vidroot-c2c-untouched", !scanVid171.Files.Any(f => f.Path.EndsWith("c.mp4")));
+Check("vidroot-blacklist", !scanVid171.Files.Any(f => f.Path.EndsWith("Login Data")) && scanVid171.Skips.Blacklisted >= 1);
+// 年龄门槛在新落点同样生效：给群视频规则套 48 小时门槛，根下直属的新文件必须被挡
+XFile(qqRoot171, @"1234567890\Video\young.png", 25, 1);
+var gVidAged = new CleanRule
+{
+    Id = gVid.Id, Tier = gVid.Tier, MinAgeHours = 48,
+    Targets = gVid.Targets, SkipIfProcessRunning = gVid.SkipIfProcessRunning,
+};
+var scanVidAged = new Scanner(safety171, extraRoots: extras171).ScanRule(gVidAged);
+Check("vidroot-age-gate", !scanVidAged.Files.Any(f => f.Path.EndsWith("young.png")) && scanVidAged.Skips.TooYoung >= 1
+    && scanVidAged.Files.Count == 2, $"n={scanVidAged.Files.Count}");
+// 去重钉死：Tree(Video) 与 Tree(Video\Group) 交叠时，Group 里的文件只计一次
+var dupRule = new CleanRule
+{
+    Id = "t.dup", Tier = Tier.Two, MinAgeHours = 0,
+    Targets =
+    {
+        new RuleTarget { Root = @"%USERPROFILE%\Documents", Sub = @"Tencent Files\*\Video", Mode = TargetMode.Tree },
+        new RuleTarget { Root = @"%USERPROFILE%\Documents", Sub = @"Tencent Files\*\Video\Group", Mode = TargetMode.Tree },
+    }
+};
+var dupBase = Path.Combine(fx, "x171", "user", "Documents");
+XFile(dupBase, @"Tencent Files\999\Video\Group\only.mp4", 31, 96);
+XFile(dupBase, @"Tencent Files\999\Video\root.mp4", 32, 96);
+var scanDup = new Scanner(safety171).ScanRule(dupRule);
+Check("vidroot-dedup-overlap", scanDup.Files.Count == 2 && scanDup.Files.Sum(f => f.Size) == 63,
+    $"n={scanDup.Files.Count}");
+
+// ============ 25. v0.3.18.0：QQ/微信专项大改（用户真实结构夹具） ============
+Console.WriteLine("[v0.3.18.0 QQWeChatRework]");
+Check("qqwx-distribution", rules.Count == 262 // v0.3.21.0 改判：252 → 261、102/92/58 → 103/93/65（结构补齐增 9 条）；v0.3.26.0 改判：261 → 262、t3 65 → 66（wal 报告增 1 条，非专清族）
+    && rules.Count(r => r.Tier == Tier.One) == 103
+    && rules.Count(r => r.Tier == Tier.Two) == 93
+    && rules.Count(r => r.Tier == Tier.Three) == 66,
+    $"n={rules.Count}");
+Check("qqwx-old-ids-gone", rules.All(r => r.Id != "qq.media" && r.Id != "wechat.media"));
+var qFilesR = rules.First(r => r.Id == "qq.files");
+var qBackR = rules.First(r => r.Id == "qq.msgbackup");
+var qDbR = rules.First(r => r.Id == "qq.databases");
+Check("qqwx-reports-shape", qFilesR.Tier == Tier.Three && qFilesR.Special == "qq-files-report" && qFilesR.Targets.Count == 0 && !qFilesR.DefaultChecked
+    && qBackR.Tier == Tier.Three && qBackR.Special == "qq-msgbackup-report" && qBackR.Targets.Count == 0
+    && qDbR.Tier == Tier.Three && qDbR.Special == "qq-databases-report" && qDbR.Targets.Count == 0
+    && ExtraRoots.QqReportSpecials.Length == 9); // v0.3.21.0 改判：NT 四项＋经典语音五项同归 Tencent Files 锚族，4 → 9
+// 新报告项与数据根同族：数据库总览反查也应看到整族（替代根互享的根）
+Check("qqwx-family-from-report", ExtraRoots.FamilyOf("qq.databases", rules)
+    .Contains("qq.group.videos", StringComparer.OrdinalIgnoreCase)
+    && ExtraRoots.FamilyOf("qq.databases", rules).Contains("qq.files", StringComparer.OrdinalIgnoreCase));
+// 账号归属纯函数：通配段取值、无通配为空、深度对不上为空
+{
+    var aRoot = Path.Combine("base", "Documents");
+    var aDir = Path.Combine(aRoot, "Tencent Files", "111", "Image", "Group");
+    Check("account-segment", Scanner.AccountSegment(aRoot, @"Tencent Files\*\Image\Group", aDir) == "111"
+        && Scanner.AccountSegment(aRoot, @"Tencent Files\Cache", aDir) == ""
+        && Scanner.AccountSegment(aRoot, @"Tencent Files\*\Image", aDir) == ""
+        && Scanner.AccountSegment(aRoot, "", aDir) == "");
+}
+// ---- 真机结构夹具（用户 2026-12-08 实测形态，双账号）：Image 多子夹、
+// Video 根平铺、账号根 *.db 在场、FileRecv/MsgBackup 在场。断言各新卡
+// 命中不串界、账号归属正确、.db 零删除入口 ----
+var env25 = new Dictionary<string, string>(env17, StringComparer.OrdinalIgnoreCase)
+    { ["USERPROFILE"] = Path.Combine(fx, "x25", "user") };
+var safety25 = new PathSafety(env25);
+var docBase25 = Path.Combine(fx, "x25", "user", "Documents");
+XFile(docBase25, @"Tencent Files\111\Image\Group\g1.jpg", 100, 96);
+XFile(docBase25, @"Tencent Files\111\Image\Group2\g2.jpg", 90, 96);
+XFile(docBase25, @"Tencent Files\111\Image\loose.jpg", 80, 96);          // 根直属散图 → 群图片
+XFile(docBase25, @"Tencent Files\111\Image\stray.db", 999, 96);         // 根直属 .db 探针：必须被排除通配挡下
+XFile(docBase25, @"Tencent Files\111\Image\C2C\p1.jpg", 70, 24 * 200);  // 私聊图（老，验三档过滤）
+XFile(docBase25, @"Tencent Files\111\Image\Thumbnails\t1.jpg", 10, 96);
+XFile(docBase25, @"Tencent Files\111\Image\PicFileThumbnails\t2.jpg", 9, 96);
+XFile(docBase25, @"Tencent Files\111\Video\vroot.mp4", 60, 96);         // Video 根平铺 → 群视频
+XFile(docBase25, @"Tencent Files\111\Video\strayv.db", 888, 96);        // Video 根 .db 探针
+XFile(docBase25, @"Tencent Files\111\Video\Group\gv.mp4", 50, 96);
+XFile(docBase25, @"Tencent Files\111\Video\C2C\cv.mp4", 40, 96);        // 私聊视频
+XFile(docBase25, @"Tencent Files\111\FileRecv\doc.pdf", 30, 96);
+XFile(docBase25, @"Tencent Files\111\MsgBackup\b1\bak.dat", 20, 96);
+XFile(docBase25, @"Tencent Files\111\Msg3.0.db", 777, 96);              // 聊天数据库本体探针
+XFile(docBase25, @"Tencent Files\111\Cache\c1.tmp", 5, 96);
+XFile(docBase25, @"Tencent Files\222\Image\Group\bg.jpg", 55, 96);
+XFile(docBase25, @"Tencent Files\222\Image\C2C\bp.jpg", 45, 1);         // 私聊图（新，三档过滤应留下）
+XFile(docBase25, @"Tencent Files\222\Video\C2C\bv.mp4", 35, 96);
+var scanner25 = new Scanner(safety25);
+ItemScanResult Scan25(string id) => scanner25.ScanRule(rules.First(r => r.Id == id));
+var sGImg = Scan25("qq.group.images");
+Check("qqwx-group-images-hits", sGImg.Files.Count == 4
+    && sGImg.Files.Sum(f => f.Size) == 325
+    && sGImg.Files.Where(f => f.Account == "111").Sum(f => f.Size) == 270
+    && sGImg.Files.Where(f => f.Account == "222").Sum(f => f.Size) == 55,
+    $"n={sGImg.Files.Count} sum={sGImg.Files.Sum(f => f.Size)}");
+Check("qqwx-group-images-no-stray", !sGImg.Files.Any(f => f.Path.EndsWith(".db"))
+    && !sGImg.Files.Any(f => f.Path.Contains("C2C")) && !sGImg.Files.Any(f => f.Path.Contains("Thumbnails")));
+var sCImg = Scan25("qq.chat.images");
+Check("qqwx-chat-images-hits", sCImg.Files.Count == 2
+    && sCImg.Files.Where(f => f.Account == "111").Sum(f => f.Size) == 70
+    && sCImg.Files.Where(f => f.Account == "222").Sum(f => f.Size) == 45,
+    $"n={sCImg.Files.Count}");
+// 三档模式在私聊图上同口径：仅删 30 天前 → 只剩老图 p1.jpg
+var age30CImg = ShaderCache.Filter(sCImg.Files, ShaderCache.Mode.Age30, null, DateTime.UtcNow);
+Check("qqwx-chat-images-age30", age30CImg.Count == 1 && age30CImg[0].Path.EndsWith("p1.jpg"));
+var sCVid = Scan25("qq.chat.videos");
+Check("qqwx-chat-videos-hits", sCVid.Files.Count == 2
+    && sCVid.Files.Where(f => f.Account == "111").Sum(f => f.Size) == 40
+    && sCVid.Files.Where(f => f.Account == "222").Sum(f => f.Size) == 35,
+    $"n={sCVid.Files.Count}");
+var sGVid = Scan25("qq.group.videos");
+Check("qqwx-group-videos-hits", sGVid.Files.Count == 2 && sGVid.Files.Sum(f => f.Size) == 110
+    && !sGVid.Files.Any(f => f.Path.EndsWith(".db")) && !sGVid.Files.Any(f => f.Path.Contains("C2C")),
+    $"n={sGVid.Files.Count}");
+var sThumb = Scan25("qq.thumbnails");
+Check("qqwx-thumbnails-hits", sThumb.Files.Count == 2 && sThumb.Files.Sum(f => f.Size) == 19
+    && sThumb.Files.All(f => f.Account == "111"), $"n={sThumb.Files.Count}");
+// .db 零删除入口（红线总验）：全部可清 QQ 规则扫一遍，任何 .db 不许出现
+var allDeletable25 = new[] { "qq.cache", "qq.chat.images", "qq.chat.videos", "qq.thumbnails", "qq.group.images", "qq.group.videos" }
+    .SelectMany(id => Scan25(id).Files).ToList();
+Check("qqwx-db-never-deletable", allDeletable25.Count > 0 && !allDeletable25.Any(f => f.Path.EndsWith(".db", StringComparison.OrdinalIgnoreCase)),
+    $"n={allDeletable25.Count}");
+// 报告三兄弟经通用扫描器零命中（Special 跳过＝永不进 Files）
+Check("qqwx-reports-scanner-empty", Scan25("qq.files").Files.Count == 0
+    && Scan25("qq.msgbackup").Files.Count == 0 && Scan25("qq.databases").Files.Count == 0
+    && Scan25("qq.group.files").Files.Count == 0);
+
+// ============ 26. v0.3.19.0：QQ/微信专清独立成页（判族与分区名单） ============
+// 切割的命门在引擎名单：IsFamily 决定首页扫不扫、专清页扫哪些（宿主
+// ScanSetAsync 按它分流）；分区名单决定卡片落哪一区。名单错一条，
+// 首页就漏切割或专清页凭空多/少一项——这里逐条钉死。
+Console.WriteLine("[v0.3.19.0 ChatDataFamily]");
+Check("chatfam-prefix", ChatDataFamily.IsFamily("qq.cache") && ChatDataFamily.IsFamily("wechat.radium")
+    && ChatDataFamily.IsFamily("QQ.Cache"));
+// 腾讯系其他产品不许误伤进族（它们留在首页照常清理）：企业微信/QQ音乐/
+// QQ浏览器/QQ影音/电脑管家/WeGame/腾讯会议
+Check("chatfam-no-collateral", new[] { "social.wxwork", "media.qqmusic", "browser.qq.cache",
+        "media.tencentvideo.cache", "app.qqpcmgr.hotfix", "game.wegame.cache",
+        "social.wemeet.logs", "social.wemeet.recordings.report" }
+    .All(id => !ChatDataFamily.IsFamily(id)));
+// 分区完整性：现行规则里每个族成员恰好落一个分区；名单无交叠、无虚指
+var famIds26 = rules.Where(r => ChatDataFamily.IsFamily(r.Id)).Select(r => r.Id).ToList();
+var parts26 = new[] { ChatDataFamily.QqCleanIds, ChatDataFamily.QqReportIds, ChatDataFamily.WechatCleanIds, ChatDataFamily.WechatReportIds };
+Check("chatfam-partition-complete", famIds26.Count == 24
+    && famIds26.All(id => parts26.Count(p => p.Contains(id, StringComparer.OrdinalIgnoreCase)) == 1)
+    && parts26.SelectMany(p => p).All(id => rules.Any(r => r.Id == id))
+    && ChatDataFamily.AllIds.Length == 24,
+    $"fam={famIds26.Count}"); // v0.3.21.0 改判：族成员 15 → 24（QQ NT 7 项＋微信迁移/备份 2 项）
+// 报告名单全是三档（只报告的身份不许漂移成可清）
+Check("chatfam-reports-are-tier3", ChatDataFamily.QqReportIds.Concat(ChatDataFamily.WechatReportIds)
+    .All(id => rules.First(r => r.Id == id).Tier == Tier.Three));
+// 可清名单不许混三档（勾选清理的来源必须全是可清档）
+Check("chatfam-clean-no-tier3", ChatDataFamily.QqCleanIds.Concat(ChatDataFamily.WechatCleanIds)
+    .All(id => rules.First(r => r.Id == id).Tier != Tier.Three));
+
+// ============ 27. v0.3.19.1：默认位置零替代根必命中（用户 13:03 追加核验） ============
+// 口径：QQ/微信数据在默认位置（%USERPROFILE%\Documents 下，从没挪过盘）
+// 的用户，专清页不加任何根也必须能扫——替代根只是叠加。引擎 ScanTarget
+// 恒把默认目标对放第一位、替代根对随后追加；本节用显式空替代根字典的
+// 扫描器＋现行真规则＋默认结构夹具把这条钉死（第 25 节 QQ 侧已隐含验
+// 过，本节显式立名并补微信侧）。报告三兄弟的默认根在宿主 QqDataRoots
+// 里同口径（默认 Documents\Tencent Files 居首），其形状已由第 25 节
+// qqwx-reports-shape 与契约比对 45 的源码钉子共同把守。
+Console.WriteLine("[v0.3.19.1 DefaultLocationZeroRoots]");
+var emptyExtras27 = new Dictionary<string, IReadOnlyList<string>>();
+var scanner27 = new Scanner(safety25, extraRoots: emptyExtras27);
+ItemScanResult Scan27(string id) => scanner27.ScanRule(rules.First(r => r.Id == id));
+// QQ 侧（复用第 25 节默认结构夹具，数值与第 25 节同源同值）
+var dGImg = Scan27("qq.group.images");
+Check("chatdef-zero-roots-qq-group-images", dGImg.Files.Count == 4 && dGImg.Files.Sum(f => f.Size) == 325
+    && !dGImg.NoTargetDirFound, $"n={dGImg.Files.Count}");
+var dCVid = Scan27("qq.chat.videos");
+Check("chatdef-zero-roots-qq-chat-videos", dCVid.Files.Count == 2 && dCVid.Files.Sum(f => f.Size) == 75
+    && !dCVid.NoTargetDirFound, $"n={dCVid.Files.Count}");
+// 微信侧默认结构夹具（一代 WeChat Files＋二代 xwechat_files 并存）
+var prof27 = Path.Combine(fx, "x25", "user");
+XFile(prof27, @"Documents\WeChat Files\wxid_a\FileStorage\Image\wi.jpg", 100, 96);
+XFile(prof27, @"Documents\WeChat Files\wxid_a\FileStorage\Video\wv.mp4", 200, 96);
+XFile(prof27, @"Documents\WeChat Files\wxid_a\FileStorage\Cache\wc.tmp", 50, 96);
+XFile(prof27, @"Documents\WeChat Files\wxid_a\FileStorage\File\wf.pdf", 70, 96);
+XFile(prof27, @"xwechat_files\wxid_a\msg\attach\wa.jpg", 30, 96);
+XFile(prof27, @"xwechat_files\wxid_a\msg\video\wv2.mp4", 40, 96);
+XFile(prof27, @"xwechat_files\wxid_a\cache\xc.tmp", 60, 96);
+var dWImg = Scan27("wechat.chat.images");
+Check("chatdef-zero-roots-wechat-images", dWImg.Files.Count == 2 && dWImg.Files.Sum(f => f.Size) == 130
+    && dWImg.Files.All(f => f.Account == "wxid_a") && !dWImg.NoTargetDirFound, $"n={dWImg.Files.Count}");
+var dWVid = Scan27("wechat.chat.videos");
+Check("chatdef-zero-roots-wechat-videos", dWVid.Files.Count == 2 && dWVid.Files.Sum(f => f.Size) == 240
+    && !dWVid.NoTargetDirFound, $"n={dWVid.Files.Count}");
+var dWCache = Scan27("wechat.cache");
+Check("chatdef-zero-roots-wechat-cache", dWCache.Files.Count == 2 && dWCache.Files.Sum(f => f.Size) == 110
+    && !dWCache.NoTargetDirFound, $"n={dWCache.Files.Count}");
+var dWFiles = Scan27("wechat.files");
+Check("chatdef-zero-roots-wechat-files", dWFiles.Files.Count == 1 && dWFiles.Files.Sum(f => f.Size) == 70
+    && !dWFiles.NoTargetDirFound, $"n={dWFiles.Files.Count}");
+
+// ============ 28. v0.3.19.1：扫描进度 tick 契约（百分比口径的引擎底座） ============
+// 百分比＝扫描单元（目标）完成度：tick 报（已完成目标数, 目标总数,
+// 已发现文件数），宿主 ScanUnitProgress 据此折算。钉三件：①每完成一个
+// 目标必报且终值 done==total；②文件数单调不减；③单个大目标内部每
+// 4096 个文件补报一次（80 万文件量级下百分比不能冻在一个目标上）。
+Console.WriteLine("[v0.3.19.1 ScanTick]");
+var ticks28 = new List<(int Done, int Total, long Found)>();
+var scanner28 = new Scanner(safety25, tick: (d, t, f) => ticks28.Add((d, t, f)));
+var tickRule28 = rules.First(r => r.Id == "qq.group.images");
+var tickRes28 = scanner28.ScanRule(tickRule28);
+Check("tick-per-target", ticks28.Count >= tickRule28.Targets.Count
+    && ticks28[^1].Done == tickRule28.Targets.Count && ticks28[^1].Total == tickRule28.Targets.Count
+    && tickRes28.Files.Count == 4, $"ticks={ticks28.Count}");
+Check("tick-files-monotonic", ticks28.Zip(ticks28.Skip(1), (a, b) => b.Found >= a.Found).All(x => x)
+    && ticks28[^1].Found == 4, $"last={ticks28[^1].Found}");
+// 大目标内部补报：单目标 4500 个文件 → 至少一条 4096 整数倍的途中 tick
+var bigBase28 = Path.Combine(fx, "x28", "user");
+for (int i = 0; i < 4500; i++) XFile(bigBase28, $@"bigtree\f{i}.bin", 1, 96);
+var env28 = new Dictionary<string, string>(env17, StringComparer.OrdinalIgnoreCase)
+    { ["USERPROFILE"] = bigBase28 };
+var ticksBig = new List<(int Done, int Total, long Found)>();
+var bigRule28 = new CleanRule
+{
+    Id = "t.bigtree", Tier = Tier.One, MinAgeHours = 0,
+    Targets = { new RuleTarget { Root = "%USERPROFILE%", Sub = "bigtree", Mode = TargetMode.Tree } }
+};
+var bigRes28 = new Scanner(new PathSafety(env28), tick: (d, t, f) => ticksBig.Add((d, t, f))).ScanRule(bigRule28);
+Check("tick-mid-target", bigRes28.Files.Count == 4500
+    && ticksBig.Any(t => t.Done == 0 && t.Found == 4096)
+    && ticksBig[^1].Done == 1 && ticksBig[^1].Total == 1 && ticksBig[^1].Found == 4500,
+    $"ticks={ticksBig.Count}");
+
+// ============ 29. v0.3.21.0 结构补齐：微信多层展开＋QQ NT 落点 ============
+// 微信零命中的根因（用户真机 2026-12-08）：加的根（如 D:\WeChat Files）与真实
+// 落点隔着 xwechat_files\<账号> 或 WeChat Files\<账号> 一层，旧展开
+// （余段直拼）拼不上。本节以用户真机结构建夹具：外层根 / 层 / 账号夹
+// 三种加法都必须命中，账号名取真实账号夹名；默认位置零加根不回归。
+// QQ NT 夹具按公开实测调研（四源互证）：nt_qq 长在经典账号夹内，
+// nt_data 按月分夹；nt_db 的 *.db 零删除入口（规则本身三档零目标）。
+Console.WriteLine("[v0.3.21.0 StructureCompletion]");
+
+// ---- 新规则形状与归属 ----
+var ntImg = rules.First(r => r.Id == "qq.nt.images");
+var ntVid = rules.First(r => r.Id == "qq.nt.videos");
+Check("nt-clean-shape", ntImg.Tier == Tier.One && ntImg.DefaultChecked && string.IsNullOrEmpty(ntImg.Special)
+    && ntImg.Targets.Count == 1 && ntImg.Targets[0].Sub == @"Tencent Files\*\nt_qq\nt_data\Pic"
+    && ntVid.Tier == Tier.Two && !ntVid.DefaultChecked && string.IsNullOrEmpty(ntVid.Special)
+    && ntVid.Targets.Count == 1 && ntVid.Targets[0].Sub == @"Tencent Files\*\nt_qq\nt_data\Video"
+    && ShaderCache.IsShaderRule("qq.nt.images") && ShaderCache.IsShaderRule("qq.nt.videos"));
+Check("nt-report-shape", new[] { "qq.nt.files", "qq.nt.voices", "qq.nt.emoji", "qq.nt.databases", "qq.audio" }
+        .All(id => { var r = rules.First(x => x.Id == id); return r.Tier == Tier.Three && r.Special != null && r.Targets.Count == 0; })
+    && ExtraRoots.QqReportSpecials.Length == 9
+    && new[] { "qq-nt-files-report", "qq-nt-voices-report", "qq-nt-emoji-report", "qq-nt-databases-report", "qq-audio-report" }
+        .All(s => ExtraRoots.QqReportSpecials.Contains(s))
+    && ChatDataFamily.QqReportIds.Contains("qq.nt.databases") && ChatDataFamily.QqReportIds.Contains("qq.audio")
+    && ChatDataFamily.QqCleanIds.Contains("qq.nt.images") && ChatDataFamily.QqCleanIds.Contains("qq.nt.videos"));
+Check("wx-report-shape", new[] { "wechat.migrate", "wechat.backup" }
+        .All(id => { var r = rules.First(x => x.Id == id); return r.Tier == Tier.Three && r.Special != null && r.Targets.Count == 0; })
+    && ExtraRoots.WechatReportSpecials.Length == 2
+    && ExtraRoots.WechatReportSpecials.Contains("wechat-migrate-report")
+    && ExtraRoots.WechatReportSpecials.Contains("wechat-backup-report")
+    && ChatDataFamily.WechatReportIds.Contains("wechat.migrate") && ChatDataFamily.WechatReportIds.Contains("wechat.backup")
+    && ExtraRoots.FamilyOf("wechat.migrate", rules).Contains("wechat.chat.images")
+    && ExtraRoots.FamilyOf("wechat.backup", rules).Contains("wechat.files"));
+// NT 数据库零删除入口的引擎面：三档＋零目标（Cleaner 不可能拿到文件）
+Check("nt-db-no-delete-entry", rules.First(r => r.Id == "qq.nt.databases").Targets.Count == 0
+    && !ChatDataFamily.QqCleanIds.Contains("qq.nt.databases"));
+
+// ---- 展开候选纯函数 ----
+// 真实语义（ExtraRoots.ExpansionSubs）：[余段, 完整 Sub, 余段去掉打头
+// 通配段（AccountSelf=true，账号夹本身加法）]，去重后成列。
+var wxImgT = rules.First(r => r.Id == "wechat.chat.images").Targets.First(t => t.Sub.Contains("xwechat_files"));
+var wxCands = ExtraRoots.ExpansionSubs(wxImgT);
+Check("expand-candidates-xwechat", wxCands.Count == 3
+    && wxCands[0].Sub == @"*\msg\attach" && !wxCands[0].AccountSelf
+    && wxCands[1].Sub == @"xwechat_files\*\msg\attach" && !wxCands[1].AccountSelf
+    && wxCands[2].Sub == @"msg\attach" && wxCands[2].AccountSelf,
+    string.Join(";", wxCands.Select(c => c.Sub)));
+var qqGrpT = rules.First(r => r.Id == "qq.group.images").Targets[0];
+var qqCands = ExtraRoots.ExpansionSubs(qqGrpT);
+Check("expand-candidates-qq", qqCands.Count == 3
+    && qqCands[0].Sub == @"*\Image\Group" && !qqCands[0].AccountSelf
+    && qqCands[1].Sub == @"Tencent Files\*\Image\Group" && !qqCands[1].AccountSelf
+    && qqCands[2].Sub == @"Image\Group" && qqCands[2].AccountSelf,
+    string.Join(";", qqCands.Select(c => c.Sub)));
+
+// ---- 微信双代结构夹具（照用户真机报告建） ----
+var wxProfile29 = Path.Combine(fx, "x29", "profile");
+var wxOuter = Path.Combine(fx, "x29", "WxRoot");            // 外层根（用户实际加法）
+var wxLayer = Path.Combine(wxOuter, "xwechat_files");     // 层
+var wxAcct = Path.Combine(wxLayer, "wxid_test_9f3a");     // 账号夹
+XFile(wxAcct, @"msg\attach\2026-11\pic.jpg", 100, 96);
+XFile(wxAcct, @"msg\video\2026-11\clip.mp4", 200, 96);
+XFile(wxAcct, @"msg\file\2026-11\doc.pdf", 300, 96);
+XFile(wxAcct, @"msg\migrate\File\2026-10\mig.bin", 400, 96);
+XFile(wxOuter, @"xwechat_files\Backup\wxid_test_9f3a\files\1\bak.bin", 500, 96);
+var wxOldAcct = Path.Combine(wxOuter, "WeChat Files", "wxid_old_88");
+XFile(wxOldAcct, @"FileStorage\Image\2026-11\old.jpg", 150, 96);
+XFile(wxOldAcct, @"FileStorage\File\2026-11\old.pdf", 250, 96);
+// 默认位置（零加根）：%USERPROFILE%\xwechat_files\<账号>\msg\attach
+XFile(wxProfile29, @"xwechat_files\wxid_home_1\msg\attach\2026-12\home.jpg", 60, 96);
+
+var safetyWx29 = new PathSafety(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    ["USERPROFILE"] = wxProfile29,
+    ["TEMP"] = Path.Combine(fx, "x29", "temp"),
+    ["LocalAppData"] = Path.Combine(fx, "x29", "local"),
+    ["SystemRoot"] = Path.Combine(fx, "x29", "win"),
+});
+CleanRule WxRule29(string id)
+{
+    var src = rules.First(r => r.Id == id);
+    return new CleanRule { Id = src.Id, Tier = src.Tier, MinAgeHours = src.MinAgeHours, Targets = src.Targets.ToList() };
+}
+// 带根扫描专用 env：默认位置指向空目录——扫描对恒含默认一对，不隔离
+// 的话默认位置的夹具文件会漏进带根扫描的结果里，计数就串了。
+var safetyWxEmpty29 = new PathSafety(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    ["USERPROFILE"] = Path.Combine(fx, "x29", "emptyprofile"),
+    ["TEMP"] = Path.Combine(fx, "x29", "temp"),
+    ["LocalAppData"] = Path.Combine(fx, "x29", "local"),
+    ["SystemRoot"] = Path.Combine(fx, "x29", "win"),
+});
+ItemScanResult WxScan29(string id, params string[] roots)
+{
+    // 替代根走 Scanner 构造器的 extraRoots 字典（按规则 id 挂），与宿主同口径
+    var sc = roots.Length > 0
+        ? new Scanner(safetyWxEmpty29, extraRoots: new Dictionary<string, IReadOnlyList<string>> { [id] = roots })
+        : new Scanner(safetyWx29);
+    return sc.ScanRule(WxRule29(id));
+}
+
+// 外层根加法：新代 attach/video/接收文件与老代图片/接收文件都命中
+// （chat.images 一条规则两代目标同扫：100 新代＋150 老代）
+var wxOuterScan = WxScan29("wechat.chat.images", wxOuter);
+Check("wx-outer-images-hit", wxOuterScan.Files.Count == 2 && wxOuterScan.TotalSize == 250
+    && wxOuterScan.Files.Any(f => f.Size == 100 && f.Account == "wxid_test_9f3a")
+    && wxOuterScan.Files.Any(f => f.Size == 150 && f.Account == "wxid_old_88"),
+    $"n={wxOuterScan.Files.Count} b={wxOuterScan.TotalSize}");
+var wxOuterVideo = WxScan29("wechat.chat.videos", wxOuter);
+Check("wx-outer-videos-hit", wxOuterVideo.Files.Count == 1 && wxOuterVideo.TotalSize == 200, $"n={wxOuterVideo.Files.Count}");
+var wxOuterFiles = WxScan29("wechat.files", wxOuter);
+Check("wx-outer-files-hit-both-gens", wxOuterFiles.Files.Count == 2 && wxOuterFiles.TotalSize == 550
+    && wxOuterFiles.Files.Any(f => f.Account == "wxid_test_9f3a") && wxOuterFiles.Files.Any(f => f.Account == "wxid_old_88"),
+    $"n={wxOuterFiles.Files.Count} b={wxOuterFiles.TotalSize}");
+// 层加法与账号夹加法同样命中，账号名恒为真实账号夹名
+var wxLayerScan = WxScan29("wechat.chat.images", wxLayer);
+Check("wx-layer-images-hit", wxLayerScan.Files.Count == 1 && wxLayerScan.Files[0].Account == "wxid_test_9f3a", $"n={wxLayerScan.Files.Count}");
+var wxAcctScan = WxScan29("wechat.chat.images", wxAcct);
+Check("wx-account-images-hit", wxAcctScan.Files.Count == 1 && wxAcctScan.Files[0].Account == "wxid_test_9f3a", $"n={wxAcctScan.Files.Count}");
+// 经典目标在账号夹加法下同样命中（FileStorage 落点）
+var wxAcctOld = WxScan29("wechat.files", wxOldAcct);
+Check("wx-account-old-files-hit", wxAcctOld.Files.Count == 1 && wxAcctOld.TotalSize == 250
+    && wxAcctOld.Files[0].Account == "wxid_old_88", $"n={wxAcctOld.Files.Count}");
+// 默认位置零加根不回归
+var wxDefScan = WxScan29("wechat.chat.images");
+Check("wx-default-noroot-hit", wxDefScan.Files.Count == 1 && wxDefScan.TotalSize == 60
+    && wxDefScan.Files[0].Account == "wxid_home_1", $"n={wxDefScan.Files.Count}");
+
+// ---- QQ NT 结构夹具（经典账号夹内 nt_qq） ----
+var qqDocs29 = Path.Combine(fx, "x29", "qqdocs");
+var qqAcct29 = Path.Combine(qqDocs29, "Tencent Files", "555666");
+XFile(qqAcct29, @"nt_qq\nt_data\Pic\2026-11\Ori\a.jpg", 1000, 96);
+XFile(qqAcct29, @"nt_qq\nt_data\Pic\2026-11\Thumb\b.jpg", 500, 96);
+XFile(qqAcct29, @"nt_qq\nt_data\Video\2026-11\cover.jpg", 300, 96);
+XFile(qqAcct29, @"nt_qq\nt_db\nt_msg.db", 9999, 96);   // 数据库本体：任何可清规则都不许碰到
+XFile(qqAcct29, @"Audio\voice.amr", 700, 96);          // 经典语音：仅报告，不许进可清集
+var safetyQq29 = new PathSafety(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    ["USERPROFILE"] = Path.Combine(fx, "x29", "qqprofile"),
+    ["TEMP"] = Path.Combine(fx, "x29", "temp"),
+    ["LocalAppData"] = Path.Combine(fx, "x29", "local"),
+    ["SystemRoot"] = Path.Combine(fx, "x29", "win"),
+});
+var scannerQq29 = new Scanner(safetyQq29);
+RuleTarget CopyT29(RuleTarget t, string root) => new()
+{
+    Root = root, Sub = t.Sub, Mode = t.Mode, FilePattern = t.FilePattern,
+    ExcludeFilePattern = t.ExcludeFilePattern, MinAgeHours = t.MinAgeHours,
+    KeepNewest = t.KeepNewest, KeepNewestDirs = t.KeepNewestDirs,
+};
+ItemScanResult QqScan29(string id)
+{
+    var src = rules.First(r => r.Id == id);
+    // 目标深拷贝后改根：不许动加载器共享的规则对象（后面的全覆盖
+    // fixture 还要用原规则）；根改到夹具文档根（绝对路径直通 Expand）
+    var clone = new CleanRule
+    {
+        Id = src.Id, Tier = src.Tier, MinAgeHours = src.MinAgeHours,
+        Targets = src.Targets.Select(t => CopyT29(t, qqDocs29)).ToList(),
+    };
+    return scannerQq29.ScanRule(clone);
+}
+var ntImgScan = QqScan29("qq.nt.images");
+Check("nt-images-hit", ntImgScan.Files.Count == 2 && ntImgScan.TotalSize == 1500
+    && ntImgScan.Files.All(f => f.Account == "555666"), $"n={ntImgScan.Files.Count} b={ntImgScan.TotalSize}");
+var ntVidScan = QqScan29("qq.nt.videos");
+Check("nt-videos-hit", ntVidScan.Files.Count == 1 && ntVidScan.TotalSize == 300
+    && !ntVidScan.Files.Any(f => f.Path.EndsWith(".db")), $"n={ntVidScan.Files.Count}");
+// 全可清规则横扫：nt_db 的 .db 与 Audio 语音永不出现在任何可清集里
+var ntSweepClean = ChatDataFamily.QqCleanIds.Concat(ChatDataFamily.WechatCleanIds)
+    .Select(id => rules.First(r => r.Id == id))
+    .Where(r => string.IsNullOrEmpty(r.Special))
+    .SelectMany(r =>
+    {
+        var clone = new CleanRule
+        {
+            Id = r.Id, Tier = r.Tier, MinAgeHours = r.MinAgeHours,
+            Targets = r.Targets.Select(t => CopyT29(t, qqDocs29)).ToList(),
+        };
+        return scannerQq29.ScanRule(clone).Files;
+    }).ToList();
+Check("nt-db-voice-never-cleanable", ntSweepClean.All(f => !f.Path.EndsWith(".db") && !f.Path.EndsWith(".amr")),
+    $"hits={ntSweepClean.Count(f => f.Path.EndsWith(".db") || f.Path.EndsWith(".amr"))}");
+
+// ============ 10. 规则全覆盖 fixture（2026-12-07 验证基建） ============
+// 217 条规则逐条造夹具（每条规则独立夹具根，互不串扰）：正例一遍——够老
+// 的文件必命中，Tree 下钻、FilesOnly 不下钻、ChildDirs 整目录命中、
+// KeepNewest/KeepNewestDirs 保留份数按语义验；反例一遍——太新、黑名单
+// 文件名（Login Data）、office6\backup 与 OfflineCache 名字陷阱、符号
+// 链接逃逸、通配不匹配，整条规则必须零文件命中。Special 规则扫描器按
+// 设计跳过（宿主 switch 分发到专用处理器），这里只断言跳过成立。
+Console.WriteLine("[RuleCoverageFixture]");
+var rfx = Path.Combine(Path.GetTempPath(), "cleaner-rules-" + Guid.NewGuid().ToString("N")[..8]);
+Directory.CreateDirectory(rfx);
+Dictionary<string, string> RuleEnv(string baseDir) => new(StringComparer.OrdinalIgnoreCase)
+{
+    ["TEMP"] = Path.Combine(baseDir, "temp"),
+    ["LocalAppData"] = Path.Combine(baseDir, "local"),
+    ["AppData"] = Path.Combine(baseDir, "roaming"),
+    ["SystemRoot"] = Path.Combine(baseDir, "win"),
+    ["SystemDrive"] = Path.Combine(baseDir, "sysdrive"),
+    ["ProgramData"] = Path.Combine(baseDir, "programdata"),
+    ["ProgramFiles"] = Path.Combine(baseDir, "pf"),
+    ["ProgramFiles(x86)"] = Path.Combine(baseDir, "pfx86"),
+    ["USERPROFILE"] = Path.Combine(baseDir, "user"),
+    ["Steam"] = Path.Combine(baseDir, "steam"),
+};
+string SampleName(string pattern) => string.IsNullOrEmpty(pattern) ? "payload.bin" : pattern.Replace("*", "sample").Replace("?", "x");
+string FixtureDir(PathSafety safety, RuleTarget t)
+{
+    var dir = safety.Expand(t.Root)!;
+    if (!string.IsNullOrWhiteSpace(t.Sub))
+        foreach (var seg in t.Sub.Split('\\', StringSplitOptions.RemoveEmptyEntries))
+            dir = Path.Combine(dir, seg.Replace("*", "SampleSeg").Replace("?", "x"));
+    return dir;
+}
+string MakeRFile(string dir, string name, double ageHours)
+{
+    Directory.CreateDirectory(dir);
+    var p = Path.Combine(dir, name);
+    File.WriteAllBytes(p, new byte[16]);
+    File.SetLastWriteTimeUtc(p, DateTime.UtcNow.AddHours(-ageHours));
+    return p;
+}
+static string NormKey(string p) => PathSafety.Normalize(p);
+
+int fixtureCovered = 0;
+foreach (var rule in rules)
+{
+    fixtureCovered++;
+    var problems = new List<string>();
+    var tag = rule.Id.Replace('.', '_');
+    if (!string.IsNullOrEmpty(rule.Special))
+    {
+        var sr = new Scanner(new PathSafety(RuleEnv(Path.Combine(rfx, tag)))).ScanRule(rule);
+        if (sr.Files.Count != 0 || sr.HitDirs.Count != 0) problems.Add("Special 规则未被扫描器跳过");
+        Check($"fixture-{rule.Id}", problems.Count == 0, string.Join("; ", problems));
+        continue;
+    }
+    // ---- 正例 ----
+    var safety1 = new PathSafety(RuleEnv(Path.Combine(rfx, tag)));
+    var rscan1 = new Scanner(safety1);
+    var expectFiles = new List<string>();
+    var expectDirs = new List<string>();
+    var keptFiles = new List<string>();
+    var keptDirs = new List<string>();
+    foreach (var t in rule.Targets)
+    {
+        var dir = FixtureDir(safety1, t);
+        var effAge = t.MinAgeHours ?? rule.MinAgeHours;
+        var oldAge = effAge + 96;
+        if (t.Mode == TargetMode.ChildDirs)
+        {
+            int childCount = t.KeepNewestDirs + 2;
+            for (int i = 0; i < childCount; i++)
+            {
+                var child = Path.Combine(dir, $"child{i}");
+                MakeRFile(child, SampleName(t.FilePattern), oldAge);
+                Directory.SetLastWriteTimeUtc(child, DateTime.UtcNow.AddHours(-((childCount - i) * 10 + effAge)));
+                if (i < childCount - t.KeepNewestDirs) expectDirs.Add(child); else keptDirs.Add(child);
+            }
+        }
+        else if (t.KeepNewest > 0)
+        {
+            int n = t.KeepNewest + 2;
+            for (int i = 0; i < n; i++)
+            {
+                // 份数变体名必须互不相同且仍匹配 FilePattern：* 采样段换编号、
+                // ? 采样位换数字、无通配的固定名在扩展名前插编号
+                var baseName = SampleName(t.FilePattern);
+                string varName;
+                if (baseName.Contains("sample")) varName = baseName.Replace("sample", $"sample{i}");
+                else if (baseName.Contains('x'))
+                {
+                    var idx = baseName.LastIndexOf('x');
+                    varName = baseName[..idx] + i + baseName[(idx + 1)..];
+                }
+                else
+                {
+                    var dot = baseName.LastIndexOf('.');
+                    varName = dot > 0 ? baseName[..dot] + i + baseName[dot..] : baseName + i;
+                }
+                var p = MakeRFile(dir, varName, oldAge + (n - i) * 10);
+                if (i < n - t.KeepNewest) expectFiles.Add(p); else keptFiles.Add(p);
+            }
+        }
+        else
+        {
+            expectFiles.Add(MakeRFile(dir, SampleName(t.FilePattern), oldAge));
+            if (t.Mode == TargetMode.Tree)
+                expectFiles.Add(MakeRFile(Path.Combine(dir, "nested", "deep"), SampleName(t.FilePattern), oldAge));
+        }
+    }
+    var pos = rscan1.ScanRule(rule);
+    var hitSet = new HashSet<string>(pos.Files.Select(f => NormKey(f.Path)), StringComparer.OrdinalIgnoreCase);
+    var hitDirSet = new HashSet<string>(pos.HitDirs.Select(NormKey), StringComparer.OrdinalIgnoreCase);
+    foreach (var p in expectFiles) if (!hitSet.Contains(NormKey(p))) problems.Add($"正例未命中 {p}");
+    foreach (var d in expectDirs) if (!hitDirSet.Contains(NormKey(d))) problems.Add($"正例子目录未命中 {d}");
+    foreach (var p in keptFiles) if (hitSet.Contains(NormKey(p))) problems.Add($"保留文件被命中 {p}");
+    foreach (var d in keptDirs) if (hitDirSet.Contains(NormKey(d))) problems.Add($"保留子目录被命中 {d}");
+    // ---- 反例（独立根，整条规则零文件命中） ----
+    var safety2 = new PathSafety(RuleEnv(Path.Combine(rfx, tag + "-neg")));
+    var rscan2 = new Scanner(safety2);
+    foreach (var t in rule.Targets)
+    {
+        var dir = FixtureDir(safety2, t);
+        var effAge = t.MinAgeHours ?? rule.MinAgeHours;
+        var oldAge = effAge + 96;
+        var host = t.Mode == TargetMode.ChildDirs ? Path.Combine(dir, "negchild") : dir;
+        if (effAge > 0) MakeRFile(host, SampleName(t.FilePattern).Replace("sample", "young"), effAge / 2);
+        MakeRFile(host, "Login Data", oldAge);
+        if (!string.IsNullOrEmpty(t.FilePattern) && t.Mode != TargetMode.ChildDirs)
+            MakeRFile(dir, "zzzqqq.bin", oldAge);
+        if (t.Mode == TargetMode.Tree)
+        {
+            MakeRFile(Path.Combine(dir, "office6", "backup"), "trap.bin", oldAge);
+            MakeRFile(Path.Combine(dir, "OfflineCache"), "trap.bin", oldAge);
+            var outside = Path.Combine(rfx, tag + "-outside");
+            MakeRFile(outside, "secret.bin", oldAge);
+            try { Directory.CreateDirectory(dir); File.CreateSymbolicLink(Path.Combine(dir, "linkdir"), outside); } catch { }
+        }
+        if (t.Mode == TargetMode.FilesOnly)
+            MakeRFile(Path.Combine(dir, "subonly"), SampleName(t.FilePattern), oldAge);
+    }
+    var neg = rscan2.ScanRule(rule);
+    if (neg.Files.Count != 0)
+        problems.Add($"反例漏网 {neg.Files.Count} 个：{string.Join(",", neg.Files.Take(3).Select(f => f.Path))}");
+    if (!rule.Targets.Any(t => t.Mode == TargetMode.ChildDirs) && neg.HitDirs.Count != 0)
+        problems.Add($"反例子目录漏网 {neg.HitDirs.Count} 个");
+    var detail = string.Join("; ", problems);
+    Check($"fixture-{rule.Id}", problems.Count == 0, detail.Length > 400 ? detail[..400] : detail);
+}
+Check("fixture-coverage-count", fixtureCovered == rules.Count, $"covered={fixtureCovered} rules={rules.Count}");
+try { Directory.Delete(rfx, true); } catch { }
+
+// ============ v0.3.23.0 审计修复回归（A4/A5/A6/A7/A8/B1/B2/B13） ============
+Console.WriteLine("[v0.3.23.0 audit fixes]");
+
+// A4a：IsReparse 异常 fail-closed——属性读不到（不存在/无权限）按链接处理
+Check("a4-isreparse-missing-failclosed", Scanner.IsReparse(Path.Combine(fx, "no-such-path-xyz-123")));
+Check("a4-isreparse-normal-false", !Scanner.IsReparse(fx));
+
+// A4b：分析根黑名单闸——黑名单根直接拒收（返回空），正常根照常遍历
+Check("a4-walk-blacklist-root", DirectoryWalker.Walk(@"C:\Windows").Count == 0);
+var a4Skipped = 0;
+var a4Root = Path.Combine(fx, "a4tree");
+MakeFile("a4tree/real/f.bin", 10, 1);
+try { Directory.CreateSymbolicLink(Path.Combine(a4Root, "linkdir"), Path.Combine(a4Root, "real")); } catch { }
+var a4Walked = DirectoryWalker.Walk(a4Root, onSkipped: _ => a4Skipped++);
+Check("a4-walk-normal-root", a4Walked.Any(e => e.FullPath.EndsWith("f.bin")), $"walked={a4Walked.Count}");
+
+// B13：Walk 跳过计数回传——链接子目录被跳过且计入 onSkipped（平台不支持建链时只验不回归）
+if (Directory.Exists(Path.Combine(a4Root, "linkdir")) && File.Exists(Path.Combine(a4Root, "linkdir", "f.bin")))
+    Check("b13-walk-skipped-counted", a4Skipped >= 1 && a4Walked.Count(e => e.FullPath.Contains("linkdir")) == 0,
+        $"skipped={a4Skipped} walked={a4Walked.Count}");
+
+// A5：8.3 短名——签名是「~＋数字」；真长名里的 ~ 不触发；触发后展开失败 fail-closed
+Check("a5-longname-tilde-untouched",
+    PathSafety.ExpandShortName(@"C:\$Windows.~BT\payload.bin") == PathSafety.Normalize(@"C:\$Windows.~BT\payload.bin"));
+var a5Short = PathSafety.ExpandShortName(@"C:\PROGRA~1\x.bin");
+Check("a5-shortname-expansion", OperatingSystem.IsWindows() ? a5Short != null : a5Short == null, $"got={a5Short ?? "<null>"}");
+if (!OperatingSystem.IsWindows())
+    Check("a5-blacklist-shortname-failclosed", PathSafety.IsBlacklisted(@"C:\PROGRA~1\x.bin", out _));
+
+// A6：外置 rules.json 合法域（假环境注入，与生产同码）
+var envA6 = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    ["USERPROFILE"] = @"C:\Users\tester",
+    ["SystemRoot"] = @"C:\Windows",
+    ["ProgramFiles"] = @"C:\Program Files",
+    ["ProgramFiles(x86)"] = @"C:\Program Files (x86)",
+    ["ProgramData"] = @"C:\ProgramData",
+    ["LocalAppData"] = @"C:\Users\tester\AppData\Local",
+    ["AppData"] = @"C:\Users\tester\AppData\Roaming",
+    ["TEMP"] = @"C:\Users\tester\AppData\Local\Temp",
+    ["SystemDrive"] = "C:",
+    ["Steam"] = @"D:\Steam",
+};
+var safetyA6 = new PathSafety(envA6);
+CleanRule A6Rule(string id, string root, string sub = "", string special = "") => RuleLoader.Parse(
+    $"[{{\"Id\":\"{id}\",\"Name\":\"n\",\"Tier\":1,\"Special\":\"{special}\",\"Targets\":[{{\"Root\":\"{root.Replace("\\", "\\\\")}\",\"Sub\":\"{sub.Replace("\\", "\\\\")}\",\"Mode\":\"Tree\"}}]}}]")[0];
+bool A6Kept(CleanRule r) => RuleLoader.FilterExternal(new List<CleanRule> { r }, safetyA6, out _).Count == 1;
+Check("a6-legit-cache-path", A6Kept(A6Rule("ok1", @"%LocalAppData%\Google\Chrome\User Data", "Cache")));
+Check("a6-legit-temp-root", A6Kept(A6Rule("ok2", "%TEMP%"))); // 与内置 temp.user 同口径：TEMP 本身可
+Check("a6-legit-below-shell-folder", A6Kept(A6Rule("ok3", "%USERPROFILE%", @"Documents\SomeApp\Cache")));
+Check("a6-legit-systemroot-sub", A6Kept(A6Rule("ok4", "%SystemRoot%", "Temp")));
+Check("a6-legit-known-special", A6Kept(A6Rule("ok5", @"%LocalAppData%\X", "", "big-logs")));
+Check("a6-reject-profile-root", !A6Kept(A6Rule("bad1", "%USERPROFILE%")));
+Check("a6-reject-shell-folder", !A6Kept(A6Rule("bad2", "%USERPROFILE%", "Documents")));
+Check("a6-reject-drive-root", !A6Kept(A6Rule("bad3", @"C:\")));
+Check("a6-reject-systemdrive-root", !A6Kept(A6Rule("bad4", "%SystemDrive%")));
+Check("a6-reject-systemroot-itself", !A6Kept(A6Rule("bad5", "%SystemRoot%")));
+Check("a6-reject-localappdata-itself", !A6Kept(A6Rule("bad6", "%LocalAppData%")));
+Check("a6-reject-unknown-var", !A6Kept(A6Rule("bad7", @"%OneDrive%\x")));
+Check("a6-reject-relative-root", !A6Kept(A6Rule("bad8", @"foo\bar")));
+Check("a6-reject-unknown-special", !A6Kept(A6Rule("bad9", @"%LocalAppData%\X", "", "evil-special")));
+var a6Many = RuleLoader.Parse("[{\"Id\":\"many\",\"Name\":\"n\",\"Tier\":1,\"Targets\":[" +
+    string.Join(",", Enumerable.Range(0, 65).Select(i => $"{{\"Root\":\"%LocalAppData%\\\\X{i}\",\"Mode\":\"Tree\"}}")) + "]}]")[0];
+Check("a6-reject-too-many-targets", !A6Kept(a6Many));
+var a6KeptList = RuleLoader.FilterExternal(
+    new List<CleanRule> { A6Rule("keep-me", @"%LocalAppData%\X"), A6Rule("drop-me", "%USERPROFILE%") },
+    safetyA6, out var a6Rejected);
+Check("a6-filter-keeps-good-drops-bad", a6KeptList.Count == 1 && a6KeptList[0].Id == "keep-me"
+    && a6Rejected.Count == 1 && a6Rejected[0].Contains("drop-me"), string.Join(";", a6Rejected));
+// 白名单变量在本机不可解析（env 里没有 Steam）＝运行时整体跳过，
+// 不是宽域：保留、不拒收（与出厂 Steam 规则在未装 Steam 的机器上同语义）
+var envA6NoSteam = new Dictionary<string, string>(envA6, StringComparer.OrdinalIgnoreCase);
+envA6NoSteam.Remove("Steam");
+bool A6KeptNoSteam(CleanRule r) => RuleLoader.FilterExternal(new List<CleanRule> { r }, new PathSafety(envA6NoSteam), out _).Count == 1;
+Check("a6-steam-unresolvable-kept", A6KeptNoSteam(A6Rule("ok6", @"%Steam%\logs")));
+// 出厂 rules.json 全量走外置路径必须零拒收（A6 不许误杀内置规则集；
+// 状态 fixture 的 262 条断言在 Linux 侧靠「不可解析即保留」过，本条在
+// Windows 形态 env 下钉死「可解析的也一条不拒」）
+{
+    var savedEnv = new Dictionary<string, string?>();
+    var winEnv = new Dictionary<string, string>
+    {
+        ["USERPROFILE"] = @"C:\Users\Audit", ["LocalAppData"] = @"C:\Users\Audit\AppData\Local",
+        ["AppData"] = @"C:\Users\Audit\AppData\Roaming", ["TEMP"] = @"C:\Users\Audit\AppData\Local\Temp",
+        ["Steam"] = @"D:\Steam"
+    };
+    foreach (var kv in winEnv) { savedEnv[kv.Key] = Environment.GetEnvironmentVariable(kv.Key); Environment.SetEnvironmentVariable(kv.Key, kv.Value); }
+    try
+    {
+        using var rs = typeof(RuleLoader).Assembly.GetManifestResourceStream("CleanerEngine.rules.json")!;
+        using var sr = new StreamReader(rs);
+        var tmpRules = Path.Combine(fx, "rules-external.json");
+        File.WriteAllText(tmpRules, sr.ReadToEnd());
+        var loaded = RuleLoader.Load(tmpRules, out _);
+        Check("a6-real-rules-pass-external", loaded.Count == 262 && RuleLoader.LastExternalRejections.Count == 0,
+            string.Join(";", RuleLoader.LastExternalRejections.Take(3)));
+    }
+    finally
+    {
+        foreach (var kv in savedEnv) Environment.SetEnvironmentVariable(kv.Key, kv.Value);
+    }
+}
+
+// A7：隔离区取消——预取消整批不动；中途取消已移入落账、没轮到的不在账上
+var storeA7 = new QuarantineStore(Path.Combine(fx, "q-a7"));
+var batchA7 = storeA7.CreateBatch("a7");
+var a7Src = MakeFile("a7-src/only.bin", 10, 1);
+using (var ctsA7 = new CancellationTokenSource())
+{
+    ctsA7.Cancel();
+    bool threwA7 = false;
+    try { storeA7.MoveIn(batchA7, new[] { (a7Src, "r.a7", "A7") }, false, ctsA7.Token); }
+    catch (OperationCanceledException) { threwA7 = true; }
+    Check("a7-movein-precancel-throws", threwA7);
+    Check("a7-movein-precancel-consistent", batchA7.Entries.Count == 0 && File.Exists(a7Src));
+}
+var storeA7b = new QuarantineStore(Path.Combine(fx, "q-a7b"));
+var batchA7b = storeA7b.CreateBatch("a7b");
+var a7F1 = MakeFile("a7b-src/f1.bin", 10, 1);
+var a7F2 = MakeFile("a7b-src/f2.bin", 10, 1);
+using (var ctsA7b = new CancellationTokenSource())
+{
+    IEnumerable<(string, string, string)> GenA7()
+    {
+        yield return (a7F1, "r.a7", "A7");
+        ctsA7b.Cancel();
+        yield return (a7F2, "r.a7", "A7");
+    }
+    bool threwA7b = false;
+    try { storeA7b.MoveIn(batchA7b, GenA7(), false, ctsA7b.Token); }
+    catch (OperationCanceledException) { threwA7b = true; }
+    var listedA7b = storeA7b.ListBatches().FirstOrDefault(b => b.BatchId == batchA7b.BatchId);
+    Check("a7-movein-midcancel-throws", threwA7b);
+    Check("a7-movein-midcancel-ledger", listedA7b != null && listedA7b.Entries.Count == 1
+        && listedA7b.Entries[0].Status == "Quarantined" && !File.Exists(a7F1) && File.Exists(a7F2),
+        listedA7b == null ? "no batch" : $"entries={listedA7b.Entries.Count}");
+    // 还原预取消：抛错且条目仍 Quarantined、副本还在
+    using var ctsA7c = new CancellationTokenSource();
+    ctsA7c.Cancel();
+    bool threwA7c = false;
+    try { storeA7b.Restore(listedA7b!, null, ctsA7c.Token); }
+    catch (OperationCanceledException) { threwA7c = true; }
+    Check("a7-restore-precancel-throws", threwA7c && listedA7b!.Entries[0].Status == "Quarantined" && !File.Exists(a7F1));
+}
+
+// A8：整批分流计入存量——可用额 = 上限 − 存量（与大日志判定同口径）
+Check("a8-batch-used-fits", SpecialJudges.DecideBatchDisposal(10 * GiB, 20 * GiB, 5 * GiB) == SpecialJudges.BatchDisposal.Quarantine);
+Check("a8-batch-used-exact", SpecialJudges.DecideBatchDisposal(15 * GiB, 20 * GiB, 5 * GiB) == SpecialJudges.BatchDisposal.Quarantine);
+Check("a8-batch-used-over", SpecialJudges.DecideBatchDisposal(15 * GiB, 20 * GiB, 10 * GiB) == SpecialJudges.BatchDisposal.DirectDelete);
+Check("a8-batch-used-full", SpecialJudges.DecideBatchDisposal(1, 20 * GiB, 20 * GiB) == SpecialJudges.BatchDisposal.DirectDelete);
+Check("a8-batch-used-overfull", SpecialJudges.DecideBatchDisposal(1, 20 * GiB, 25 * GiB) == SpecialJudges.BatchDisposal.DirectDelete);
+
+// B1：PagingFiles 原文行归属盘——\??\ 与 \\?\ 两种前缀都剥
+Check("b1-driveof-nt-prefix", SystemSpaceLogic.DriveOfRawLine(@"\??\C:\pagefile.sys 0 0") == "C:");
+Check("b1-driveof-dos-prefix", SystemSpaceLogic.DriveOfRawLine(@"\\?\D:\pagefile.sys 1024 4096") == "D:");
+
+// B2：残留父链深度与 MFT 侧对齐（512）——100 层已删目录链要拼得出全路径
+var deepDeleted = new List<DeletedMftRecord>();
+for (int i = 0; i < 100; i++)
+    deepDeleted.Add(new DeletedMftRecord { RecordNumber = 1000 + i, Name = $"D{i}", ParentRecord = i == 0 ? 5 : 1000 + i - 1, IsDirectory = true });
+deepDeleted.Add(new DeletedMftRecord { RecordNumber = 2000, Name = "deep.bin", ParentRecord = 1099, HasSize = true, Size = 42 });
+var deepResidue = DeletedResidueAnalyzer.Summarize(new List<MftEntry>(), deepDeleted, @"C:\");
+Check("b2-residue-deep-chain", deepResidue.TopDirs.Any(d => d.DirPath.Contains("D50") && d.DirPath.EndsWith("D99")),
+    deepResidue.TopDirs.Count > 0 ? string.Join(";", deepResidue.TopDirs.Select(d => d.DirPath)) : "empty");
+
+// ============ 30. v0.3.24.0：MFT 提速双路对账 + purge 原子性 + 不删除模式 ============
+Console.WriteLine("[v0.3.24.0 speedup / purge atomicity / mode-none]");
+
+// ---- MFT 解析：$FILE_NAME 的 reparse 位（0x400）贯通到 MftEntry ----
+var recPlain24 = MakeRecord(5, "plain.txt", false, 10, 4096);
+var recLink24 = MakeRecord(5, "link.txt", false, 10, 4096);
+BitConverter.GetBytes((uint)(0x20 | 0x400)).CopyTo(recLink24, 136); // $FILE_NAME 内容 +56 的属性字
+var ePlain24 = MftParser.ParseRecord(recPlain24, 7);
+var eLink24 = MftParser.ParseRecord(recLink24, 8);
+Check("mft-reparse-flag-parsed", ePlain24 != null && !ePlain24.IsReparse && eLink24 != null && eLink24.IsReparse);
+
+// ---- 双路对账夹具：真实目录树 + 由同一棵树合成的等价卷索引 ----
+var dvRoot = Path.Combine(fx, "dualvol");
+MakeFile("dualvol/root/a/old1.bin", 100, 100);
+MakeFile("dualvol/root/a/old2.bin", 200, 100);
+MakeFile("dualvol/root/a/new1.bin", 50, 1);
+MakeFile("dualvol/root/a/sub/deep.bin", 300, 100);
+MakeFile("dualvol/root/a/Login Data", 10, 100); // 黑名单文件名
+MakeFile("dualvol/outside/secret.bin", 999, 100);
+bool linkMade24 = false;
+try { File.CreateSymbolicLink(Path.Combine(dvRoot, "root", "a", "linkdir"), Path.Combine(dvRoot, "outside")); linkMade24 = true; } catch { }
+MakeFile("dualvol/root/logs2/l1.log", 10, 24 * 40);
+MakeFile("dualvol/root/logs2/l2.log", 10, 24 * 39);
+MakeFile("dualvol/root/logs2/l3.log", 10, 24 * 38);
+MakeFile("dualvol/root/b/d1/f1.bin", 10, 100);
+MakeFile("dualvol/root/b/d2/f2.bin", 20, 100);
+MakeFile("dualvol/root/b/d3/f3.bin", 30, 100);
+Directory.SetLastWriteTimeUtc(Path.Combine(dvRoot, "root", "b", "d1"), DateTime.UtcNow.AddDays(-30));
+Directory.SetLastWriteTimeUtc(Path.Combine(dvRoot, "root", "b", "d2"), DateTime.UtcNow.AddDays(-20));
+Directory.SetLastWriteTimeUtc(Path.Combine(dvRoot, "root", "b", "d3"), DateTime.UtcNow.AddDays(-10));
+MakeFile("dualvol/root/prof1/Cache/x.bin", 42, 100);
+MakeFile("dualvol/root/prof2/Cache/y.bin", 43, 100);
+
+// 由真实树合成 RawEntry（自己的递归：链接只记条目不下钻，与 MFT 口径一致）
+var dualEntries = new List<RawEntry>();
+void HarvestDual(string dir)
+{
+    foreach (var p in Directory.EnumerateFileSystemEntries(dir))
+    {
+        bool isDir = Directory.Exists(p);
+        bool isRep = Scanner.IsReparse(p);
+        var fi = new FileInfo(p);
+        dualEntries.Add(new RawEntry
+        {
+            FullPath = p,
+            IsDir = isDir,
+            Size = isDir ? 0 : fi.Length,
+            LastWriteUtc = isDir ? Directory.GetLastWriteTimeUtc(p) : fi.LastWriteTimeUtc,
+            IsReparse = isRep
+        });
+        if (isDir && !isRep) HarvestDual(p);
+    }
+}
+HarvestDual(dvRoot);
+var volRoot24 = Path.GetPathRoot(dvRoot)!;
+var dualIndex = VolumeIndex.FromEntries(volRoot24, dualEntries);
+var dualSafety = new PathSafety(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["DUAL"] = Path.Combine(dvRoot, "root") });
+var dualProvider = new StaticIndexProvider(root => string.Equals(root, volRoot24, StringComparison.OrdinalIgnoreCase) ? dualIndex : null);
+
+void CheckDual(string name, CleanRule rule)
+{
+    var walkRes = new Scanner(dualSafety).ScanRule(rule);
+    var idxScanner = new Scanner(dualSafety, indexProvider: dualProvider);
+    var idxRes = idxScanner.ScanRule(rule);
+    var fa = walkRes.Files.Select(f => (Path.GetRelativePath(dvRoot, f.Path), f.Size)).OrderBy(x => x.Item1).ToList();
+    var fb = idxRes.Files.Select(f => (Path.GetRelativePath(dvRoot, f.Path), f.Size)).OrderBy(x => x.Item1).ToList();
+    Check(name + "-files", fa.SequenceEqual(fb), $"walk={fa.Count} idx={fb.Count}");
+    Check(name + "-skips", walkRes.Skips.TooYoung == idxRes.Skips.TooYoung
+        && walkRes.Skips.Blacklisted == idxRes.Skips.Blacklisted
+        && walkRes.Skips.ReparseSkipped == idxRes.Skips.ReparseSkipped,
+        $"walk(ty={walkRes.Skips.TooYoung},bl={walkRes.Skips.Blacklisted},rp={walkRes.Skips.ReparseSkipped}) idx(ty={idxRes.Skips.TooYoung},bl={idxRes.Skips.Blacklisted},rp={idxRes.Skips.ReparseSkipped})");
+    Check(name + "-route", idxScanner.IndexVolumesUsed.Contains(volRoot24) && idxScanner.TraversalVolumesUsed.Count == 0,
+        $"idx={string.Join(",", idxScanner.IndexVolumesUsed)} trav={string.Join(",", idxScanner.TraversalVolumesUsed)}");
+}
+
+CheckDual("dual-tree", new CleanRule { Id = "t24.tree", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = "%DUAL%\\a", Mode = TargetMode.Tree } } });
+CheckDual("dual-keepnewest", new CleanRule { Id = "t24.logs", Tier = Tier.One, MinAgeHours = 720, Targets = { new RuleTarget { Root = "%DUAL%\\logs2", Mode = TargetMode.FilesOnly, KeepNewest = 1 } } });
+var dualChildRule = new CleanRule { Id = "t24.child", Tier = Tier.One, MinAgeHours = 0, Targets = { new RuleTarget { Root = "%DUAL%\\b", Mode = TargetMode.ChildDirs, KeepNewestDirs = 1 } } };
+CheckDual("dual-childdirs", dualChildRule);
+{
+    var w = new Scanner(dualSafety).ScanRule(dualChildRule);
+    var x = new Scanner(dualSafety, indexProvider: dualProvider).ScanRule(dualChildRule);
+    Check("dual-childdirs-hitdirs", w.HitDirs.OrderBy(s => s).SequenceEqual(x.HitDirs.OrderBy(s => s)),
+        $"walk={w.HitDirs.Count} idx={x.HitDirs.Count}");
+}
+CheckDual("dual-glob", new CleanRule { Id = "t24.glob", Tier = Tier.One, MinAgeHours = 0, Targets = { new RuleTarget { Root = "%DUAL%", Sub = "*\\Cache", Mode = TargetMode.Tree } } });
+if (linkMade24)
+    Check("dual-link-not-followed", !new Scanner(dualSafety, indexProvider: dualProvider)
+        .ScanRule(new CleanRule { Id = "t24.tree2", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = "%DUAL%\\a", Mode = TargetMode.Tree } } })
+        .Files.Any(f => f.Path.Contains("secret.bin")));
+
+// 回落：索引里没有这个根 → 全程遍历、结果与遍历一致、路线记遍历
+var emptyIndex24 = VolumeIndex.FromEntries(volRoot24, new List<RawEntry>());
+var fbScanner = new Scanner(dualSafety, indexProvider: new StaticIndexProvider(_ => emptyIndex24));
+var fbRes = fbScanner.ScanRule(new CleanRule { Id = "t24.tree", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = "%DUAL%\\a", Mode = TargetMode.Tree } } });
+Check("dual-fallback-files", fbRes.Files.Count == 3, $"files={fbRes.Files.Count}");
+Check("dual-fallback-route", fbScanner.IndexVolumesUsed.Count == 0 && fbScanner.TraversalVolumesUsed.Contains(volRoot24));
+
+// 索引基本面：ContainsDir / 分组计数
+Check("dual-index-contains", dualIndex.ContainsDir(Path.Combine(dvRoot, "root", "a")) && !dualIndex.ContainsDir(Path.Combine(dvRoot, "root", "nope")));
+Check("dual-index-groups", dualIndex.FilesIn(Path.Combine(dvRoot, "root", "a")).Count == 4
+    && dualIndex.DirsIn(Path.Combine(dvRoot, "root")).Count == 5,
+    $"files={dualIndex.FilesIn(Path.Combine(dvRoot, "root", "a")).Count} dirs={dualIndex.DirsIn(Path.Combine(dvRoot, "root")).Count}");
+
+// ---- purge 原子性：中途失败批次保留、按实况对账、重试可成 ----
+var qRoot24 = Path.Combine(fx, "qstore24");
+var qStore24 = new QuarantineStore(qRoot24);
+string MakeSrc24(string rel, int size)
+{
+    var p = Path.Combine(fx, "src24", rel);
+    Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+    File.WriteAllBytes(p, new byte[size]);
+    return p;
+}
+var batchA24 = qStore24.CreateBatch("selftest24");
+var srcA = new[] { MakeSrc24("pa/one.bin", 11), MakeSrc24("pb/two.bin", 22), MakeSrc24("pc/three.bin", 33) };
+var moveA = qStore24.MoveIn(batchA24, srcA.Select(p => (p, "t24", "测试")));
+Check("purge24-movein", moveA.Moved == 3 && moveA.Failed == 0, $"moved={moveA.Moved} failed={moveA.Failed}");
+// 注入第二个文件的删除失败（模拟被占用/拒绝访问——测试容器以 root
+// 运行、权限位与只读挂载都造不出真失败，用引擎的自测注入点，与
+// MigrateTo 的 forceCopyPath 同款先例；病案的 Windows 真失败面由
+// 下方只读文件用例与逐文件 try/catch 本身覆盖）
+var victim24 = batchA24.Entries[1];
+var victimStored = Path.Combine(batchA24.Dir, "files", victim24.StoredRelativePath);
+var purgeFail = qStore24.Purge(batchA24, f =>
+{
+    if (string.Equals(f, victimStored, StringComparison.OrdinalIgnoreCase))
+        throw new IOException("模拟删除被拒（自测注入）");
+});
+Check("purge24-partial-not-completed", !purgeFail.Completed && purgeFail.Errors.Count >= 1, $"errors={purgeFail.Errors.Count}");
+Check("purge24-error-names-file", purgeFail.Errors.Any(e => e.Contains("two.bin")), string.Join("|", purgeFail.Errors));
+var afterFail = qStore24.ListBatches().FirstOrDefault(b => b.BatchId == batchA24.BatchId);
+Check("purge24-batch-kept", afterFail != null, "批次失败后从账上消失");
+Check("purge24-ledger-matches-disk", afterFail != null
+    && afterFail.Entries.Count(e => e.Status == "Quarantined") == 1
+    && afterFail.Entries.Count(e => e.Status == "Purged") == 2
+    && afterFail.TotalSize == 22,
+    afterFail == null ? "null" : string.Join(",", afterFail.Entries.Select(e => e.Status)));
+// 不再注入失败重试：整批删净、批次消失
+var purgeRetry = qStore24.Purge(afterFail!);
+Check("purge24-retry-completes", purgeRetry.Completed && !Directory.Exists(batchA24.Dir)
+    && qStore24.ListBatches().All(b => b.BatchId != batchA24.BatchId));
+
+// 只读文件：删前清属性，照常删净（病案原形）
+var batchB24 = qStore24.CreateBatch("selftest24");
+var moveB = qStore24.MoveIn(batchB24, new[] { (MakeSrc24("pd/ro.bin", 7), "t24", "测试") });
+var roStored = Path.Combine(batchB24.Dir, "files", batchB24.Entries[0].StoredRelativePath);
+try { File.SetAttributes(roStored, File.GetAttributes(roStored) | FileAttributes.ReadOnly); } catch { }
+var purgeRo = qStore24.Purge(batchB24);
+Check("purge24-readonly-cleared", moveB.Moved == 1 && purgeRo.Completed && !Directory.Exists(batchB24.Dir),
+    $"completed={purgeRo.Completed} errors={string.Join("|", purgeRo.Errors)}");
+
+// ---- 孤儿批次显形：无清单无 journal 的残存目录 ----
+var orphanDir24 = Path.Combine(qRoot24, "batches", "20990101-000000-orphan");
+Directory.CreateDirectory(Path.Combine(orphanDir24, "files", "x"));
+File.WriteAllBytes(Path.Combine(orphanDir24, "files", "x", "y.bin"), new byte[44]);
+var orphan24 = qStore24.ListBatches().FirstOrDefault(b => b.BatchId == "20990101-000000-orphan");
+Check("purge24-orphan-surfaced", orphan24 != null && orphan24.IsOrphan && orphan24.TotalSize == 44
+    && orphan24.Entries.Count == 1 && orphan24.Source.Contains("残留"),
+    orphan24 == null ? "null" : $"{orphan24.TotalSize}/{orphan24.Entries.Count}/{orphan24.Source}");
+var orphanRestore = qStore24.Restore(orphan24!);
+Check("purge24-orphan-restore-blocked", orphanRestore.Restored == 0 && orphanRestore.Failed == 1
+    && orphanRestore.Messages.Any(m => m.Contains("无记录")), string.Join("|", orphanRestore.Messages));
+var purgeOrphan = qStore24.Purge(orphan24!);
+Check("purge24-orphan-purged", purgeOrphan.Completed && !Directory.Exists(orphanDir24));
+
+// ---- 不删除模式（第四种） ----
+Check("mode24-none-parse", ShaderCache.ParseMode("none") == ShaderCache.Mode.None
+    && ShaderCache.ParseMode("bogus") == ShaderCache.Mode.Age30);
+var hits24 = new List<FileHit>
+{
+    new() { Path = "a", Size = 1, LastWriteUtc = DateTime.UtcNow.AddDays(-90) },
+    new() { Path = "b", Size = 2, LastWriteUtc = DateTime.UtcNow }
+};
+Check("mode24-none-filter-empty", ShaderCache.Filter(hits24, ShaderCache.Mode.None, null, DateTime.UtcNow).Count == 0
+    && ShaderCache.Filter(hits24, ShaderCache.Mode.All, null, DateTime.UtcNow).Count == 2);
+
+// ============ 31. v0.3.25.0：混合扫描路线（遍历先行＋阈值升级 MFT）三路对账 ============
+Console.WriteLine("[v0.3.25.0 hybrid scan route]");
+
+// 夹具：一棵大树（单目录 600 文件）＋一棵小树（30 文件）＋ChildDirs 树
+// （3 子目录 × 300 文件、修改时间各异）；索引由同一批真实文件合成。
+for (int i = 0; i < 600; i++) MakeFile($"hybvol/root/big/f{i:D4}.bin", 10, 100);
+for (int i = 0; i < 30; i++) MakeFile($"hybvol/root/small/s{i:D2}.bin", 10, 100);
+for (int d = 1; d <= 3; d++)
+{
+    for (int i = 0; i < 300; i++) MakeFile($"hybvol/root/kids/d{d}/f{i:D4}.bin", 10, 100);
+    Directory.SetLastWriteTimeUtc(Path.Combine(fx, "hybvol", "root", "kids", $"d{d}"), DateTime.UtcNow.AddDays(-10 * (4 - d)));
+}
+var hybRoot = Path.Combine(fx, "hybvol");
+var hybEntries = new List<RawEntry>();
+void HarvestHyb(string dir)
+{
+    foreach (var p in Directory.EnumerateFileSystemEntries(dir))
+    {
+        bool isDir = Directory.Exists(p);
+        bool isRep = Scanner.IsReparse(p);
+        var fi = new FileInfo(p);
+        hybEntries.Add(new RawEntry
+        {
+            FullPath = p, IsDir = isDir, Size = isDir ? 0 : fi.Length,
+            LastWriteUtc = isDir ? Directory.GetLastWriteTimeUtc(p) : fi.LastWriteTimeUtc,
+            IsReparse = isRep
+        });
+        if (isDir && !isRep) HarvestHyb(p);
+    }
+}
+HarvestHyb(hybRoot);
+var hybVol = Path.GetPathRoot(hybRoot)!;
+var hybIndex = VolumeIndex.FromEntries(hybVol, hybEntries);
+var hybSafety = new PathSafety(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["HYB"] = Path.Combine(hybRoot, "root") });
+var hybBigRule = new CleanRule { Id = "t25.big", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = @"%HYB%\big", Mode = TargetMode.Tree } } };
+var hybSmallRule = new CleanRule { Id = "t25.small", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = @"%HYB%\small", Mode = TargetMode.Tree } } };
+var hybKidsRule = new CleanRule { Id = "t25.kids", Tier = Tier.One, MinAgeHours = 0, Targets = { new RuleTarget { Root = @"%HYB%\kids", Mode = TargetMode.ChildDirs, KeepNewestDirs = 1 } } };
+
+List<(string, long)> SigOf(ItemScanResult r) => r.Files.Select(f => (Path.GetRelativePath(hybRoot, f.Path), f.Size)).OrderBy(x => x.Item1).ToList();
+bool SameSig(ItemScanResult a, ItemScanResult b) => SigOf(a).SequenceEqual(SigOf(b))
+    && a.Skips.TooYoung == b.Skips.TooYoung && a.Skips.Blacklisted == b.Skips.Blacklisted
+    && a.Skips.ReparseSkipped == b.Skips.ReparseSkipped && a.Skips.InUseOrDenied == b.Skips.InUseOrDenied;
+
+// 纯遍历与纯 MFT 两条基准（与 §30 同口径）
+var hybWalkBig = new Scanner(hybSafety).ScanRule(hybBigRule);
+var hybMftBig = new Scanner(hybSafety, indexProvider: new StaticIndexProvider(_ => hybIndex)).ScanRule(hybBigRule);
+Check("hyb-base-two-routes-equal", SameSig(hybWalkBig, hybMftBig) && hybWalkBig.Files.Count == 600,
+    $"walk={hybWalkBig.Files.Count} mft={hybMftBig.Files.Count}");
+
+// 小目标：全程遍历、绝不触发建索引（首页 25 s 病根的回归钉）
+var lazySmall = new LazyIndexProvider(hybIndex);
+var hybSmall = new Scanner(hybSafety, indexProvider: lazySmall, escalateFileThreshold: 50, escalateMsThreshold: 600_000).ScanRule(hybSmallRule);
+Check("hyb-small-pure-walk", SameSig(hybSmall, new Scanner(hybSafety).ScanRule(hybSmallRule)) && hybSmall.Files.Count == 30);
+var lazySmallScanner = new Scanner(hybSafety, indexProvider: lazySmall, escalateFileThreshold: 50, escalateMsThreshold: 600_000);
+Check("hyb-small-no-escalation", lazySmallScanner.ScanRule(hybSmallRule).Files.Count == 30
+    && lazySmallScanner.Escalations.Count == 0 && lazySmallScanner.IndexVolumesUsed.Count == 0
+    && lazySmallScanner.TraversalVolumesUsed.Contains(hybVol) && lazySmall.Gets == 0,
+    $"gets={lazySmall.Gets} esc={lazySmallScanner.Escalations.Count}");
+
+// 大目标文件数阈值升级：三路（纯遍历/纯 MFT/混合）逐项全等
+var lazyBig = new LazyIndexProvider(hybIndex);
+var hybMixScanner = new Scanner(hybSafety, indexProvider: lazyBig, escalateFileThreshold: 100, escalateMsThreshold: 600_000);
+var hybMixBig = hybMixScanner.ScanRule(hybBigRule);
+Check("hyb-escalate-files-threequal", SameSig(hybMixBig, hybWalkBig) && SameSig(hybMixBig, hybMftBig),
+    $"mix={hybMixBig.Files.Count} walk={hybWalkBig.Files.Count} mft={hybMftBig.Files.Count}");
+Check("hyb-escalate-files-event", hybMixScanner.Escalations.Count == 1 && lazyBig.Gets == 1
+    && hybMixScanner.IndexVolumesUsed.Contains(hybVol) && hybMixScanner.Escalations[0].RuleId == "t25.big"
+    && hybMixScanner.Escalations[0].Visited >= 100,
+    $"esc={hybMixScanner.Escalations.Count} gets={lazyBig.Gets}");
+
+// 大目标耗时阈值升级：文件数阈值放到天上、耗时阈值 0 ms ——第一个
+// 256 检查点必越线，升级照样发生且结果全等
+var lazyMs = new LazyIndexProvider(hybIndex);
+var hybMsScanner = new Scanner(hybSafety, indexProvider: lazyMs, escalateFileThreshold: 10_000_000, escalateMsThreshold: 0);
+var hybMsBig = hybMsScanner.ScanRule(hybBigRule);
+Check("hyb-escalate-ms-threequal", SameSig(hybMsBig, hybWalkBig) && hybMsScanner.Escalations.Count == 1 && lazyMs.Gets == 1,
+    $"esc={hybMsScanner.Escalations.Count} gets={lazyMs.Gets} files={hybMsBig.Files.Count}");
+
+// ChildDirs 模式升级：KeepNewestDirs 口径在升级前后一致（文件＋HitDirs）
+var hybWalkKids = new Scanner(hybSafety).ScanRule(hybKidsRule);
+var lazyKids = new LazyIndexProvider(hybIndex);
+var hybMixKidsScanner = new Scanner(hybSafety, indexProvider: lazyKids, escalateFileThreshold: 100, escalateMsThreshold: 600_000);
+var hybMixKids = hybMixKidsScanner.ScanRule(hybKidsRule);
+Check("hyb-childdirs-threequal", SameSig(hybMixKids, hybWalkKids)
+    && hybWalkKids.HitDirs.OrderBy(s => s).SequenceEqual(hybMixKids.HitDirs.OrderBy(s => s))
+    && hybMixKidsScanner.Escalations.Count >= 1,
+    $"walk={hybWalkKids.Files.Count} mix={hybMixKids.Files.Count} esc={hybMixKidsScanner.Escalations.Count}");
+
+// 升级时索引建不出（Get 恒 null）：整目标回落全程遍历、数字与纯遍历
+// 全等、路线只记遍历；升级事件仍留一条（发生过试探与回落）
+var lazyDead = new LazyIndexProvider(null);
+var hybDeadScanner = new Scanner(hybSafety, indexProvider: lazyDead, escalateFileThreshold: 100, escalateMsThreshold: 600_000);
+var hybDead = hybDeadScanner.ScanRule(hybBigRule);
+Check("hyb-dead-provider-fallback", SameSig(hybDead, hybWalkBig) && hybDeadScanner.IndexVolumesUsed.Count == 0
+    && hybDeadScanner.TraversalVolumesUsed.Contains(hybVol) && hybDeadScanner.Escalations.Count == 1 && lazyDead.Gets == 1,
+    $"esc={hybDeadScanner.Escalations.Count} gets={lazyDead.Gets} files={hybDead.Files.Count}");
+
+// 取消穿透·遍历段：5000 文件全命中、tick 在 4096 处取消——Walk 的
+// 256 节奏取消检查必须抛 OCE（不许等整树走完）
+for (int i = 0; i < 5000; i++) MakeFile($"hybvol/root/huge/h{i:D5}.bin", 10, 100);
+var hybHugeRule = new CleanRule { Id = "t25.huge", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = @"%HYB%\huge", Mode = TargetMode.Tree } } };
+using (var ctsWalk = new CancellationTokenSource())
+{
+    var s = new Scanner(hybSafety, tick: (d, t, f) => { if (f >= 4096) ctsWalk.Cancel(); });
+    bool threw = false;
+    try { s.ScanRule(hybHugeRule, ctsWalk.Token); } catch (OperationCanceledException) { threw = true; }
+    Check("hyb-cancel-traversal", threw);
+}
+// 取消穿透·索引段：目录真实存在但为空，5000 条目全由索引供给——
+// WalkIndexed 的 256 节奏检查同样抛 OCE
+Directory.CreateDirectory(Path.Combine(fx, "hybvol", "root", "idxonly"));
+var idxEntries = new List<RawEntry>
+{
+    new() { FullPath = Path.Combine(fx, "hybvol", "root", "idxonly"), IsDir = true, Size = 0, LastWriteUtc = DateTime.UtcNow.AddHours(-100), IsReparse = false }
+};
+for (int i = 0; i < 5000; i++)
+    idxEntries.Add(new RawEntry { FullPath = Path.Combine(fx, "hybvol", "root", "idxonly", $"x{i:D5}.bin"), IsDir = false, Size = 10, LastWriteUtc = DateTime.UtcNow.AddHours(-100), IsReparse = false });
+var idxOnlyIndex = VolumeIndex.FromEntries(hybVol, idxEntries);
+var hybIdxRule = new CleanRule { Id = "t25.idx", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = @"%HYB%\idxonly", Mode = TargetMode.Tree } } };
+using (var ctsIdx = new CancellationTokenSource())
+{
+    var s = new Scanner(hybSafety, indexProvider: new StaticIndexProvider(_ => idxOnlyIndex),
+                        tick: (d, t, f) => { if (f >= 4096) ctsIdx.Cancel(); });
+    bool threw = false;
+    try { s.ScanRule(hybIdxRule, ctsIdx.Token); } catch (OperationCanceledException) { threw = true; }
+    Check("hyb-cancel-indexed", threw);
+}
+// 取消穿透·建索引段：升级时 Get 抛 OCE（模拟建索引中途被取消）——
+// 不许被吞成「建不出→回落遍历」，必须直穿出 ScanRule
+{
+    var s = new Scanner(hybSafety, indexProvider: new ThrowingIndexProvider(), escalateFileThreshold: 100, escalateMsThreshold: 600_000);
+    bool threw = false;
+    try { s.ScanRule(hybBigRule); } catch (OperationCanceledException) { threw = true; }
+    Check("hyb-cancel-build-propagates", threw);
+}
+
+// ============ 32. v0.3.26.0：升级阈值改整棵目标树累计（多小子目录树回归） ============
+Console.WriteLine("[v0.3.26.0 hybrid escalation cumulative]");
+
+// 夹具 A：一棵「多小子目录」树——1,500 个子目录 × 每目录 16 个文件
+// ＝24,000 个文件。单目录文件数（16）远小于 .25 检查打点的 256 节奏，
+// .25 口径下整树走不到任何一个检查点、永不升级（真机群图片 141 秒
+// 的同形病根）；.26 累计口径下走满 1,000 个文件即应升级。
+for (int d = 0; d < 1500; d++)
+    for (int i = 0; i < 16; i++) MakeFile($"manyvol/root/many/g{d:D4}/f{i:D2}.bin", 10, 100);
+// 夹具 B：两个账号目录（通配段解析出两个收集目录），每个 40 个子
+// 目录 × 16 文件＝640，单个收集目录不够 1,000 阈值、两目录累计
+// 1,280 才够——钉「计数跨收集目录不重置」。
+for (int a = 1; a <= 2; a++)
+    for (int d = 0; d < 40; d++)
+        for (int i = 0; i < 16; i++) MakeFile($"manyvol/root/acct{a}/tree/g{d:D3}/f{i:D2}.bin", 10, 100);
+var manyRoot = Path.Combine(fx, "manyvol");
+var manyEntries = new List<RawEntry>();
+void HarvestMany(string dir)
+{
+    foreach (var p in Directory.EnumerateFileSystemEntries(dir))
+    {
+        bool isDir = Directory.Exists(p);
+        bool isRep = Scanner.IsReparse(p);
+        var fi = new FileInfo(p);
+        manyEntries.Add(new RawEntry
+        {
+            FullPath = p, IsDir = isDir, Size = isDir ? 0 : fi.Length,
+            LastWriteUtc = isDir ? Directory.GetLastWriteTimeUtc(p) : fi.LastWriteTimeUtc,
+            IsReparse = isRep
+        });
+        if (isDir && !isRep) HarvestMany(p);
+    }
+}
+HarvestMany(manyRoot);
+var manyVol = Path.GetPathRoot(manyRoot)!;
+var manyIndex = VolumeIndex.FromEntries(manyVol, manyEntries);
+var manySafety = new PathSafety(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["MNY"] = Path.Combine(manyRoot, "root") });
+var manyRule = new CleanRule { Id = "t26.many", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = @"%MNY%\many", Mode = TargetMode.Tree } } };
+var acctRule = new CleanRule { Id = "t26.acct", Tier = Tier.One, MinAgeHours = 48, Targets = { new RuleTarget { Root = @"%MNY%", Sub = @"*\tree", Mode = TargetMode.Tree } } };
+List<(string, long)> SigOfMany(ItemScanResult r) => r.Files.Select(f => (Path.GetRelativePath(manyRoot, f.Path), f.Size)).OrderBy(x => x.Item1).ToList();
+bool SameSigMany(ItemScanResult a, ItemScanResult b) => SigOfMany(a).SequenceEqual(SigOfMany(b))
+    && a.Skips.TooYoung == b.Skips.TooYoung && a.Skips.Blacklisted == b.Skips.Blacklisted
+    && a.Skips.ReparseSkipped == b.Skips.ReparseSkipped && a.Skips.InUseOrDenied == b.Skips.InUseOrDenied;
+
+// 夹具 A 基准：纯遍历 vs 纯 MFT 全等（24,000 文件）
+var manyWalk = new Scanner(manySafety).ScanRule(manyRule);
+var manyMft = new Scanner(manySafety, indexProvider: new StaticIndexProvider(_ => manyIndex)).ScanRule(manyRule);
+Check("many-base-two-routes-equal", SameSigMany(manyWalk, manyMft) && manyWalk.Files.Count == 24000,
+    $"walk={manyWalk.Files.Count} mft={manyMft.Files.Count}");
+// 夹具 A 累计升级（文件数）：混合＝遍历＝MFT 三路全等、升级恰 1 次、
+// 触发值是累计口径（≥1,000 且为 256 的整数倍打点）
+var lazyMany = new LazyIndexProvider(manyIndex);
+var manyMixScanner = new Scanner(manySafety, indexProvider: lazyMany, escalateFileThreshold: 1000, escalateMsThreshold: 600_000);
+var manyMix = manyMixScanner.ScanRule(manyRule);
+Check("many-cumulative-escalates", SameSigMany(manyMix, manyWalk) && SameSigMany(manyMix, manyMft)
+    && manyMixScanner.Escalations.Count == 1 && lazyMany.Gets == 1
+    && manyMixScanner.Escalations[0].RuleId == "t26.many"
+    && manyMixScanner.Escalations[0].Visited >= 1000 && manyMixScanner.Escalations[0].Visited % 256 == 0
+    && manyMixScanner.IndexVolumesUsed.Contains(manyVol),
+    $"esc={manyMixScanner.Escalations.Count} gets={lazyMany.Gets} visited={(manyMixScanner.Escalations.Count > 0 ? manyMixScanner.Escalations[0].Visited : -1)} files={manyMix.Files.Count}");
+// 夹具 A 累计升级（耗时）：文件数阈值放到天上、耗时阈值 0 ms——
+// 累计打点第一次查（256 个文件处）必越线；.25 单目录打点下此树
+// 同样永不触发，这是累计口径的第二条腿
+var lazyManyMs = new LazyIndexProvider(manyIndex);
+var manyMsScanner = new Scanner(manySafety, indexProvider: lazyManyMs, escalateFileThreshold: 10_000_000, escalateMsThreshold: 0);
+var manyMs = manyMsScanner.ScanRule(manyRule);
+Check("many-cumulative-ms-escalates", SameSigMany(manyMs, manyWalk) && manyMsScanner.Escalations.Count == 1 && lazyManyMs.Gets == 1,
+    $"esc={manyMsScanner.Escalations.Count} gets={lazyManyMs.Gets} files={manyMs.Files.Count}");
+// 夹具 B 跨收集目录累计：单目录只有 640、够不到 1,000 阈值，只有
+// 跨目录累计才可能触发——升级恰 1 次且触发时累计值 ≥1,000（单目录
+// 口径下这个数不可能出现），结果与纯遍历全等（目录枚举序不保证，
+// 不对升级落在哪个账号目录下断言）
+var acctWalk = new Scanner(manySafety).ScanRule(acctRule);
+var lazyAcct = new LazyIndexProvider(manyIndex);
+var acctMixScanner = new Scanner(manySafety, indexProvider: lazyAcct, escalateFileThreshold: 1000, escalateMsThreshold: 600_000);
+var acctMix = acctMixScanner.ScanRule(acctRule);
+Check("many-crossdir-cumulative", SameSigMany(acctMix, acctWalk) && acctWalk.Files.Count == 1280
+    && acctMixScanner.Escalations.Count == 1 && lazyAcct.Gets == 1
+    && acctMixScanner.Escalations[0].Visited >= 1000,
+    $"esc={acctMixScanner.Escalations.Count} gets={lazyAcct.Gets} files={acctMix.Files.Count} visited={(acctMixScanner.Escalations.Count > 0 ? acctMixScanner.Escalations[0].Visited : -1)}");
+
+
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");
@@ -2991,6 +4448,36 @@ internal sealed class SyncProgress : IProgress<string>
 {
     public List<string> Lines { get; } = new();
     public void Report(string value) { lock (Lines) Lines.Add(value); }
+}
+
+/// <summary>预建索引供给（§30/§31 自测用）：索引在构造时即「已建好」，
+/// Get 与 Peek 都直接返回它（.24 的 Func 供给等价迁移到 IScanIndexProvider）。</summary>
+internal sealed class StaticIndexProvider : IScanIndexProvider
+{
+    private readonly Func<string, VolumeIndex?> _f;
+    public StaticIndexProvider(Func<string, VolumeIndex?> f) { _f = f; }
+    public VolumeIndex? Get(string volumeRoot, CancellationToken ct) => _f(volumeRoot);
+    public VolumeIndex? Peek(string volumeRoot) => _f(volumeRoot);
+}
+
+/// <summary>懒建索引供给（§31 混合路线自测用）：Peek 在首次 Get 之前恒
+/// null（模拟索引未建），Get 计数并自此让 Peek 命中——复现宿主
+/// ScanIndexCache 的未建/已建两态；构造传 null 即「建不出」的死供给。</summary>
+internal sealed class LazyIndexProvider : IScanIndexProvider
+{
+    private readonly VolumeIndex? _index;
+    public int Gets;
+    public LazyIndexProvider(VolumeIndex? index) { _index = index; }
+    public VolumeIndex? Get(string volumeRoot, CancellationToken ct) { Gets++; return _index; }
+    public VolumeIndex? Peek(string volumeRoot) => Gets > 0 ? _index : null;
+}
+
+/// <summary>建索引即取消的供给（§31 自测用）：Get 抛 OCE，模拟用户在
+/// 整卷读 $MFT 途中点取消——Scanner 必须直穿、不许吞成回落遍历。</summary>
+internal sealed class ThrowingIndexProvider : IScanIndexProvider
+{
+    public VolumeIndex? Get(string volumeRoot, CancellationToken ct) => throw new OperationCanceledException(ct);
+    public VolumeIndex? Peek(string volumeRoot) => null;
 }
 
 /// <summary>涓流 Stream（F30 自测用）：每次 Read 至多吐 maxChunk 字节，模拟驱动层短读；

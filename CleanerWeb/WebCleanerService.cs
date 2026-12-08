@@ -10,6 +10,35 @@ namespace CleanerWeb;
 
 public static class WebCleanerService
 {
+    /// <summary>
+    /// 隔离区操作互斥（A9，v0.3.23.0）：清理前淘汰（EnforceQuarantineCap）
+    /// 与隔离区页的还原/彻底删除共用一把——旧版三者无互斥，还原正往回
+    /// 搬的批次能被淘汰/彻底删除从脚下抽走。信号量不可重入：持锁者不许
+    /// 在锁内再调会取同一把锁的方法（EnforceQuarantineCap 只删批次、
+    /// 不回调桥接层，满足此约束）。
+    /// </summary>
+    public static readonly SemaphoreSlim QuarantineOpsMutex = new(1, 1);
+
+    /// <summary>专清整批分流预判结果（A8）：直删与否＋判定三量，供执行
+    /// 与过锁预判同口径复用。</summary>
+    public sealed record BatchForecast(bool DirectDelete, long BatchBytes, long CapBytes, long UsedBytes);
+
+    /// <summary>
+    /// 专清整批分流的唯一预判点：整批字节（可隔离项合计）vs 隔离区可用
+    /// 额（上限 − 当前存量），核心判定在引擎 DecideBatchDisposal。
+    /// CleanAsync 执行与 Bridge 的 A3 过锁预判都只许调这里——预判说直
+    /// 删、执行就直删，不许两处各算各的漂移。非专清恒 false。
+    /// </summary>
+    public static BatchForecast ForecastChatBatch(List<ItemScanResult> selected, bool chatScope)
+    {
+        long capBytes = (long)(WebState.Settings.QuarantineCapGB * 1024d * 1024 * 1024);
+        long batchBytes = selected.Where(s => !s.Rule.NoQuarantine && s.Rule.Tier != Tier.Three).Sum(s => s.TotalSize);
+        long usedBytes = WebState.Quarantine.TotalQuarantinedBytes();
+        bool direct = chatScope
+            && SpecialJudges.DecideBatchDisposal(batchBytes, capBytes, usedBytes) == SpecialJudges.BatchDisposal.DirectDelete;
+        return new BatchForecast(direct, batchBytes, capBytes, usedBytes);
+    }
+
     public static bool IsElevated()
     {
         try
@@ -30,23 +59,232 @@ public static class WebCleanerService
 
     // ---------------- 扫描 ----------------
 
+    /// <summary>
+    /// 首页全量扫描（v0.3.19.0 起真切割）：规则集在扫描层就排除 QQ/微信
+    /// 专清族——不扫、不计数、不进 LastScan，首页可清理总量天然不含它们，
+    /// 不是呈现层藏卡片。专清族只由 ChatScanAsync 在专清页里扫。
+    /// </summary>
     public static async Task<List<ItemScanResult>> ScanAllAsync(CancellationToken ct, IProgress<string>? progress = null)
+        => await ScanSetAsync(chat: false, ct, progress);
+
+    /// <summary>
+    /// QQ/微信专清页的单独扫描（v0.3.19.0）：只扫专清族 15 条，结果只落
+    /// LastChatScan、只在专清页呈现；历史里单记一笔，标明来自专清页。
+    /// </summary>
+    public static async Task<List<ItemScanResult>> ChatScanAsync(CancellationToken ct, IProgress<string>? progress = null)
+        => await ScanSetAsync(chat: true, ct, progress);
+
+    /// <summary>按族过滤的扫描核心：全量与专清共用同一口径（根族并集下发、
+    /// ScanOneItem 分发、运行守卫计数、历史落账），只差收哪一族与账面措辞。
+    /// 进度带真实百分比（v0.3.19.1）：口径＝扫描单元完成度——每条规则的
+    /// 每个目标算一个单元（Special 报告项整体算一个），分母开扫前已知、
+    /// 零额外遍历；80 万文件量级不预数文件总数（那等于把整棵树白走一
+    /// 遍）。单元内靠引擎 tick 的已发现文件数让数字保持流动。首页与专清
+    /// 共用本核心，百分比口径天然一致。
+    /// v0.3.24.0 提速：①规则级并行（并行度＝逻辑核数，用户口径「效率
+    /// 拉满」不封顶）——每条规则独立 Scanner、结果按原序回填，进度改由
+    /// ScanProgressAggregator 把各规则的增量汇总成同一口径的全局百分比；
+    /// ②MFT 卷索引：每卷在本次扫描内只读一次 $MFT（ScanIndexCache）；
+    /// ③收尾写一行阶段日志（范围/文件总数/耗时/路线），是提速验收的
+    /// 计量基础。v0.3.25.0 改混合路线：遍历先行、单目标越阈值（文件数
+    /// 或耗时，阈值在引擎 Scanner）才升级建索引——.24 真机实测首页
+    /// 237 项仅 2,753 个文件却因两卷整卷建索引耗 24.9 s，成本全在建
+    /// 表、与目标大小无关；小目标自此全程遍历不惊动索引，大目标（专
+    /// 清账号目录）自动升级、速度不回退，升级事件逐条写明细日志。
+    /// v0.3.26.0 修：升级阈值的计数改整棵目标树累计——.25 的检查打点
+    /// 挂在单个目录节点上，群图片那种「数千个小子目录」的树永不达阈、
+    /// 整树硬遍历（真机专清 140.9 s 对 .24 的 32.2 s），累计口径下走
+    /// 几秒即升级（判定在引擎 Scanner 的 TargetBudget）。</summary>
+    private static async Task<List<ItemScanResult>> ScanSetAsync(bool chat, CancellationToken ct, IProgress<string>? progress = null)
     {
         return await Task.Run(() =>
         {
-            var safety = new PathSafety();
-            var scanner = new Scanner(safety, runningProcesses: Scanner.CurrentProcessNames());
-            var results = new List<ItemScanResult>();
-            foreach (var rawRule in WebState.Rules)
+            // 根族共享（v0.3.17.1）：按全族并集下发——只给一条 QQ 规则
+            // 加过的替代根，同锚的其余规则扫描时同样生效。替代根只是
+            // 叠加：引擎 ScanTarget 恒先扫规则自带的默认目标对，零替代根
+            // 时默认位置（C 盘文档目录）照常命中（自测第 27 节钉死）。
+            var extraRoots = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in WebState.Rules)
             {
-                ct.ThrowIfCancellationRequested();
-                var rule = WebState.WithAgeOverrides(rawRule);
-                progress?.Report($"正在扫描：{rule.Name}");
-                ItemScanResult item;
-                try
+                var union = ExtraRootSharing.UnionRoots(r.Id);
+                if (union.Count > 0) extraRoots[r.Id] = union;
+            }
+            var running = Scanner.CurrentProcessNames();
+            var setRules = WebState.Rules.Where(r => ChatDataFamily.IsFamily(r.Id) == chat).ToList();
+            int totalUnits = setRules.Sum(r => Math.Max(1, r.Targets.Count));
+            var indexCache = new ScanIndexCache();
+            var agg = new ScanProgressAggregator(progress, totalUnits);
+            var scanners = new Scanner?[setRules.Count];
+            var resultsArr = new ItemScanResult?[setRules.Count];
+            var sw = Stopwatch.StartNew();
+            Parallel.ForEach(
+                Enumerable.Range(0, setRules.Count),
+                new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = ct },
+                i =>
                 {
-                    item = rule.Special switch
-                    {
+                    var rawRule = setRules[i];
+                    int ruleUnits = Math.Max(1, rawRule.Targets.Count);
+                    var units = new ScanUnitProgress(agg, ruleUnits, rawRule.Name);
+                    // PathSafety 每规则一份：并行下不共享可变状态（8.3 展开
+                    // 等内部缓存是否线程安全不赌），构造开销可忽略。
+                    var scanner = new Scanner(new PathSafety(), runningProcesses: running, extraRoots: extraRoots, tick: units.Tick, indexProvider: indexCache);
+                    scanners[i] = scanner;
+                    var item = ScanOneItem(rawRule, scanner, ct, progress, units);
+                    resultsArr[i] = item;
+                    units.Complete(item.Files.Count);
+                });
+            sw.Stop();
+            var results = resultsArr.Select(r => r!).ToList();
+            // 扫描耗时入日志（v0.3.24.0 新增）：范围、文件总数、耗时、
+            // 实际走的路线（哪卷 MFT、哪卷遍历），真机前后对比的计量基础。
+            var idxVols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var travVols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in scanners)
+            {
+                if (s == null) continue;
+                idxVols.UnionWith(s.IndexVolumesUsed);
+                travVols.UnionWith(s.TraversalVolumesUsed);
+            }
+            string route;
+            if (idxVols.Count > 0 && travVols.Count > 0)
+                route = $"MFT（{string.Join("、", idxVols.OrderBy(v => v))}）＋遍历（{string.Join("、", travVols.OrderBy(v => v))}）";
+            else if (idxVols.Count > 0)
+                route = $"MFT（{string.Join("、", idxVols.OrderBy(v => v))}）";
+            else route = "遍历";
+            long totalFiles = results.Sum(r => (long)r.Files.Count);
+            // 混合路线升级明细（v0.3.25.0；v0.3.26.0 起触发值是整棵
+            // 目标树的累计口径）：哪个目标的遍历越线改走 MFT，逐条
+            // 留底——真机判读「为什么这卷建了索引」有据可查；汇总行
+            // 带升级目标数，与 .24 的耗时行同行可比。
+            var escalations = scanners.Where(s => s != null).SelectMany(s => s!.Escalations).ToList();
+            foreach (var e in escalations)
+                StartupLog.Stage($"[扫描] 目标升级 MFT：规则 {e.RuleId} 目录 {e.Dir}（本目标累计枚举 {e.Visited:N0} 个文件、累计 {e.ElapsedMs} ms 达阈值）");
+            StartupLog.Stage($"[扫描] {(chat ? "专清" : "首页")}扫描完成：{results.Count} 项，文件 {totalFiles:N0} 个，耗时 {sw.ElapsedMilliseconds} ms，路线 {route}"
+                             + (escalations.Count > 0 ? $"，升级 MFT 目标 {escalations.Count} 个" : ""));
+            // 计数口径（v0.2.0.4 立、v0.3.17.0 改）：看删分离后扫描不再跳过任何
+            // 项——对应程序正在运行的项单独计数，口径是「清理时若仍在运行将
+            // 跳过」，不再是旧的「扫描时已被跳过」（卡面口径在 CardCatalog 对齐）。
+            int guardedCount = results.Count(r => CardCatalog.IsProcessSkipped(r, out _));
+            WebState.History.Append(new HistoryStore.Record
+            {
+                TimeUtc = DateTime.UtcNow,
+                Kind = "scan",
+                Summary = (chat ? "QQ/微信专清扫描完成：" : "扫描完成：")
+                          + $"{results.Count} 项，可清理 {Format.Bytes(results.Where(r => r.Rule.Tier != Tier.Three).Sum(r => r.TotalSize))}"
+                          + (guardedCount > 0 ? $"；{guardedCount} 项对应程序正在运行，清理时将跳过" : ""),
+                Bytes = results.Where(r => r.Rule.Tier != Tier.Three).Sum(r => r.TotalSize)
+            });
+            return results;
+        }, ct);
+    }
+
+    /// <summary>
+    /// 扫单条规则（v0.3.18.0 从 ScanAllAsync 抽出，全量扫描与单项重扫共用
+    /// 同一口径：年龄覆盖、Special 分发、失败兜底、wu.download 后处理都在
+    /// 这里，不许两处各写一份漂移）。
+    /// </summary>
+    /// <summary>并行扫描的进度聚合（v0.3.24.0）：各规则的 tick 只报增量，
+    /// 聚合器累加成全局——百分比仍是 v0.3.19.1 的单元完成度口径（已完成
+    /// 单元＋在飞规则的单元内分数）/总单元，文件数仍是实测累计。锁只护
+    /// 两个计数器，Report 在锁外调，不拖慢扫描线程。</summary>
+    private sealed class ScanProgressAggregator
+    {
+        private readonly IProgress<string>? _progress;
+        private readonly int _totalUnits;
+        private readonly object _lock = new();
+        private double _unitsDone;
+        private long _filesFound;
+
+        public ScanProgressAggregator(IProgress<string>? progress, int totalUnits)
+        {
+            _progress = progress; _totalUnits = totalUnits;
+        }
+
+        public void Report(string ruleName, double addUnits, long addFiles)
+        {
+            if (_progress == null || _totalUnits <= 0) return;
+            double pct; long files;
+            lock (_lock)
+            {
+                _unitsDone += addUnits;
+                _filesFound += addFiles;
+                pct = Math.Clamp(_unitsDone / _totalUnits * 100.0, 0, 100);
+                files = _filesFound;
+            }
+            _progress.Report($"正在扫描：{ruleName} · {pct:F0}% · 已发现 {files:N0} 个文件");
+        }
+    }
+
+    /// <summary>单条规则的进度增量记账（v0.3.24.0 并行版）：把引擎 tick 的
+    /// 本规则累计值（已完成目标数、已发现文件数）换算成增量喂聚合器；
+    /// Complete 在规则收尾时把单元分数补满、文件数对齐到结果实数——与
+    /// v0.3.19.1 顺序版「下一条规则的基数用结果 Files.Count」同口径
+    /// （tick 的是 KeepNewest 裁剪前的已发现数，完成时一次校正）。</summary>
+    private sealed class ScanUnitProgress
+    {
+        private readonly ScanProgressAggregator _agg;
+        private readonly int _ruleUnits;
+        private readonly string _ruleName;
+        private double _lastFrac;
+        private long _lastFiles;
+
+        public ScanUnitProgress(ScanProgressAggregator agg, int ruleUnits, string ruleName)
+        {
+            _agg = agg; _ruleUnits = ruleUnits; _ruleName = ruleName;
+        }
+
+        public void Start() => _agg.Report(_ruleName, 0, 0);
+
+        public void Tick(int targetsDone, int targetsTotal, long filesFound)
+        {
+            double frac = targetsTotal > 0 ? Math.Clamp((double)targetsDone / targetsTotal, 0, 1) : 1;
+            double addUnits = (frac - _lastFrac) * _ruleUnits;
+            long addFiles = filesFound - _lastFiles;
+            _lastFrac = frac; _lastFiles = filesFound;
+            if (addUnits != 0 || addFiles != 0) _agg.Report(_ruleName, addUnits, addFiles);
+        }
+
+        public void Complete(int finalFiles)
+        {
+            double addUnits = (1 - _lastFrac) * _ruleUnits;
+            long addFiles = finalFiles - _lastFiles;
+            _lastFrac = 1; _lastFiles = finalFiles;
+            _agg.Report(_ruleName, addUnits, addFiles);
+        }
+    }
+
+    /// <summary>MFT 卷索引缓存（v0.3.24.0 建、v0.3.25.0 实现 IScanIndexProvider）：
+    /// 一次扫描操作内每卷只建一次（Lazy 保证并行下也只读一次 $MFT），
+    /// 建失败缓存 null、本轮该卷全程遍历；下一轮扫描是新缓存、重新
+    /// 尝试——瞬时失败不留永久标记。混合路线分工：Get＝建/取（只有
+    /// 遍历升级时才调，整卷读 $MFT 的成本只为大目标付）；Peek＝只取
+    /// 已建好的（没建返回 null、绝不触发建——首页小目标全程不惊动它）。</summary>
+    private sealed class ScanIndexCache : IScanIndexProvider
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<VolumeIndex?>> _byVolume
+            = new(StringComparer.OrdinalIgnoreCase);
+
+        public VolumeIndex? Get(string volumeRoot, CancellationToken ct)
+            => _byVolume.GetOrAdd(volumeRoot, root => new Lazy<VolumeIndex?>(() => VolumeIndex.TryBuild(root, ct))).Value;
+
+        public VolumeIndex? Peek(string volumeRoot)
+        {
+            if (!_byVolume.TryGetValue(volumeRoot, out var lz) || !lz.IsValueCreated) return null;
+            try { return lz.Value; } catch { return null; }
+        }
+    }
+
+    private static ItemScanResult ScanOneItem(CleanRule rawRule, Scanner scanner, CancellationToken ct,
+                                              IProgress<string>? progress = null, ScanUnitProgress? units = null)
+    {
+        var rule = WebState.WithAgeOverrides(rawRule);
+        if (units != null) units.Start();
+        else progress?.Report($"正在扫描：{rule.Name}");
+        ItemScanResult item;
+        try
+        {
+            item = rule.Special switch
+            {
                         "recyclebin" => ScanRecycleBin(rule),
                         "deliveryopt" => ScanDeliveryOpt(rule),
                         "volumecache" => ScanVolumeCache(rule),
@@ -83,6 +321,39 @@ public static class WebCleanerService
                         "packagecache-report" => ScanPackageCacheReport(rule, ct),
                         "vs-packages-report" => ScanVsPackagesReport(rule, ct),
                         "discord-clips-report" => ScanDiscordClips(rule, ct),
+                        "eventlogs-report" => ScanEventLogs(rule, ct),
+                        "patchcache-report" => ScanPatchCacheReport(rule, ct),
+                        "officectr-report" => ScanOfficeCtrReport(rule, ct),
+                        "widgets-report" => ScanWidgetsReport(rule, ct),
+                        "ngen-report" => ScanNgenReport(rule, ct),
+                        "spotify-store-report" => ScanSpotifyStoreReport(rule, ct),
+                        "kimi-updater-report" => ScanKimiUpdaterReport(rule, ct),
+                        "doubao-cache-report" => ScanDoubaoCacheReport(rule, ct),
+                        "doubao-hotfix-report" => ScanDoubaoHotfixReport(rule, ct),
+                        "codex-cache-report" => ScanCodexCacheReport(rule, ct),
+                        "wemeet-recordings-report" => ScanWemeetRecordingsReport(rule, ct),
+                        "java-installcache-report" => ScanJavaInstallCacheReport(rule, ct),
+                        "diagtrack-report" => ScanDiagTrackReport(rule, ct),
+                        "uso-logs-report" => ScanUsoLogsReport(rule, ct),
+                        "capabilityaccess-wal-report" => ScanCapabilityAccessWalReport(rule, ct),
+                        "office-filecache-report" => ScanOfficeFileCacheReport(rule, ct),
+                        "sunlogin-logs-report" => ScanSunloginLogsReport(rule, ct),
+                        "iqiyi-report" => ScanIqiyiReport(rule, ct),
+                        "jetbrains-logs-report" => ScanJetBrainsLogsReport(rule, ct),
+                        "browsermetrics-report" => ScanBrowserMetricsReport(rule, ct),
+                        "kuwo-report" => ScanKuwoReport(rule, ct),
+                        "yuanbao-report" => ScanYuanbaoReport(rule, ct),
+                        "qq-group-files-report" => ScanQQGroupFilesReport(rule, ct),
+                        "qq-files-report" => ScanQQFilesReport(rule, ct),
+                        "qq-msgbackup-report" => ScanQQMsgBackupReport(rule, ct),
+                        "qq-databases-report" => ScanQQDatabasesReport(rule, ct),
+                        "qq-nt-files-report" => ScanQQNtFilesReport(rule, ct),
+                        "qq-nt-voices-report" => ScanQQNtVoicesReport(rule, ct),
+                        "qq-nt-emoji-report" => ScanQQNtEmojiReport(rule, ct),
+                        "qq-nt-databases-report" => ScanQQNtDatabasesReport(rule, ct),
+                        "qq-audio-report" => ScanQQAudioReport(rule, ct),
+                        "wechat-migrate-report" => ScanWechatMigrateReport(rule, ct),
+                        "wechat-backup-report" => ScanWechatBackupReport(rule, ct),
                         "offline-videos" => ScanOfflineVideos(rule, ct),
                         "stale-downloads" => ScanStaleDownloads(rule, ct),
                         "forgotten-archives" => ScanForgottenArchives(rule, ct),
@@ -105,19 +376,39 @@ public static class WebCleanerService
                         item.Files.Clear();
                     }
                 }
-                results.Add(item);
-            }
-            // 计数口径（v0.2.0.4）：干净/跳过/有内容三者分开——因程序运行被跳过的项
-            // 单独计数，不许混进「干净」里（卡面口径在 CardCatalog 同步对齐）。
-            int skippedCount = results.Count(r => CardCatalog.IsProcessSkipped(r, out _));
-            WebState.History.Append(new HistoryStore.Record
+                return item;
+    }
+
+    /// <summary>
+    /// 单项重扫（v0.3.18.0）：只扫给定规则（呈现层在给 QQ 数据根报告组
+    /// 添加/删除替代根后调它，免得用户为了一条路径重扫全盘）。扫描器构造
+    /// 与全量同口径（全族替代根并集），结果由调用方并回 LastScan。
+    /// 不写扫描历史（那是全量扫描的账）。
+    /// </summary>
+    public static async Task<List<ItemScanResult>> RescanRulesAsync(IReadOnlyList<string> ids, CancellationToken ct)
+    {
+        return await Task.Run(() =>
+        {
+            var safety = new PathSafety();
+            var extraRoots = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in WebState.Rules)
             {
-                TimeUtc = DateTime.UtcNow,
-                Kind = "scan",
-                Summary = $"扫描完成：{results.Count} 项，可清理 {Format.Bytes(results.Where(r => r.Rule.Tier != Tier.Three).Sum(r => r.TotalSize))}"
-                          + (skippedCount > 0 ? $"；{skippedCount} 项因程序正在运行被跳过" : ""),
-                Bytes = results.Where(r => r.Rule.Tier != Tier.Three).Sum(r => r.TotalSize)
-            });
+                var union = ExtraRootSharing.UnionRoots(r.Id);
+                if (union.Count > 0) extraRoots[r.Id] = union;
+            }
+            // 单项重扫同样接 MFT 卷索引（v0.3.24.0；v0.3.25.0 同走混合
+            // 路线）：加/删数据根后的自动重扫正是专清大树场景，不许只有
+            // 全量扫描吃到提速；小目标则同样遍历先行、不白建索引。
+            var indexCache = new ScanIndexCache();
+            var scanner = new Scanner(safety, runningProcesses: Scanner.CurrentProcessNames(), extraRoots: extraRoots,
+                                      indexProvider: indexCache);
+            var wanted = new HashSet<string>(ids, StringComparer.OrdinalIgnoreCase);
+            var results = new List<ItemScanResult>();
+            foreach (var rawRule in WebState.Rules)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (wanted.Contains(rawRule.Id)) results.Add(ScanOneItem(rawRule, scanner, ct));
+            }
             return results;
         }, ct);
     }
@@ -773,6 +1064,768 @@ public static class WebCleanerService
             candidates.Add(("Discord Clips 录像目录", Path.Combine(videos, "Clips")));
         return ScanReportDirs(rule, candidates,
             Loc.T("这些是 Discord 的 Clips 功能录下的游戏片段（默认位置；你若在 Discord 设置里改过保存位置，这里就扫不到）。录像是你的成果，极清只报大小、不提供删除入口——要清请在 Discord 里删，或自己打开这个文件夹挑。", "These are game clips recorded by Discord's Clips feature (default location; if you changed the save location in Discord's settings, nothing shows up here). Recordings are your own work — JiQing only reports the size and offers no delete entry. Clear them inside Discord, or open the folder and pick through it yourself."), ct);
+    }
+
+    /// <summary>QQ 群文件/文档仅报告（v0.3.17.0 群内容拆三挡）：GroupFiles 可能是
+    /// 别人传的唯一副本，只量只报——逐目录走引擎 CollectTreeFiles（黑名单与
+    /// 链接不跟随照旧），ReportBytes 汇总、ReportLines 给逐目录明细＋按月
+    /// 分布（ShaderCache.Bucketize 同口径，报告形态的「按月」）。候选目录：
+    /// 默认 Documents\Tencent Files 下各账号＋用户给本规则添加的替代根下
+    /// 各账号（根下直放的 GroupFiles 也算，防用户直接填到账号层）。</summary>
+    private static ItemScanResult ScanQQGroupFilesReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var candidates = new List<(string Label, string Dir)>();
+        void AddRoot(string dataRoot, string origin)
+        {
+            if (string.IsNullOrWhiteSpace(dataRoot) || !Directory.Exists(dataRoot)) return;
+            candidates.Add((origin, Path.Combine(dataRoot, "GroupFiles")));
+            List<string> accounts;
+            try { accounts = Directory.EnumerateDirectories(dataRoot).ToList(); } catch { return; }
+            foreach (var acc in accounts)
+                candidates.Add((Loc.T($"{origin} · 账号 {Path.GetFileName(acc)}", $"{origin} - account {Path.GetFileName(acc)}"),
+                                Path.Combine(acc, "GroupFiles")));
+        }
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (docs.Length > 0) AddRoot(Path.Combine(docs, "Tencent Files"), Loc.T("默认位置", "Default location"));
+        foreach (var ex in ExtraRootSharing.UnionRoots(rule.Id)) AddRoot(ex, Loc.T("你添加的位置", "Your added location"));
+        var allFiles = new List<FileHit>();
+        foreach (var (label, d) in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!Directory.Exists(d)) continue;
+            var (files, _) = Scanner.CollectTreeFiles(d, ct);
+            if (files.Count == 0) continue;
+            long bytes = files.Sum(f => f.Size);
+            item.ReportLines.Add($"{label}：{d}｜{files.Count} 个文件｜{Format.Bytes(bytes)}");
+            allFiles.AddRange(files);
+        }
+        if (allFiles.Count > 0)
+        {
+            item.ReportBytes = allFiles.Sum(f => f.Size);
+            foreach (var b in ShaderCache.Bucketize(allFiles))
+                item.ReportLines.Add(Loc.T($"按月分布：{b.Key} · {b.Count} 个文件 · {Format.Bytes(b.Bytes)}",
+                    $"By month: {b.Key} - {b.Count} file(s) - {Format.Bytes(b.Bytes)}"));
+            item.Note = Loc.T("群文件/文档可能是别人传的唯一副本，极清只报大小、不提供删除入口。想清时打开目录自己挑，或回群里重新下载。", "Group files/documents may be the only local copy — JiQing only reports the size and offers no delete entry. Open the folder and pick by hand, or download again from the group.");
+        }
+        return item;
+    }
+
+    // ---------------- v0.3.18.0 QQ 专项大改：数据根报告三兄弟 ----------------
+    // 共同口径：候选数据根＝默认 Documents\Tencent Files＋全族替代根并集
+    // （去重）；账号＝数据根直属子目录（跳过链接）；根自身直属的目标也量
+    // （防用户把替代根直接填到账号层）。三项都只量只报、永不进 Files。
+
+    /// <summary>QQ 数据根候选（来源标签, 数据根），按完整路径去重。</summary>
+    private static List<(string Origin, string DataRoot)> QqDataRoots(CleanRule rule)
+    {
+        var roots = new List<(string, string)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string root, string origin)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return;
+            string full;
+            try { full = Path.GetFullPath(root); } catch { return; }
+            if (seen.Add(full)) roots.Add((origin, full));
+        }
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (docs.Length > 0) Add(Path.Combine(docs, "Tencent Files"), Loc.T("默认位置", "Default location"));
+        foreach (var ex in ExtraRootSharing.UnionRoots(rule.Id)) Add(ex, Loc.T("你添加的位置", "Your added location"));
+        return roots;
+    }
+
+    /// <summary>一个数据根下的账号候选：(账号名, 账号目录)。含根自身一项
+    /// （账号名为空串＝用户把根填到了账号层，目标直属在根下）。</summary>
+    private static List<(string Account, string Dir)> QqAccountDirs(string dataRoot)
+    {
+        var list = new List<(string, string)> { ("", dataRoot) };
+        try
+        {
+            foreach (var d in Directory.EnumerateDirectories(dataRoot))
+            {
+                try { if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0) continue; } catch { continue; }
+                list.Add((Path.GetFileName(d), d));
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    /// <summary>QQ 接收文件仅报告（v0.3.18.0 由二档可删改三档）：FileRecv
+    /// 可能是别人传的唯一副本，只量只报——逐账号 CollectTreeFiles，
+    /// ReportBytes 汇总、ReportLines 给逐账号行＋最大的 10 个文件。</summary>
+    private static ItemScanResult ScanQQFilesReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var measured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var allFiles = new List<FileHit>();
+        foreach (var (origin, root) in QqDataRoots(rule))
+        foreach (var (account, accDir) in QqAccountDirs(root))
+        {
+            ct.ThrowIfCancellationRequested();
+            var dir = Path.Combine(accDir, "FileRecv");
+            if (!Directory.Exists(dir) || !measured.Add(Path.GetFullPath(dir))) continue;
+            var (files, _) = Scanner.CollectTreeFiles(dir, ct);
+            if (files.Count == 0) continue;
+            long bytes = files.Sum(f => f.Size);
+            var who = account.Length > 0 ? Loc.T($"账号 {account}", $"account {account}") : Loc.T("数据根直属", "data root itself");
+            item.ReportLines.Add($"{origin} · {who}：{dir}｜{files.Count} 个文件｜{Format.Bytes(bytes)}");
+            allFiles.AddRange(files);
+        }
+        if (allFiles.Count > 0)
+        {
+            item.ReportBytes = allFiles.Sum(f => f.Size);
+            foreach (var f in allFiles.OrderByDescending(f => f.Size).Take(10))
+                item.ReportLines.Add(Loc.T($"大文件：{f.Path}｜{Format.Bytes(f.Size)}", $"Large file: {f.Path} | {Format.Bytes(f.Size)}"));
+            item.Note = Loc.T("接收文件可能是别人传的唯一副本，极清只报大小、不提供删除入口。想清时打开目录自己挑，或让对方重发。", "Received files may be the only local copy — JiQing only reports the size and offers no delete entry. Open the folder and pick by hand, or ask the sender to resend.");
+        }
+        return item;
+    }
+
+    /// <summary>QQ 消息备份仅报告（v0.3.18.0 新立）：MsgBackup 是聊天记录的
+    /// 备份数据，只量只报——逐账号给文件数、字节与备份份数（直属子目录数）。</summary>
+    private static ItemScanResult ScanQQMsgBackupReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var measured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var (origin, root) in QqDataRoots(rule))
+        foreach (var (account, accDir) in QqAccountDirs(root))
+        {
+            ct.ThrowIfCancellationRequested();
+            var dir = Path.Combine(accDir, "MsgBackup");
+            if (!Directory.Exists(dir) || !measured.Add(Path.GetFullPath(dir))) continue;
+            var (files, _) = Scanner.CollectTreeFiles(dir, ct);
+            if (files.Count == 0) continue;
+            long bytes = files.Sum(f => f.Size);
+            total += bytes;
+            int batches = 0;
+            try { batches = Directory.EnumerateDirectories(dir).Count(); } catch { }
+            var who = account.Length > 0 ? Loc.T($"账号 {account}", $"account {account}") : Loc.T("数据根直属", "data root itself");
+            var batchText = batches > 0 ? Loc.T($"｜约 {batches} 份备份", $" | about {batches} backup set(s)") : "";
+            item.ReportLines.Add($"{origin} · {who}：{dir}｜{files.Count} 个文件｜{Format.Bytes(bytes)}{batchText}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("消息备份是聊天记录的备份数据，删了就没了——极清只报大小、不提供删除入口。真要处理请在 QQ 里操作。", "Message backups are backup data for your chat history — once deleted they are gone. JiQing only reports the size and offers no delete entry; handle them inside QQ if needed.");
+        }
+        return item;
+    }
+
+    /// <summary>QQ 聊天数据库总览仅报告（v0.3.18.0 新立，红线项）：只量各
+    /// 账号根**直属**的 *.db（非递归——子目录里的 .db 不归本项；链接文件
+    /// 跳过）。这里刻意不走 CollectTreeFiles：文件名黑名单会把 Msg3.0.db
+    /// 这类本体挡在收集之外，而本项的职责正是把它们量出来摆给用户看。
+    /// 只量只报，量到的字节只进 ReportBytes/ReportLines，永不进 Files。</summary>
+    private static ItemScanResult ScanQQDatabasesReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var (origin, root) in QqDataRoots(rule))
+        foreach (var (account, accDir) in QqAccountDirs(root))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!seenDirs.Add(Path.GetFullPath(accDir))) continue;
+            // 根自身一项＝用户把替代根直接填到了账号层：账号名取文件夹名
+            var accName = account.Length > 0 ? account : Path.GetFileName(accDir);
+            var dbs = new List<(string Name, long Size)>();
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(accDir, "*.db"))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var fi = new FileInfo(f);
+                        if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        dbs.Add((fi.Name, fi.Length));
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            foreach (var (name, size) in dbs.OrderByDescending(d => d.Size))
+            {
+                total += size;
+                item.ReportLines.Add(Loc.T($"{origin} · 账号 {accName} · {name}｜{Format.Bytes(size)}",
+                    $"{origin} - account {accName} - {name} | {Format.Bytes(size)}"));
+            }
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("这些 .db 是聊天记录本体，删了聊天记录就没了——极清只报大小、永不提供删除入口。想瘦身请用 QQ 自带的「设置 → 存储空间管理」，或先导出备份再处理。", "These .db files are your chat history itself — deleting them destroys it. JiQing only reports the size and never offers a delete entry. To slim down, use QQ's built-in Settings - Storage management, or export a backup first.");
+        }
+        return item;
+    }
+
+    // ---------------- v0.3.21.0 结构补齐：QQ NT 仅报告四项＋经典语音 ----------------
+    // 共同口径与 QQ 报告三兄弟一致：候选数据根＝默认 Documents\Tencent
+    // Files＋全族替代根并集，账号＝数据根直属子目录；只量只报、永不进
+    // Files。NT 落点据 2026-12-08 公开实测调研（四源互证）：NT 数据长在
+    // 经典账号夹内的 nt_qq 里，不换根、不换账号形态。
+
+    /// <summary>QQ 账号子目录仅报告的共同量法：逐账号量 accDir 下的
+    /// subPath 整树，ReportLines 逐账号一行、ReportBytes 汇总。
+    /// extraDirs 是不挂账号的附加候选（按数据根给，如 NT 全局表情目录
+    /// 长在数据根下而非账号里），签名为 (来源标签, 数据根) → 候选列表。</summary>
+    private static ItemScanResult ScanQqAccountSubdirReport(
+        CleanRule rule, CancellationToken ct, string subPath, string note,
+        Func<(string Origin, string Root), IEnumerable<(string Label, string Dir)>>? extraDirs = null)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var measured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        void Measure(string label, string dir)
+        {
+            if (!Directory.Exists(dir) || !measured.Add(Path.GetFullPath(dir))) return;
+            var (files, _) = Scanner.CollectTreeFiles(dir, ct);
+            if (files.Count == 0) return;
+            long bytes = files.Sum(f => f.Size);
+            total += bytes;
+            item.ReportLines.Add($"{label}：{dir}｜{files.Count} 个文件｜{Format.Bytes(bytes)}");
+        }
+        foreach (var (origin, root) in QqDataRoots(rule))
+        {
+            foreach (var (account, accDir) in QqAccountDirs(root))
+            {
+                ct.ThrowIfCancellationRequested();
+                var who = account.Length > 0 ? Loc.T($"账号 {account}", $"account {account}") : Loc.T("数据根直属", "data root itself");
+                Measure($"{origin} · {who}", Path.Combine(accDir, subPath));
+            }
+            if (extraDirs != null)
+                foreach (var (label, dir) in extraDirs((origin, root)))
+                    Measure(label, dir);
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = note;
+        }
+        return item;
+    }
+
+    /// <summary>QQ NT 聊天文件仅报告（v0.3.21.0 新立）：nt_data\File 是
+    /// 聊天内文件的本地缓存，可能是唯一副本，只量只报。</summary>
+    private static ItemScanResult ScanQQNtFilesReport(CleanRule rule, CancellationToken ct)
+        => ScanQqAccountSubdirReport(rule, ct, @"nt_qq\nt_data\File",
+            Loc.T("NT 版聊天里收发的文件的本地缓存，可能是别人传的唯一副本——极清只报大小、不提供删除入口。想清时打开目录自己挑，或让对方重发。", "The locally cached files sent and received in chats on the new QQ - they may be the only copy someone sent you. JiQing only reports the size and offers no delete entry; open the folder and pick by hand, or ask the sender to resend."));
+
+    /// <summary>QQ NT 语音仅报告（v0.3.21.0 新立）：nt_data\Ptt 按月分夹
+    /// 的 .amr，是聊天内容本体，只量只报。</summary>
+    private static ItemScanResult ScanQQNtVoicesReport(CleanRule rule, CancellationToken ct)
+        => ScanQqAccountSubdirReport(rule, ct, @"nt_qq\nt_data\Ptt",
+            Loc.T("NT 版的语音消息是聊天内容本体——极清只报大小、不提供删除入口。", "Voice messages on the new QQ are chat content itself - JiQing only reports the size and offers no delete entry."));
+
+    /// <summary>QQ 经典语音仅报告（v0.3.21.0 新立）：账号根直属 Audio
+    /// 文件夹，与 NT 语音同口径，只量只报。</summary>
+    private static ItemScanResult ScanQQAudioReport(CleanRule rule, CancellationToken ct)
+        => ScanQqAccountSubdirReport(rule, ct, "Audio",
+            Loc.T("经典版的语音消息是聊天内容本体——极清只报大小、不提供删除入口。", "Voice messages on classic QQ are chat content itself - JiQing only reports the size and offers no delete entry."));
+
+    /// <summary>QQ NT 表情仅报告（v0.3.21.0 新立）：nt_data\Emoji 里混着
+    /// 用户自己的自定义/漫游表情（personal_emoji），引擎没有「同夹排除
+    /// 子夹」的口子——按不误删红线整项只报不删；数据根下全局共用的
+    /// 系统表情资源（nt_qq\global\nt_data\Emoji）一并量进来。</summary>
+    private static ItemScanResult ScanQQNtEmojiReport(CleanRule rule, CancellationToken ct)
+        => ScanQqAccountSubdirReport(rule, ct, @"nt_qq\nt_data\Emoji",
+            Loc.T("NT 版的表情里混着你自己的自定义/漫游表情，从目录上分不干净——为防误删，极清整项只报大小、不提供删除入口。", "The new QQ's emoji mix your own custom/roaming emoji in with the cache, and the two cannot be separated cleanly by folder - so to rule out accidental deletion JiQing only reports the size and offers no delete entry."),
+            extraDirs: pair => new[]
+            {
+                (pair.Origin + Loc.T(" · 全局", " - global"),
+                 Path.Combine(pair.Root, @"nt_qq\global\nt_data\Emoji")),
+            });
+
+    /// <summary>QQ NT 聊天数据库仅报告（v0.3.21.0 新立，红线项）：只量
+    /// 各账号 nt_qq\nt_db 里直属的 *.db（非递归），口径与经典版数据库
+    /// 总览一致——直读 FileInfo 把本体量出来摆给用户看，只进
+    /// ReportBytes/ReportLines，永不进 Files。</summary>
+    private static ItemScanResult ScanQQNtDatabasesReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var (origin, root) in QqDataRoots(rule))
+        foreach (var (account, accDir) in QqAccountDirs(root))
+        {
+            ct.ThrowIfCancellationRequested();
+            var dbDir = Path.Combine(accDir, @"nt_qq\nt_db");
+            if (!Directory.Exists(dbDir) || !seenDirs.Add(Path.GetFullPath(dbDir))) continue;
+            var accName = account.Length > 0 ? account : Path.GetFileName(accDir);
+            var dbs = new List<(string Name, long Size)>();
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(dbDir, "*.db"))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var fi = new FileInfo(f);
+                        if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        dbs.Add((fi.Name, fi.Length));
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            foreach (var (name, size) in dbs.OrderByDescending(d => d.Size))
+            {
+                total += size;
+                item.ReportLines.Add(Loc.T($"{origin} · 账号 {accName} · {name}｜{Format.Bytes(size)}",
+                    $"{origin} - account {accName} - {name} | {Format.Bytes(size)}"));
+            }
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("这些 .db 是 NT 版的聊天记录本体，删了聊天记录就没了——极清只报大小、永不提供删除入口。想瘦身请用 QQ 自带的「设置 → 存储空间管理」，或先导出备份再处理。", "These .db files are the new QQ's chat history itself - deleting them destroys it. JiQing only reports the size and never offers a delete entry. To slim down, use QQ's built-in Settings - Storage management, or export a backup first.");
+        }
+        return item;
+    }
+
+    // ---------------- v0.3.21.0 结构补齐：微信多层根探测＋迁移/备份仅报告 ----------------
+    // 用户真机形态（2026-12-08 实测）：数据挪盘后加的根（如 D:\WeChat Files）
+    // 与真实落点之间隔着 xwechat_files\<账号> 或 WeChat Files\<账号>
+    // 一层——基目录可能是外层根、两代层、或账号夹本身，judge 侧逐层
+    // 探测收敛到账号夹，不许再拼死路径。
+
+    /// <summary>微信报告项的候选基目录（来源标签, 基目录）：默认两代层
+    /// （%USERPROFILE%\xwechat_files 与 文档\WeChat Files）＋全族替代根
+    /// 并集，按完整路径去重。</summary>
+    private static List<(string Origin, string Base)> WechatBases(CleanRule rule)
+    {
+        var list = new List<(string, string)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string b, string origin)
+        {
+            if (string.IsNullOrWhiteSpace(b) || !Directory.Exists(b)) return;
+            string full;
+            try { full = Path.GetFullPath(b); } catch { return; }
+            if (seen.Add(full)) list.Add((origin, full));
+        }
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (profile.Length > 0) Add(Path.Combine(profile, "xwechat_files"), Loc.T("默认位置", "Default location"));
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (docs.Length > 0) Add(Path.Combine(docs, "WeChat Files"), Loc.T("默认位置", "Default location"));
+        foreach (var ex in ExtraRootSharing.UnionRoots(rule.Id)) Add(ex, Loc.T("你添加的位置", "Your added location"));
+        return list;
+    }
+
+    /// <summary>从候选基目录探测微信账号夹（来源标签, 账号目录）：账号夹
+    /// 的特征是直属 msg（4.x）或 FileStorage（经典版）。基目录本身是
+    /// 账号夹、是层（直属子目录有账号夹）、或外层根（xwechat_files /
+    /// WeChat Files 子目录再下一层是账号夹）三种形态都收敛；链接目录
+    /// 跳过，按完整路径去重。</summary>
+    private static List<(string Origin, string AccountDir)> WechatAccountDirs(CleanRule rule)
+    {
+        var list = new List<(string, string)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static bool IsAccount(string d) => Directory.Exists(Path.Combine(d, "msg")) || Directory.Exists(Path.Combine(d, "FileStorage"));
+        static bool IsLink(string d)
+        {
+            try { return (File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0; } catch { return true; }
+        }
+        static List<string> SubDirs(string d)
+        {
+            try { return Directory.EnumerateDirectories(d).ToList(); } catch { return new List<string>(); }
+        }
+        void Add(string origin, string dir)
+        {
+            string full;
+            try { full = Path.GetFullPath(dir); } catch { return; }
+            if (seen.Add(full)) list.Add((origin, full));
+        }
+        foreach (var (origin, b) in WechatBases(rule))
+        {
+            if (IsAccount(b)) { Add(origin, b); continue; }
+            foreach (var s in SubDirs(b))
+            {
+                if (IsLink(s)) continue;
+                if (IsAccount(s)) { Add(origin, s); continue; }
+                var name = Path.GetFileName(s);
+                if (name.Equals("xwechat_files", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("WeChat Files", StringComparison.OrdinalIgnoreCase))
+                    foreach (var t in SubDirs(s))
+                    {
+                        if (IsLink(t)) continue;
+                        if (IsAccount(t)) Add(origin, t);
+                    }
+            }
+        }
+        return list;
+    }
+
+    /// <summary>微信迁移数据仅报告（v0.3.21.0 新立，用户真机实测立项）：
+    /// msg\migrate 是从手机迁过来的聊天文件副本，可能是唯一副本——
+    /// 逐账号量整树，只报大小、不提供删除入口。</summary>
+    private static ItemScanResult ScanWechatMigrateReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        long total = 0;
+        foreach (var (origin, accDir) in WechatAccountDirs(rule))
+        {
+            ct.ThrowIfCancellationRequested();
+            var dir = Path.Combine(accDir, @"msg\migrate");
+            if (!Directory.Exists(dir)) continue;
+            var (files, _) = Scanner.CollectTreeFiles(dir, ct);
+            if (files.Count == 0) continue;
+            long bytes = files.Sum(f => f.Size);
+            total += bytes;
+            item.ReportLines.Add($"{origin} · 账号 {Path.GetFileName(accDir)}：{dir}｜{files.Count} 个文件｜{Format.Bytes(bytes)}");
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("迁移数据是从手机搬过来的聊天文件副本，可能是唯一副本——极清只报大小、不提供删除入口。想清时打开目录自己挑。", "Migrated data is the copy of chat files carried over from your phone and may be the only copy - JiQing only reports the size and offers no delete entry. Open the folder and pick by hand if you want it gone.");
+        }
+        return item;
+    }
+
+    /// <summary>微信备份仅报告（v0.3.21.0 新立，用户真机实测立项）：
+    /// Backup 长在 xwechat_files 层下（与账号夹平级），候选按基目录的
+    /// 三种形态拼：基目录是层→直属 Backup、是外层根→xwechat_files\
+    /// Backup、是账号夹→父级 Backup；存在性把关＋完整路径去重，只量
+    /// 只报。</summary>
+    private static ItemScanResult ScanWechatBackupReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var measured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        void Measure(string origin, string dir)
+        {
+            if (!Directory.Exists(dir) || !measured.Add(Path.GetFullPath(dir))) return;
+            var (files, _) = Scanner.CollectTreeFiles(dir, ct);
+            if (files.Count == 0) return;
+            long bytes = files.Sum(f => f.Size);
+            total += bytes;
+            item.ReportLines.Add($"{origin}：{dir}｜{files.Count} 个文件｜{Format.Bytes(bytes)}");
+        }
+        foreach (var (origin, b) in WechatBases(rule))
+        {
+            ct.ThrowIfCancellationRequested();
+            Measure(origin, Path.Combine(b, "Backup"));
+            Measure(origin, Path.Combine(b, "xwechat_files", "Backup"));
+            var parent = Path.GetDirectoryName(b);
+            if (!string.IsNullOrEmpty(parent)) Measure(origin, Path.Combine(parent, "Backup"));
+        }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.Note = Loc.T("备份是聊天记录的备份数据，删了就没了——极清只报大小、不提供删除入口。真要处理请在微信里操作。", "Backups are backup data for your chat history - once deleted they are gone. JiQing only reports the size and offers no delete entry; handle them inside WeChat if needed.");
+        }
+        return item;
+    }
+
+    // ---------------- v0.3.16.0 仅报告批（21 个 Special） ----------------
+    // 共同口径：只量、只报（ReportBytes），不给删除入口；候选落点与分级
+    // 出处见各规则 Source 与候选报告 r2–r6。简单固定目录走 ScanReportDirs，
+    // 按文件计量/枚举型的单独写。
+
+    /// <summary>事件日志只报告：winevt\Logs 下 .evtx 文件总量（文件可达
+    /// 数百个，汇成一行报，不逐个列）。</summary>
+    private static ItemScanResult ScanEventLogs(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"System32\winevt\Logs");
+        long total = 0; int count = 0;
+        try
+        {
+            if (Directory.Exists(dir))
+                foreach (var f in Directory.EnumerateFiles(dir, "*.evtx"))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try { total += new FileInfo(f).Length; count++; } catch { }
+                }
+        }
+        catch { }
+        if (total > 0)
+        {
+            item.ReportBytes = total;
+            item.ReportLines.Add(Loc.T($"事件日志：{dir}（{count} 个日志文件）｜{Format.Bytes(total)}", $"Event logs: {dir} ({count} log files) | {Format.Bytes(total)}"));
+            item.Note = Loc.T("事件日志是排障的时间线，极清只报大小、不提供删除入口。真要清，先打开「事件查看器」把需要的日志导出留档，再在事件查看器里清除。", "Event logs are your troubleshooting timeline — JiQing only reports the size and offers no delete entry. If you really want them gone, export what you need from Event Viewer first, then clear them there.");
+        }
+        return item;
+    }
+
+    private static ItemScanResult ScanPatchCacheReport(CleanRule rule, CancellationToken ct)
+    {
+        var win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var candidates = new List<(string Label, string Dir)> { ("$PatchCache$ 基线缓存", Path.Combine(win, @"Installer\$PatchCache$")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("它和「安装包缓存 Package Cache」是一家人：看着像垃圾，删了之后已装补丁将无法卸载或修复——极清只报大小、不提供删除入口。", "Same family as the Package Cache: it looks like junk, but deleting it means installed patches can no longer be uninstalled or repaired. JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanOfficeCtrReport(CleanRule rule, CancellationToken ct)
+    {
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("Office ClickToRun 安装源", Path.Combine(programData, @"Microsoft\ClickToRun")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("Office 的本地安装与修复源，和「安装包缓存」是一家人：删了不影响现在用的 Office，但日后修复、改装或卸载时会找不到源——极清只报大小、不提供删除入口。", "Office's local install and repair source — same family as the Package Cache: deleting it does not affect the Office you use now, but repairing, modifying or uninstalling later loses its source. JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanWidgetsReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var state = Path.Combine(local, @"Packages\MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy\LocalState");
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("小组件缓存", Path.Combine(state, "Cache")),
+            ("小组件网页数据", Path.Combine(state, "EBWebView")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("小组件面板的缓存与内嵌网页数据。LocalState 整根还混着登录状态与配置，极清只量这两处、只报大小、不提供删除入口。", "The Widgets panel's cache and embedded-web data. The LocalState root also holds sign-in state and settings, so JiQing measures only these two spots, reports the size, and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanNgenReport(CleanRule rule, CancellationToken ct)
+    {
+        var win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            (".NET 程序集缓存", Path.Combine(win, @"Microsoft.NET\assembly")),
+            ("NGEN 本地映像（32 位）", Path.Combine(win, @"assembly\NativeImages_v4.0.30319_32")),
+            ("NGEN 本地映像（64 位）", Path.Combine(win, @"assembly\NativeImages_v4.0.30319_64")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("这类缓存的正经清法是走 ngen 工具重新生成，手工删文件会触发全量重编译、程序首启变慢——极清只报大小、不提供删除入口。", "The proper way to trim this cache is the ngen tool; deleting files by hand triggers a full recompile and slow first launches. JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanSpotifyStoreReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("Spotify 商店版缓存", Path.Combine(local, @"Packages\SpotifyAB.SpotifyMusic_zpdnekdrzrea0\LocalCache\Spotify\Data")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("微软商店版 Spotify 的流式缓存（官网版在另一条规则里）。这条路径目前只有社区单源情报、量级没实测，极清先只报大小、不提供删除入口。", "The Microsoft Store build of Spotify's streaming cache (the official build is a different item). This path rests on a single community source with no measured size so far, so JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanKimiUpdaterReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("Kimi 更新包目录", Path.Combine(local, "kimi-desktop-updater")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("Kimi 下载好留下的更新安装包，和豆包、千问的更新包残留是同一家人。目前只有单方实测来源，极清先只报大小、不提供删除入口。Kimi 的本地工作数据不在这里、永不统计。", "Update packages Kimi downloaded and left behind — the same leftover family as Doubao's and Qianwen's. Single field source so far, so JiQing only reports the size and offers no delete entry. Kimi's local work data is not here and is never counted."), ct);
+    }
+
+    private static ItemScanResult ScanDoubaoCacheReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var ud = Path.Combine(local, @"Doubao\User Data");
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("豆包主缓存 Cache", Path.Combine(ud, "Cache")),
+            ("豆包主缓存 Code Cache", Path.Combine(ud, "Code Cache")),
+            ("豆包主缓存 GPUCache", Path.Combine(ud, "GPUCache")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("子目录集目前是按 Electron 同构推断、未经逐项核实，极清先只报大小、不提供删除入口。对话与设置在 %AppData%\\Doubao，永不统计。", "The subfolder set is inferred from the Electron layout and not yet verified item by item, so JiQing only reports the size and offers no delete entry. Chats and settings live in %AppData%\\Doubao and are never counted."), ct);
+    }
+
+    private static ItemScanResult ScanDoubaoHotfixReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("豆包热更新包", Path.Combine(local, @"Doubao\User Data\hot_fix")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("哪个版本正在用，从路径上分不出来——删错可能让豆包回滚或重新下载。极清只报大小、不提供删除入口。", "Which version is currently in use cannot be told from the path — deleting the wrong one can roll Doubao back or force a re-download. JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanCodexCacheReport(CleanRule rule, CancellationToken ct)
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var root = Path.Combine(appData, "Codex");
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("Codex 缓存 Cache", Path.Combine(root, "Cache")),
+            ("Codex 缓存 Code Cache", Path.Combine(root, "Code Cache")),
+            ("Codex 缓存 GPUCache", Path.Combine(root, "GPUCache")),
+            ("Codex 缓存 DawnCache", Path.Combine(root, "DawnCache")),
+            ("Codex 缓存 DawnGraphiteCache", Path.Combine(root, "DawnGraphiteCache")),
+            ("Codex 缓存 DawnWebGPUCache", Path.Combine(root, "DawnWebGPUCache")),
+            ("Codex 缓存 Shared Dictionary", Path.Combine(root, @"Shared Dictionary\cache")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("Codex 桌面端（非商店版落点）的缓存；商店版另有一档专条，两边不重叠。本条路径为厂商自列单源，极清先只报大小、不提供删除入口。", "The Codex desktop app's cache (non-Store location); the Store build has its own tier-one item and the two do not overlap. This path is a single vendor-listed source, so JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanWemeetRecordingsReport(CleanRule rule, CancellationToken ct)
+    {
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("腾讯会议录制（Tencent Meeting）", Path.Combine(docs, "Tencent Meeting")),
+            ("腾讯会议录制（WeMeet）", Path.Combine(docs, "WeMeet")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("录制是你的会议成果（默认位置；开会时改过保存位置的话这里只统计默认目录）。极清只报大小、不提供删除入口——要清请在腾讯会议里删，或自己打开文件夹挑。", "Recordings are your own work (default locations; if you picked another location during a meeting, only the defaults are counted). JiQing only reports the size and offers no delete entry — clear them inside Tencent Meeting, or open the folders and pick through them yourself."), ct);
+    }
+
+    private static ItemScanResult ScanJavaInstallCacheReport(CleanRule rule, CancellationToken ct)
+    {
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("Java 安装缓存", Path.Combine(programData, @"Oracle\Java\installcache")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("和「安装包缓存」是一家人：看着像缓存、删了可能丢修复/卸载的源。路径为 winapp2 单源、量级待样本，极清先只报大小、不提供删除入口。", "Same family as the Package Cache: it looks like cache, but deleting it can cost you repair/uninstall sources. Single winapp2 source with no measured size yet — JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanDiagTrackReport(CleanRule rule, CancellationToken ct)
+    {
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("DiagTrack ETL 日志", Path.Combine(programData, @"Microsoft\Diagnosis\ETLLogs")),
+            ("诊断日志 CSP", Path.Combine(programData, @"Microsoft\DiagnosticLogCSP")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("内容是纯日志、系统可再生，但落点与体量目前只有 winapp2 单源情报，极清先只报大小、不提供删除入口，攒真机样本后再议。", "Plain logs the system regenerates, but the locations and typical sizes rest on a single winapp2 source so far — JiQing only reports the size and offers no delete entry until real-machine samples arrive."), ct);
+    }
+
+    private static ItemScanResult ScanUsoLogsReport(CleanRule rule, CancellationToken ct)
+    {
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("USO 更新日志", Path.Combine(programData, @"USOShared\Logs")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("Windows 更新编排服务的 ETL 日志：纯日志，但只有 winapp2 单源情报，极清先只报大小、不提供删除入口，攒真机样本后再议。", "ETL logs of the Windows Update Orchestrator: plain logs, but a single winapp2 source so far — JiQing only reports the size and offers no delete entry until real-machine samples arrive."), ct);
+    }
+
+    /// <summary>
+    /// CapabilityAccessManager.db-wal 异常膨胀报告（v0.3.26.0，自学轮
+    /// r15 候选、用户点「入」）：Win11 的权限记录数据库 WAL 文件被一个
+    /// bug 撑大（正常约 1.6 MB，实测异常 70～513 GB）。与系统空间页的
+    /// CAM 专项体检（v0.3.7）同源同口径：阈值直接用引擎
+    /// CamLogic.WalReportThresholdBytes（≥1 GB 才报），路径拼装只用
+    /// CamLogic 的目录/文件名常量；未达阈值或读不到（目录受系统保护、
+    /// 非管理员读失败）一律安静无命中——扫描侧只负责「报出来＋指路」，
+    /// 含不含修复的处置分流与安全清理都在系统空间页的 CAM 专项里，
+    /// 本项永不给删除入口、更不许建议用户直接删这个文件。
+    /// </summary>
+    private static ItemScanResult ScanCapabilityAccessWalReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var wal = Path.Combine(programData, CamLogic.DirFromProgramData, CamLogic.WalFileName);
+        long bytes = 0;
+        try { var fi = new FileInfo(wal); if (fi.Exists) bytes = fi.Length; } catch { bytes = 0; }
+        if (bytes < CamLogic.WalReportThresholdBytes) return item;
+        item.ReportBytes = bytes;
+        item.ReportLines.Add($"{Loc.T("权限记录日志（.db-wal）", "Permission-record log (.db-wal)")}：{wal}｜{Format.Bytes(bytes)}");
+        item.Note = Loc.T("这是 Windows 11 一个已知 bug 撑大的应用权限记录日志：正常只有约 1.6 MB，异常能涨到几百 GB。正解是装 KB5095093 更新（2026 年 7 月已全量推送）——构建还没含修复的，装上更新并重启，系统会自己清掉它。不要直接删这个文件：它是在线数据库的写前日志，活删会损坏权限数据库。想立刻处理，去左侧「系统空间」页的「权限记录日志专项（CAM）」：那边会先看你这台的构建含没含修复，再决定能不能安全清理。",
+            "This is the app permission-record log ballooned by a known Windows 11 bug: normally about 1.6 MB, it can grow to hundreds of GB. The proper fix is the KB5095093 update (fully rolled out in July 2026) — on a build without the fix, installing the update and restarting lets the system clear it itself. Do not delete this file directly: it is the write-ahead log of a live database, and deleting it live can corrupt the permission database. To deal with it right away, use the permission-log special check (CAM) on the System space page — it first checks whether your build carries the fix, then decides whether a safe cleanup is possible.");
+        return item;
+    }
+
+    private static ItemScanResult ScanOfficeFileCacheReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("Office 文档上传缓存", Path.Combine(local, @"Microsoft\Office\16.0\OfficeFileCache")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("里面混着还没同步到 OneDrive/SharePoint 的文档版本，误删可能丢掉未同步的修改——极清只报大小、不提供删除入口，更不要手工去删。", "It can hold document versions not yet synced to OneDrive/SharePoint — deleting by hand could lose unsynced edits. JiQing only reports the size and offers no delete entry; do not delete it manually either."), ct);
+    }
+
+    private static ItemScanResult ScanSunloginLogsReport(CleanRule rule, CancellationToken ct)
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("向日葵日志（SunloginClient）", Path.Combine(appData, @"Oray\SunloginClient\log")),
+            ("向日葵日志（AweSun）", Path.Combine(appData, @"Oray\AweSun\log")),
+            ("向日葵日志（安装目录）", Path.Combine(programFiles, @"Oray\SunLogin\SunloginClient\log")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("向日葵的连接/文件传输/操作日志，含连接记录。路径情报扎实但只有取证向单源，极清先只报大小、不提供删除入口，观察体量后再议。", "Sunlogin's connection, file-transfer and operation logs — they contain connection records. The paths are solid but from a single forensics source, so JiQing only reports the size and offers no delete entry for now."), ct);
+    }
+
+    private static ItemScanResult ScanIqiyiReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("爱奇艺目录（iQIYI）", Path.Combine(local, "iQIYI")),
+            ("爱奇艺目录（Qiyi）", Path.Combine(local, "Qiyi")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("单源情报说这两根下有 Cache/temp 子目录，子结构未经互证，极清先整根只报大小、不提供删除入口，真机核到子结构再拆细。离线下载的 .qsv 在别处（归离线视频口径），本条不统计。", "A single source mentions Cache/temp subfolders under these roots but the layout is unverified, so JiQing reports the roots' total size only and offers no delete entry until a real machine confirms the structure. Offline .qsv downloads live elsewhere (the offline-videos item) and are not counted."), ct);
+    }
+
+    private static ItemScanResult ScanJetBrainsLogsReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var root = Path.Combine(local, "JetBrains");
+        var candidates = new List<(string Label, string Dir)>();
+        try
+        {
+            if (Directory.Exists(root))
+                foreach (var ide in Directory.EnumerateDirectories(root))
+                    candidates.Add(($"JetBrains 日志（{Path.GetFileName(ide)}）", Path.Combine(ide, "log")));
+        }
+        catch { }
+        return ScanReportDirs(rule, candidates,
+            Loc.T("现行规则只收了各 IDE 的 caches 子目录，log 还没收。本轮未复核一手文档，极清先只报大小、不提供删除入口，核实后再议并入。", "The current rule covers only each IDE's caches subfolders, not log. The primary doc was not re-verified this round — JiQing only reports the size and offers no delete entry until then."), ct);
+    }
+
+    /// <summary>BrowserMetrics 只报告：Chrome/Edge 的 User Data\BrowserMetrics
+    /// 下 .pma 文件按浏览器汇成一行。</summary>
+    private static ItemScanResult ScanBrowserMetricsReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var spots = new (string Label, string Dir)[]
+        {
+            ("Chrome", Path.Combine(local, @"Google\Chrome\User Data\BrowserMetrics")),
+            ("Edge", Path.Combine(local, @"Microsoft\Edge\User Data\BrowserMetrics")),
+        };
+        long grand = 0;
+        foreach (var (label, dir) in spots)
+        {
+            long total = 0;
+            try
+            {
+                if (Directory.Exists(dir))
+                    foreach (var f in Directory.EnumerateFiles(dir, "*.pma"))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        try { total += new FileInfo(f).Length; } catch { }
+                    }
+            }
+            catch { }
+            if (total > 0)
+            {
+                grand += total;
+                item.ReportLines.Add(Loc.T($"{label} 指标文件：{dir}｜{Format.Bytes(total)}", $"{label} metrics files: {dir} | {Format.Bytes(total)}"));
+            }
+        }
+        if (grand > 0)
+        {
+            item.ReportBytes = grand;
+            item.Note = Loc.T("浏览器自己的指标遥测文件。来源为 winapp2 单源、体量分布不明，极清先只报大小、不提供删除入口，攒样本后可随浏览器缓存家族再议。", "The browsers' own metrics telemetry files. Single winapp2 source and unknown size distribution — JiQing only reports the size and offers no delete entry until samples arrive.");
+        }
+        return item;
+    }
+
+    private static ItemScanResult ScanKuwoReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("酷我缓存（LocalAppData 说）", Path.Combine(local, @"Kuwo\KuwoMusic\Cache")),
+            ("酷我缓存（用户目录说）", Path.Combine(profile, @"KwMusic\Cache")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("落点有两说，两处都量、报总量，哪台机器上哪处真实存在，真机样本说了算。%AppData%\\Kuwo\\KuwoMusic 里有歌单文件，绝不在此列。极清只报大小、不提供删除入口。", "Two reported locations — both are measured and totaled; real-machine samples will tell which one actually exists. %AppData%\\Kuwo\\KuwoMusic holds playlist files and is never included. JiQing only reports the size and offers no delete entry."), ct);
+    }
+
+    private static ItemScanResult ScanYuanbaoReport(CleanRule rule, CancellationToken ct)
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)>
+        {
+            ("元宝目录（Tencent 说）", Path.Combine(appData, @"Tencent\Yuanbao")),
+            ("元宝目录（包名说）", Path.Combine(local, "com.tencent.yuanbao")),
+        };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("落点有两说，两根都量、报总量，真机核实根目录归属后再议。极清只报大小、不提供删除入口。", "Two reported roots — both are measured and totaled until a real machine settles which root is real. JiQing only reports the size and offers no delete entry."), ct);
     }
 
     /// <summary>Jan 的数据目录：读它自己的 settings.json 里的 data_folder
@@ -1693,7 +2746,12 @@ public static class WebCleanerService
     private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? rootPath, uint flags);
     private const uint SHERB_NOCONFIRMATION = 0x1, SHERB_NOPROGRESSUI = 0x2, SHERB_NOSOUND = 0x4;
 
-    public static async Task<CleanReport> CleanAsync(List<ItemScanResult> selected, bool dryRun, CancellationToken ct, IProgress<string>? progress = null)
+    /// <summary>
+    /// 执行清理。sourceLabel（v0.3.19.0）：非空＝这批来自某个专页（如
+    /// QQ/微信专清页），隔离批次来源与历史摘要都带上它——历史页一眼能
+    /// 看出这批是哪儿清的；首页清理不传、沿用「清理」口径不变。
+    /// </summary>
+    public static async Task<CleanReport> CleanAsync(List<ItemScanResult> selected, bool dryRun, CancellationToken ct, IProgress<string>? progress = null, string? sourceLabel = null, bool chatScope = false)
     {
         return await Task.Run(() =>
         {
@@ -1701,11 +2759,28 @@ public static class WebCleanerService
             long freeBefore = SafeFreeSpace(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
             report.EstimatedBytes = selected.Where(s => !s.Rule.NoQuarantine).Sum(s => s.TotalSize);
 
+            // 专清整批分流（v0.3.22.0；A8 v0.3.23.0 补存量口径）：专清量级
+            // （群图片单项可达上百 GB）经常装不进隔离区——整批超过隔离区
+            // 可用额（上限 − 当前存量）就整批直删、不进隔离区；装得下仍
+            // 整批进隔离区。判定收敛在 ForecastChatBatch 一处（引擎
+            // DecideBatchDisposal 是其核心），桥接层 A3 过锁预判与本处
+            // 执行共用它，不许各算各的。首页清理不传 chatScope，永远全
+            // 走隔离区，口径一字不变。
+            var forecast = ForecastChatBatch(selected, chatScope);
+            long batchBytes = forecast.BatchBytes;
+            bool directBatch = forecast.DirectDelete;
+            if (directBatch)
+                report.Notes.Add(dryRun
+                    ? Loc.T($"本批共 {Format.Bytes(batchBytes)}，超过隔离区可用额（上限 {WebState.Settings.QuarantineCapGB:F0} GB，已存 {Format.Bytes(forecast.UsedBytes)}）装不下：真实清理时将整批直接删除、不进隔离区、不可恢复（本次演习未执行）。",
+                        $"This batch totals {Format.Bytes(batchBytes)} — over the room left in quarantine (cap {WebState.Settings.QuarantineCapGB:F0} GB, {Format.Bytes(forecast.UsedBytes)} already held), so it cannot be held: a real cleanup would delete it all directly, with no quarantine and no recovery (dry run — nothing was executed).")
+                    : Loc.T($"本批共 {Format.Bytes(batchBytes)}，超过隔离区可用额（上限 {WebState.Settings.QuarantineCapGB:F0} GB，已存 {Format.Bytes(forecast.UsedBytes)}）装不下：将整批直接删除、不进隔离区、不可恢复（逐项实际删除数见下方明细）。",
+                        $"This batch totals {Format.Bytes(batchBytes)} — over the room left in quarantine (cap {WebState.Settings.QuarantineCapGB:F0} GB, {Format.Bytes(forecast.UsedBytes)} already held), so it cannot be held: it will be deleted directly, with no quarantine and no recovery (per-item actuals below)."));
+
             var elevated = IsElevated();
             if (!dryRun) EnforceQuarantineCap(); // F7：真实清理前先按上限淘汰最旧批次（演习不动任何文件，不淘汰）
             // F4：演习模式不建真批次——用内存批次组报告，隔离区不落任何盘，
             // 不会出现磁盘上不存在的幽灵批次/条目，报告也不再展示演习批次号。
-            var batch = dryRun ? new QuarantineBatch { Source = Loc.T("演习运行", "Dry run") } : WebState.Quarantine.CreateBatch(Loc.T("清理", "Cleanup"));
+            var batch = dryRun ? new QuarantineBatch { Source = Loc.T("演习运行", "Dry run") } : WebState.Quarantine.CreateBatch(sourceLabel ?? Loc.T("清理", "Cleanup"));
             report.BatchId = dryRun ? "" : batch.BatchId;
             bool batchUsed = false;
             // 失败呈现（v0.2.0.4）：逐文件原始错误先攒着，循环后统一归类——占用/无权限/
@@ -1729,6 +2804,10 @@ public static class WebCleanerService
             long runQuarantinedBytes = 0;
             long BatchQuarantined() => batch.Entries.Where(e => e.Status == "Quarantined").Sum(e => e.Size);
 
+            // 看删分离的删侧（v0.3.17.0）：进程守卫在清理执行前统一复查一次
+            // 当前进程——扫描时在跑、现在已关的照常清；现在还在跑的整项跳过
+            // 并在报告里明说（与扫描侧的 RunningGuards 提示同一口径）。
+            var runningAtClean = Scanner.CurrentProcessNames();
             foreach (var item in selected)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1736,6 +2815,13 @@ public static class WebCleanerService
                 progress?.Report($"正在处理：{rule.Name}");
 
                 if (rule.Tier == Tier.Three) { report.Notes.Add(Loc.T($"{rule.Name}：只报告项，已跳过", $"{Loc.Pick(rule.Name, rule.NameEn)}: report-only item, skipped")); continue; }
+                var guardHit = rule.SkipIfProcessRunning.FirstOrDefault(pr => runningAtClean.Contains(pr));
+                if (guardHit != null)
+                {
+                    report.SkippedFiles += item.Files.Count;
+                    report.Notes.Add(Loc.T($"{rule.Name}：{guardHit} 正在运行，本项已跳过（关闭后可清）", $"{Loc.Pick(rule.Name, rule.NameEn)}: {guardHit} is running; this item was skipped (close it and clean again)"));
+                    continue;
+                }
                 if (rule.NeedsAdmin && !elevated)
                 {
                     report.SkippedFiles += item.Files.Count;
@@ -1830,7 +2916,7 @@ public static class WebCleanerService
                     }
                     if (qFiles.Count > 0)
                     {
-                        var qOutcome = WebState.Quarantine.MoveIn(batch, qFiles, dryRun);
+                        var qOutcome = WebState.Quarantine.MoveIn(batch, qFiles, dryRun, ct);
                         batchUsed = true;
                         report.ProcessedFiles += qOutcome.Moved;
                         report.SkippedFiles += qOutcome.Failed;
@@ -1843,6 +2929,7 @@ public static class WebCleanerService
                         var directOk = new List<string>();
                         foreach (var f in directFiles)
                         {
+                            ct.ThrowIfCancellationRequested(); // A7：直删循环补取消打点（旧版整段无检查）
                             if (dryRun) { directOk.Add(f.Path); directBytes += f.Size; report.ProcessedFiles++; continue; }
                             try
                             {
@@ -1869,10 +2956,40 @@ public static class WebCleanerService
                     continue;
                 }
 
-                // 文件类：进隔离区
+                // 文件类：进隔离区（专清整批超上限时整批直删，判定见函数
+                // 开头 directBatch；直删逐文件剥属性→删除→复核，与大日志
+                // 直删段同一手法，错误同样归类进跳过计数）
                 var files = item.Files.Select(f => (f.Path, rule.Id, rule.Name)).ToList();
                 if (files.Count == 0) continue;
-                var outcome = WebState.Quarantine.MoveIn(batch, files, dryRun);
+                if (directBatch)
+                {
+                    int okCount = 0; long okBytes = 0;
+                    foreach (var f in item.Files)
+                    {
+                        ct.ThrowIfCancellationRequested(); // A7：整批直删逐文件取消打点，点取消秒级停
+                        if (dryRun) { okCount++; okBytes += f.Size; report.ProcessedFiles++; continue; }
+                        try
+                        {
+                            File.SetAttributes(f.Path, FileAttributes.Normal);
+                            File.Delete(f.Path);
+                            if (File.Exists(f.Path)) throw new IOException("删除后文件仍存在");
+                            okCount++; okBytes += f.Size; report.ProcessedFiles++;
+                        }
+                        catch (Exception ex)
+                        {
+                            report.SkippedFiles++;
+                            ClassifyError(rule.Name, $"{f.Path}: {ex.Message}");
+                        }
+                    }
+                    if (okCount > 0)
+                        report.Notes.Add(dryRun
+                            ? Loc.T($"{rule.Name}：{okCount} 个文件（共 {Format.Bytes(okBytes)}）将直接删除、不进隔离区、不可恢复（演习未执行）",
+                                $"{Loc.Pick(rule.Name, rule.NameEn)}: {okCount} file(s) ({Format.Bytes(okBytes)}) would be deleted directly — no quarantine, no recovery (dry run, not executed)")
+                            : Loc.T($"{rule.Name}：{okCount} 个文件（共 {Format.Bytes(okBytes)}）已直接删除、未进隔离区、不可恢复",
+                                $"{Loc.Pick(rule.Name, rule.NameEn)}: {okCount} file(s) ({Format.Bytes(okBytes)}) deleted directly — not quarantined, not recoverable"));
+                    continue;
+                }
+                var outcome = WebState.Quarantine.MoveIn(batch, files, dryRun, ct);
                 batchUsed = true;
                 report.ProcessedFiles += outcome.Moved;
                 report.SkippedFiles += outcome.Failed;
@@ -1900,7 +3017,8 @@ public static class WebCleanerService
             {
                 TimeUtc = DateTime.UtcNow,
                 Kind = dryRun ? "clean-dryrun" : "clean",
-                Summary = $"清理完成：处理 {report.ProcessedFiles} 个文件，跳过 {report.SkippedFiles}，实测释放 {(report.MeasuredFreedBytes is long mb ? Format.Bytes(mb) : "未测得")}",
+                Summary = (sourceLabel == null ? "清理完成：" : $"清理完成（{sourceLabel}{(directBatch && !dryRun ? " · 专清直删、未进隔离区" : "")}）：")
+                          + $"处理 {report.ProcessedFiles} 个文件，跳过 {report.SkippedFiles}，实测释放 {(report.MeasuredFreedBytes is long mb ? Format.Bytes(mb) : "未测得")}",
                 Bytes = report.EstimatedBytes,
                 MeasuredFreeDelta = report.MeasuredFreedBytes,
                 BatchId = report.BatchId,
@@ -1923,6 +3041,9 @@ public static class WebCleanerService
     /// </summary>
     public static void EnforceQuarantineCap()
     {
+        // A9：与还原/彻底删除共用 QuarantineOpsMutex——淘汰不许与还原
+        // 撞同一批次。同步 Wait：本方法被清理线程与启动流程同步调用。
+        QuarantineOpsMutex.Wait();
         try
         {
             long cap = (long)(WebState.Settings.QuarantineCapGB * 1024d * 1024 * 1024);
@@ -1939,6 +3060,7 @@ public static class WebCleanerService
             }
         }
         catch (Exception ex) { StartupLog.LogException("隔离区上限淘汰失败（已跳过）", ex); }
+        finally { QuarantineOpsMutex.Release(); }
     }
 
     private static (bool Ok, string Message) RunDeliveryOptClean()
@@ -1983,6 +3105,7 @@ public static class WebCleanerService
             // 分析时汇总「已删文件残留」；文件夹根/遍历路线不收（sink 保持 null）。
             List<DeletedMftRecord>? deletedSink = null;
             List<MftEntry>? liveSink = null;
+            int walkSkipped = 0; // B13：遍历路线跳过的目录数（链接/读不动），回填 AnalysisResult.SkippedDirs
             // 分析根可以是整盘（C:\）或任意自定义文件夹（v0.3.2）。自定义根的
             // 路线口径：所在盘是 NTFS 且已提权时，仍直读「整盘」MFT 再按根路径
             // 前缀过滤（MFT 是整卷结构，没有按目录读的读法；整盘读完也就几秒，
@@ -2015,14 +3138,14 @@ public static class WebCleanerService
                 {
                     if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                     StartupLog.LogException($"[设备] {driveRoot} MFT 读取失败，已降级目录遍历", ex);
-                    raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct);
+                    raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct, onSkipped: _ => walkSkipped++);
                     route = AnalysisRoute.Walk;
                     note = Loc.T($"本次路线：目录遍历（MFT 读取失败：{HumanError.Sanitize(ex.Message, "已改走目录遍历")}）", $"Route: folder walk (MFT read failed: {HumanError.Sanitize(ex.Message, "fell back to folder walk")})");
                 }
             }
             else
             {
-                raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct);
+                raw = DirectoryWalker.Walk(rootNorm, GetClusterSize(driveRoot), ct, onSkipped: _ => walkSkipped++);
                 route = AnalysisRoute.Walk;
                 note = fs == ""
                     ? Loc.T("本次路线：目录遍历（读不到该盘的分区格式，设备可能未就绪）", "Route: folder walk (the drive's file system could not be read — the device may not be ready)")
@@ -2035,6 +3158,7 @@ public static class WebCleanerService
                 StartupLog.Stage($"[设备] 分析耗时较长：{driveRoot} 用了 {sw.Elapsed.TotalSeconds:F0} 秒（路线 {route}）——慢盘/坏盘上属常见，真卡死时看 [设备] 分析开始行定位");
             var rootNode = SpaceAnalyzer.BuildTree(rootNorm, raw);
             var result = new AnalysisResult { Root = rootNode, Route = route, Elapsed = sw.Elapsed };
+            if (route == AnalysisRoute.Walk) result.SkippedDirs = walkSkipped;
             // 残留全景只对整盘 MFT 分析成立：文件夹根是整盘读后过滤的子集，
             // 拿子集算全盘残留会把数算小、口径还说不清，宁可整节不出现。
             if (isDriveRoot && route == AnalysisRoute.Mft && deletedSink != null && liveSink != null)

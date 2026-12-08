@@ -190,6 +190,28 @@ public static class SpecialJudges
             : OversizedLogDisposal.DirectDelete;
     }
 
+    public enum BatchDisposal { Quarantine, DirectDelete }
+
+    /// <summary>
+    /// 专清整批分流的唯一判定点（v0.3.22.0；A8 v0.3.23.0 补存量口径）：
+    /// 跟隔离区上限走——整批字节数超过「上限 − 当前存量」就整批直删、
+    /// 不进隔离区；装得下就整批进隔离区。动因是专清量级（群图片单项
+    /// 可达上百 GB），硬塞隔离区既搬不动也腾不出地。v0.3.23.0 前只比
+    /// batch 与 cap 本身：隔离区已有存量时判进隔离区、EnforceCap 转头
+    /// 就把最旧批次（含刚进的）整批淘汰——判定与执行打架。本版与
+    /// DecideOversizedLogDisposal 对齐：可用额 = cap − used，used 由
+    /// 宿主按 TotalQuarantinedBytes 传入，前端预判同口径。capBytes ≤ 0
+    /// 视为不设上限，恒进隔离区。用户日后若改口径（比如逐项分流），
+    /// 只改这一处，宿主与前端预判都跟它走。
+    /// </summary>
+    public static BatchDisposal DecideBatchDisposal(long batchBytes, long capBytes, long usedBytes)
+    {
+        if (capBytes <= 0) return BatchDisposal.Quarantine;
+        return batchBytes <= capBytes - usedBytes
+            ? BatchDisposal.Quarantine
+            : BatchDisposal.DirectDelete;
+    }
+
     /// <summary>
     /// 从全盘原始记录里挑异常膨胀日志：跳过目录、按名+大小判定、过路径黑名单
     /// （黑名单命中的单独计数——系统目录里的巨型日志再大也不碰）、按规范化

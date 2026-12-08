@@ -65,6 +65,7 @@ window.AnalysisView = (function () {
       <button class="btn primary" id="anStart">${icon('chart')}${L('开始分析','Start analysis')}</button>
       <button class="btn" id="anCancel" style="display:none">${L('取消','Cancel')}</button>
       <button class="btn" id="anExport">${icon('export')}${L('导出报告 · 给 AI 分析','Export report · For AI analysis')}</button>
+      <button class="btn" id="anAskAi">${icon('chat')}${L('问 AI（整盘）','Ask AI (whole drive)')}</button>
       <label class="check-line" title="${L('导出给 AI 看的报告时，把路径里的 Windows 用户名换成占位符','In the report exported for an AI, replace the Windows username in paths with a placeholder')}"><input type="checkbox" id="anRedact" checked> ${L('导出时隐藏用户名','Hide username in export')}</label>
       <span class="an-route" id="anRoute">${L('正在读取分析状态…','Loading analysis status…')}</span>
     </div>
@@ -131,6 +132,7 @@ window.AnalysisView = (function () {
     $('#anPickFolder').onclick = pickCustomFolder;
     $('#anCancel').onclick = () => B.call('analysis.cancel');
     $('#anExport').onclick = exportReport;
+    $('#anAskAi').onclick = askAiWhole;
     $('#anUp').onclick = async () => { applyState(await B.call('analysis.up')); };
     $('#anBigOnly').onchange = (e) => { A.bigOnly = e.target.checked; loadFiles(); };
     $$('#anTree th[data-k]').forEach((th) => th.onclick = async () => {
@@ -989,6 +991,11 @@ window.AnalysisView = (function () {
       { label: L('复制文件名','Copy file name'), icon: 'copy', action: async () => { await B.call('clipboard.setText', { text: baseName(path) }); toast(L('文件名已复制。','File name copied.')); } },
       { sep: true },
       ...searchItems(path),
+      // 浏览器 File System 无名占用专属（v0.3.16.0）：路径命中模式才有这一项，
+      // 出身份卡（归属站点/文件头格式/成因/浏览器内清理指路）——只看不删。
+      ...(!isDir && /\\User Data\\[^\\]+\\File System\\/i.test(path)
+        ? [{ label: L('身份识别：这是什么','Identify: what is this?'), icon: 'detail', action: () => identifyNode(path) }]
+        : []),
       { label: L('问 AI：这是什么、能不能删','Ask AI: what is this, can I delete it?'), icon: 'chat', action: () => askAiNode(path, isDir) },
       { label: L('导出给 AI 分析','Export for AI analysis'), icon: 'export', action: () => exportItemReport(path, isDir) },
       // 缩略图/图标缓存文件专属（v0.3.6）：这类 .db 里塞着一堆小图，可预览内容
@@ -1024,6 +1031,84 @@ window.AnalysisView = (function () {
     } catch (e) {
       if (box) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
     }
+  }
+  // 身份识别（v0.3.16.0）：浏览器 File System 无名占用的身份卡。数据全由
+  // 宿主只读采集（文件头 magic bytes＋Origins 归属库），这里只渲染；
+  // 卡里没有任何删除入口——这类文件要在浏览器里按站点清，卡底写了路。
+  async function identifyNode(path) {
+    const root = $('#modalRoot');
+    root.innerHTML = `<div class="modal-mask"><div class="modal wide">
+      <div class="modal-h">${icon('detail')}${L('身份识别：','Identify: ')}${esc(baseName(path))}</div>
+      <div class="modal-b plain"><div id="idCardBody"><div class="ai-note">${L('正在认这个文件的身份（只读文件头，不动文件）…','Identifying this file (reading its header only — the file is not touched)…')}</div></div></div>
+      <div class="modal-f"><button class="btn primary" data-act="close">${L('关闭','Close')}</button></div>
+    </div></div>`;
+    const close = () => { root.innerHTML = ''; };
+    $('[data-act="close"]', root).onclick = close;
+    $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(); });
+    const box = $('#idCardBody', root);
+    try {
+      const idc = await B.call('analysis.identify', { path });
+      if (!box) return;
+      if (!idc.found) { box.innerHTML = `<div class="ai-err">${L('这个文件不在浏览器 File System 暂存区里，没有身份卡。','This file is not in a browser File System staging area — no identity card.')}</div>`; return; }
+      const row = (k, v) => v ? `<div style="display:flex;gap:10px;margin:5px 0"><span style="min-width:92px;color:var(--muted)">${esc(k)}</span><span style="flex:1;word-break:break-all">${v}</span></div>` : '';
+      box.innerHTML = `
+        ${row(L('归属', 'Belongs to'), esc(idc.browser) + ' · ' + esc(idc.profile))}
+        ${row(L('大小', 'Size'), esc(idc.sizeText))}
+        ${row(L('最后写入', 'Last written'), esc(idc.lastWriteText))}
+        ${row(L('文件头识别', 'Header says'), esc(idc.formatText))}
+        ${idc.zipFirstEntry ? row(L('包内首个文件', 'First file inside'), esc(idc.zipFirstEntry)) : ''}
+        ${idc.origins && idc.origins.length ? row(L('登记过的站点', 'Sites on record'), idc.origins.map(esc).join('<br>')) : row(L('归属站点', 'Owning site'), L('归属库里没读到明文站点（可能被浏览器锁住或格式已变）——看右边这列的总量，再去浏览器的站点数据页按大小找。', 'No plain-text site was readable in the origins store (the browser may have it locked, or the format changed) — check the total on the right, then find it by size in the browser\'s site-data page.'))}
+        ${idc.fileSystemTotalText ? row(L('该区总量', 'Area total'), esc(idc.fileSystemTotalText)) : ''}
+        <div style="margin-top:10px">${esc(idc.cause)}</div>
+        <div style="margin-top:8px;color:var(--warn)">${L('极清对这类文件只报告、不提供删除入口：里面可能混着你的在线文档工程、网盘暂存等网页应用文件，删错就是真丢数据。', 'JiQing only reports these files and offers no delete entry: online-document projects, netdisk staging and other web-app files can be mixed in — deleting the wrong one loses real data.')}</div>
+        <div style="margin-top:8px">${esc(idc.guidance)}</div>`;
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    }
+  }
+  // 整盘问 AI（v0.3.16.0）：第一层只发总览（与导出报告同一份分层结构，
+  // 约 1–1.4 万 token），AI 点名要细看时用下钻续问——只发那一项的明细，
+  // 严禁全量文件清单直灌。下钻名单＝当前目录的子文件夹（先在目录树里
+  // 点到那一层，再开这里选）。
+  async function askAiWhole() {
+    if (!A.state || !A.state.hasResult) { toast(L('还没有分析结果，先完成一次空间分析再问 AI。', 'There is no analysis result yet — finish a space analysis first, then ask the AI.')); return; }
+    const root = $('#modalRoot');
+    const dirs = ((A.rootEntry && A.rootEntry.dirRows) || []).filter((d) => d.path);
+    root.innerHTML = `<div class="modal-mask"><div class="modal wide">
+      <div class="modal-h">${icon('chat')}${L('问 AI（整盘分析）', 'Ask AI (whole-drive analysis)')}</div>
+      <div class="modal-b plain">
+        <div class="ai-note">${L('只发总览：概况＋最大的文件夹/文件＋扩展名统计＋与上次对比（约一万多 token），不发全量文件清单；只发名称、大小这些元数据，路径按设置里的开关脱敏。AI 只给建议，不动你的文件。', 'Only the overview is sent: summary + largest folders/files + extension stats + comparison with last time (roughly ten-odd thousand tokens) — never a full file listing. Only metadata such as names and sizes is sent, with paths redacted per your settings. The AI only advises; it never touches your files.')}</div>
+        <div id="aiWholeBody" style="margin-top:10px"><div class="ai-note">${L('正在问 AI…', 'Asking the AI…')}</div></div>
+        ${dirs.length ? `<div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
+          <span style="color:var(--muted)">${L('细看当前目录下的：', 'Drill into (under current folder):')}</span>
+          <select id="aiDrillSel" style="flex:1;min-width:180px">${dirs.map((d) => `<option value="${esc(d.path)}">${esc(d.name)}（${esc(d.sizeText)}）</option>`).join('')}</select>
+          <button class="btn small" id="aiDrillBtn">${L('把它的明细续发给 AI', 'Send its details to the AI')}</button>
+        </div>
+        <div id="aiDrillBody" style="margin-top:10px"></div>` : ''}
+      </div>
+      <div class="modal-f"><button class="btn primary" data-act="close">${L('关闭', 'Close')}</button></div>
+    </div></div>`;
+    const close = () => { root.innerHTML = ''; };
+    $('[data-act="close"]', root).onclick = close;
+    $('.modal-mask', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-mask')) close(); });
+    const box = $('#aiWholeBody', root);
+    try {
+      const ai = await B.call('ai.askAnalysis');
+      if (box) box.innerHTML = aiAnswerHtml(ai);
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`;
+    }
+    const drillBtn = $('#aiDrillBtn', root);
+    if (drillBtn) drillBtn.onclick = async () => {
+      const sel = $('#aiDrillSel', root);
+      const dbox = $('#aiDrillBody', root);
+      if (!sel || !dbox) return;
+      dbox.innerHTML = `<div class="ai-note">${L('正在把这个文件夹的明细发给 AI…', 'Sending this folder\'s details to the AI…')}</div>`;
+      try {
+        const ai = await B.call('ai.askAnalysisDir', { path: sel.value, isDir: true });
+        dbox.innerHTML = aiAnswerHtml(ai);
+      } catch (e) { dbox.innerHTML = `<div class="ai-err">${esc(e.message)}</div>`; }
+    };
   }
   // 缓存内容预览（v0.3.6）：宿主核验文件身份后抠出内嵌图片，这里只展示。
   async function previewCacheImages(path) {
