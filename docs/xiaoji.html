@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小极 · 极清看板娘</title>
+<meta name="description" content="小极是极清的看板娘、极系列共用的人物。这一页介绍她在软件里的五种状态、人物设计，以及身上记号的出处。">
+<style>
+  :root{
+    --bg:#081120;
+    --bg2:#0b1a30;
+    --surface:#0e2138;
+    --surface2:#12283f;
+    --border:#1d3a55;
+    --text:#e8f0f8;
+    --muted:#9db4c8;
+    --accent:#22c9b8;
+    --accent2:#38bdf8;
+    --radius:14px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    background:var(--bg);
+    color:var(--text);
+    font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB",system-ui,sans-serif;
+    line-height:1.7;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:var(--accent2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1020px;margin:0 auto;padding:0 20px}
+
+  /* 顶部 */
+  header{
+    position:relative;
+    background:radial-gradient(900px 420px at 50% -120px,#14406b 0%,var(--bg2) 55%,var(--bg) 100%);
+    border-bottom:1px solid var(--border);
+    text-align:center;
+    padding:72px 20px 56px;
+  }
+  .back-link{position:absolute;top:18px;left:24px;font-size:13.5px}
+  .back-link a{
+    color:var(--muted);border:1px solid var(--border);
+    padding:4px 14px;border-radius:999px;background:var(--surface);
+  }
+  .back-link a:hover{text-decoration:none;border-color:var(--accent);color:var(--text)}
+  .logo-name{font-size:44px;font-weight:700;letter-spacing:4px}
+  .tagline{margin-top:14px;font-size:19px;color:var(--text)}
+  .intro{margin:14px auto 0;max-width:640px;color:var(--muted);font-size:15.5px}
+
+  /* 区块 */
+  section{padding:52px 0 8px}
+  h2{font-size:24px;font-weight:700;margin-bottom:8px}
+  .sec-sub{color:var(--muted);font-size:15px;margin-bottom:22px}
+  .body-text{max-width:760px;font-size:15.5px;margin-bottom:18px}
+  .body-text p{margin-bottom:12px}
+
+  /* 五态 */
+  .states{
+    display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-bottom:10px;
+  }
+  @media (max-width:680px){.states{grid-template-columns:repeat(2,1fr)}}
+  .state{
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:10px;
+    text-align:center;
+  }
+  .state img{display:block;width:100%;height:auto;border-radius:8px}
+  .state figcaption{font-size:14.5px;padding:10px 2px 2px}
+  .state figcaption span{display:block;color:var(--muted);font-size:13px}
+
+  /* 精细图 */
+  .shot{
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:10px;
+    margin-bottom:26px;
+  }
+  .shot img{display:block;width:100%;height:auto;border-radius:8px}
+  .shot figcaption{color:var(--muted);font-size:13.5px;padding:10px 6px 2px}
+  .gallery{
+    display:grid;grid-template-columns:repeat(3,1fr);gap:14px;
+  }
+  @media (max-width:680px){.gallery{grid-template-columns:repeat(2,1fr)}}
+  .gallery figure{
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:8px;
+  }
+  .gallery img{display:block;width:100%;height:auto;border-radius:8px}
+
+  /* 出处 */
+  .grid{
+    display:grid;grid-template-columns:repeat(2,1fr);gap:16px;
+  }
+  @media (max-width:680px){.grid{grid-template-columns:1fr}}
+  .card{
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:var(--radius);
+    padding:20px 22px;
+  }
+  .card h3{font-size:17px;margin-bottom:6px}
+  .card p{color:var(--muted);font-size:14.5px}
+
+  /* 页脚 */
+  footer{
+    margin-top:64px;
+    border-top:1px solid var(--border);
+    background:var(--bg2);
+    padding:28px 20px 36px;
+    text-align:center;
+    color:var(--muted);
+    font-size:14px;
+  }
+  footer .credit{color:var(--text);margin-bottom:6px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="back-link"><a href="index.html">← 回极清</a></div>
+  <div class="logo-name">小极</div>
+  <p class="tagline">极清的看板娘，极系列共用</p>
+  <p class="intro">她叫小极。平时待在极清的左侧栏里，软件在忙什么，她就摆出什么样子。这一页把她在软件里的状态、人物设计和身上记号的出处摆出来。</p>
+</header>
+
+<main class="wrap">
+
+  <section>
+    <h2>在极清里，她跟着状态换样子</h2>
+    <p class="sec-sub">她是极清清理时的联动形象，不是单独的角色，就是小极在软件里的样子。</p>
+
+    <div class="body-text">
+      <p>Q 版的她常驻在极清左侧栏下面，五种样子对着软件的五种时候：扫描、清理在跑，她抱着大枕头陪着；空间分析在跑，她戴上耳机听歌；翻到历史页，她揉眼睛；在「完成」的那一下——清理刚干完——她出来比个剪刀手，停几秒再回去；什么都不干的时候，她抱着鱼摸鱼。</p>
+    </div>
+
+    <div class="states">
+      <figure class="state">
+        <img src="img/xiaoji/state-work.webp" alt="小极 Q 版：干活，抱着大枕头">
+        <figcaption>干活<span>扫描、清理时</span></figcaption>
+      </figure>
+      <figure class="state">
+        <img src="img/xiaoji/state-analysis.webp" alt="小极 Q 版：分析，戴耳机听歌">
+        <figcaption>分析<span>空间分析时</span></figcaption>
+      </figure>
+      <figure class="state">
+        <img src="img/xiaoji/state-history.webp" alt="小极 Q 版：历史，揉眼睛">
+        <figcaption>历史<span>翻历史页时</span></figcaption>
+      </figure>
+      <figure class="state">
+        <img src="img/xiaoji/state-done.webp" alt="小极 Q 版：完成，比剪刀手">
+        <figcaption>完成<span>清理完成时</span></figcaption>
+      </figure>
+      <figure class="state">
+        <img src="img/xiaoji/state-idle.webp" alt="小极 Q 版：待机，抱着鱼摸鱼">
+        <figcaption>待机<span>空闲时</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>人物设计</h2>
+    <p class="sec-sub">精细版定稿图，一共九张，人物设计看这一版。</p>
+
+    <div class="body-text">
+      <p>姬发式，齐刘海，一头直发过腰，发色从银灰渐变到青绿。眼睛半垂着，总像没睡醒——她的性子就是这样，慵懒，不爱动。</p>
+      <p>本体是那件风衣：长款，敞开穿，白打底配青绿，立领上系黑丝带，口袋是大翻盖的，下摆到大腿中段。袖子是短袖，袖口有白色蝴蝶结。风衣里面是内搭和短裤，腿上穿白色过膝袜。</p>
+    </div>
+
+    <figure class="shot">
+      <img src="img/xiaoji/fine-sitting.jpg" alt="小极精细版：坐姿全身图">
+      <figcaption>精细版定稿之一。风衣、发色和三处橙色闪电都看这一张。</figcaption>
+    </figure>
+
+    <div class="gallery">
+      <figure><img src="img/xiaoji/fine-window.jpg" alt="小极精细版：窗边"></figure>
+      <figure><img src="img/xiaoji/fine-lollipop.jpg" alt="小极精细版：棒棒糖"></figure>
+      <figure><img src="img/xiaoji/fine-dangle.jpg" alt="小极精细版：晃腿"></figure>
+      <figure><img src="img/xiaoji/fine-crossleg.jpg" alt="小极精细版：盘腿"></figure>
+      <figure><img src="img/xiaoji/fine-cheekknees.jpg" alt="小极精细版：抱膝托腮"></figure>
+      <figure><img src="img/xiaoji/fine-tiptoe.jpg" alt="小极精细版：踮脚"></figure>
+      <figure><img src="img/xiaoji/fine-prone.jpg" alt="小极精细版：趴卧"></figure>
+      <figure><img src="img/xiaoji/fine-sleep.jpg" alt="小极精细版：睡觉"></figure>
+    </div>
+
+    <p class="sec-sub" style="margin-top:26px">夏日图，两张。</p>
+    <div class="gallery">
+      <figure><img src="img/xiaoji/fine-summer-boardwalk.jpg" alt="小极夏日：海边木栈道"></figure>
+      <figure><img src="img/xiaoji/fine-summer-nap.jpg" alt="小极夏日：阳伞下小睡"></figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>身上的记号，各有出处</h2>
+    <p class="sec-sub">她是极系列共用的看板娘，身上的记号分别记着两个软件。</p>
+
+    <div class="grid">
+      <div class="card">
+        <h3>橙色闪电，来自极播</h3>
+        <p>闪电只出现在三个地方：头上的发卡、风衣拉链的拉链头、拉链尾。别处不加。这个闪电是极播的记号。</p>
+      </div>
+      <div class="card">
+        <h3>一身颜色，对应极清</h3>
+        <p>衣服的白＋青绿配色、头发的银灰渐变青绿，对应的是极清。记号记着极播，颜色记着极清，两个软件的印记都在她身上。</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <p class="credit">戏言玩家 与 Muse 好大儿 共同制作</p>
+  <p>极清以 <a href="https://github.com/xiyanwanjiaa/jiqing/blob/main/LICENSE">GPLv3</a> 开源 · <a href="https://github.com/xiyanwanjiaa/jiqing">github.com/xiyanwanjiaa/jiqing</a></p>
+</footer>
+
+</body>
+</html>
