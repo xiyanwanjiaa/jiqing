@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>极清 · 简单型磁盘文件清理分析器</title>
-<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：199 条清理规则分三档，删的东西先进隔离区，空间占用能按目录分析、能跟历史快照对比。">
+<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：262 条清理规则分三档，QQ/微信聊天数据有单独的专清页，删的东西先进隔离区，空间占用能按目录分析、能跟历史快照对比。">
 <style>
   :root{
     --bg:#081120;
@@ -137,11 +137,16 @@
 
   <section>
     <h2>界面示意</h2>
-    <p class="sec-sub">下面两张是按现行版本（v0.3.11.0）界面绘制的示意图，图里的数字和条目均为示例。</p>
+    <p class="sec-sub">下面三张是按现行版本（v0.3.27.0）界面绘制的示意图，图里的数字和条目均为示例。</p>
 
     <figure class="shot">
       <img src="img/home.png" alt="极清首页示意：C 盘空间占用与开始扫描（示例数据）">
       <figcaption>首页：先看 C 盘还剩多少，点「开始扫描」后按类别列出能清的东西，每项写清大小和代价。</figcaption>
+    </figure>
+
+    <figure class="shot">
+      <img src="img/chat.png" alt="极清 QQ/微信专清页示意：按账号列出的聊天图片与视频（示例数据）">
+      <figcaption>QQ/微信专清：聊天数据单独一页，数据根自己选、自己点扫描，按账号列出图片、视频、接收文件各占多少，清理模式逐项可选；聊天数据库只报告、不动手。</figcaption>
     </figure>
 
     <figure class="shot">
@@ -156,8 +161,16 @@
 
     <div class="grid">
       <div class="card">
-        <h3>199 条清理规则，分三档</h3>
+        <h3>262 条清理规则，分三档</h3>
         <p>缓存、临时文件、更新残留这类按规则扫描。一档放心清，二档要你确认，三档只报告不动手。每条规则都写明清的是什么、删了有什么代价。</p>
+      </div>
+      <div class="card">
+        <h3>QQ / 微信专清</h3>
+        <p>聊天记录动辄上百 GB，单独一页管：按账号列出图片、视频、接收文件的占用，每项能按全部删、只删 30 天前、按月挑、或者不删来选。数据库和备份只报告，永远不给删除入口。</p>
+      </div>
+      <div class="card">
+        <h3>自带使用说明</h3>
+        <p>「关于」页里有一页十七节的使用说明，每一页、每个设置都逐项讲清，第一次用也不用四处找教程。</p>
       </div>
       <div class="card">
         <h3>隔离区，删错能恢复</h3>

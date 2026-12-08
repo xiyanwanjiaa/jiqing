@@ -12,20 +12,24 @@ Jiqing is a drive-C cleanup tool for Windows. Before cleaning anything, it spell
 
 ## ✨ Core features
 
-- **Three-tier cleanup** — 199 built-in rules in three tiers: Tier 1 is checked by default, Tier 2 is unchecked by default and asks for a second confirmation, Tier 3 only reports and is never touched by the tool. Photos, Documents, and Downloads never get one-click cleanup rules.
+- **Three-tier cleanup** — 262 built-in rules in three tiers: Tier 1 is checked by default, Tier 2 is unchecked by default and asks for a second confirmation, Tier 3 only reports and is never touched by the tool. Photos, Documents, and Downloads never get one-click cleanup rules.
+- **QQ / WeChat cleanup** — Chat data gets its own page, kept out of the Home rules: you pick the data root and start the scan yourself, and images, videos, and received files are listed per account. Each item offers four clean modes (Delete all / Only older than 30 days / By month / Do not delete); chat databases and backups are report-only and never get a delete entry.
 - **Space analysis** — A folder tree and treemap show where the space went, a reconciliation statement accounts for the disk's usage down to the difference, and a rebound list watches what grows back after cleaning. Each analysis leaves a snapshot that later runs can be compared against.
 - **Undeletable-file clinic** — When a file refuses to be deleted, Jiqing finds which process is holding it and where things are stuck, then offers graded remedies — capped at moving the file to quarantine, never force-killing a process.
 - **Residue detection** — Folders under AppData and ProgramData are matched one by one against the software installed on the machine: a folder with a living owner is not residue; only ownerless folders are listed as suspected uninstall leftovers — report-first and locked by default.
 - **AI advisor** — Connect your own AI endpoint to have scan results explained, or to ask about a specific item. The AI only gives advice and never deletes anything, and the built-in blacklist takes priority over the AI's opinion.
 - **Quarantine safety net** — Cleanup is not deletion: files move into a quarantine area first (kept for 7 days by default, adjustable) and are only truly removed once you have confirmed nothing broke — mistakes can be restored exactly as they were.
+- **Built-in user guide** — The About page carries a 17-section guide that walks through every page and every setting one by one — no need to hunt for tutorials elsewhere.
 
 ---
 
 ## 📸 Screenshots
 
-| Home | Residue detection |
+| Home | QQ / WeChat cleanup |
 | --- | --- |
-| ![Home](docs/img/home.png) | ![Residue detection](docs/img/residue.png) |
+| ![Home](docs/img/home.png) | ![QQ / WeChat cleanup](docs/img/chat.png) |
+| Residue detection |  |
+| ![Residue detection](docs/img/residue.png) |  |
 
 > Screenshots are illustrative mock-ups — no real user data. The app UI switches between English and 中文 in Settings.
 
@@ -69,7 +73,7 @@ The main program is CleanerWeb (极清.exe); the engine's self-tests live in Cle
 
 ## Cleanup
 
-199 built-in cleanup rules cover the usual space hogs: system temporary files, browser caches, chat app caches, game platform caches (Steam, Epic, WeGame, etc.), and developer tool caches (JetBrains, VS Code, Docker, etc.). Every rule records where it came from — official documentation, public hands-on reports, or cross-checks against other tools — in the rule itself.
+262 built-in cleanup rules cover the usual space hogs: system temporary files, browser caches, game platform caches (Steam, Epic, WeGame, etc.), and developer tool caches (JetBrains, VS Code, Docker, etc.). Every rule records where it came from — official documentation, public hands-on reports, or cross-checks against other tools — in the rule itself. QQ and WeChat chat data is not part of the Home rules; it lives on its own QQ / WeChat cleanup page — pick the data root, scan it separately, get numbers per account, and choose a clean mode per item. When a batch is too large for the quarantine area, a confirmation spelling out the total size and file count lets it be deleted directly instead; the chat databases themselves are always report-only.
 
 Rules come in three tiers. Tier 1 is widely accepted as safe (caches and logs) and is checked by default. Tier 2 has a clear cost when deleted (for example, having to re-download or recompile something), is unchecked by default, and asks for a second confirmation if you check it. Tier 3 only reports counts; the tool never touches it itself. The Photos, Documents, and Downloads folders never get one-click cleanup rules.
 
