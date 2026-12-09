@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>极清 · 简单型磁盘文件清理分析器</title>
-<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：199 条清理规则分三档，删的东西先进隔离区，空间占用能按目录分析、能跟历史快照对比。">
+<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：265 条清理规则分三档，删的东西先进极.后悔箱，空间占用能按目录分析、能跟历史快照对比。">
 <style>
   :root{
     --bg:#081120;
@@ -125,7 +125,7 @@
     <span class="logo-name">极清</span>
   </div>
   <p class="tagline">简单型磁盘文件清理分析器</p>
-  <p class="intro">给 Windows 用的磁盘清理工具。能清的东西按规则列清楚、写明代价，删之前先进隔离区；占地方的大文件夹也能逐层查出来，跟上次的结果对比。</p>
+  <p class="intro">给 Windows 用的磁盘清理工具。能清的东西按规则列清楚、写明代价，删之前先进极.后悔箱；占地方的大文件夹也能逐层查出来，跟上次的结果对比。</p>
   <div class="actions">
     <a class="btn btn-primary" href="https://github.com/xiyanwanjiaa/jiqing/releases/latest">下载最新版</a>
     <a class="btn btn-ghost" href="https://github.com/xiyanwanjiaa/jiqing">GitHub 仓库</a>
@@ -137,11 +137,15 @@
 
   <section>
     <h2>界面示意</h2>
-    <p class="sec-sub">下面两张是按现行版本（v0.3.11.0）界面绘制的示意图，图里的数字和条目均为示例。</p>
+    <p class="sec-sub">下面三张是按现行版本（v0.3.28.4）界面绘制的示意图，图里的数字和条目均为示例。</p>
 
     <figure class="shot">
       <img src="img/home.png" alt="极清首页示意：C 盘空间占用与开始扫描（示例数据）">
       <figcaption>首页：先看 C 盘还剩多少，点「开始扫描」后按类别列出能清的东西，每项写清大小和代价。</figcaption>
+    </figure>
+    <figure class="shot">
+      <img src="img/chat.png" alt="极清 QQ/微信专清示意：按账号列出的聊天图片与视频（示例数据）">
+      <figcaption>QQ / 微信专清：聊天数据单独一页。数据根自己选、进页自己点扫描，图片、视频、接收文件按账号列出，每项可选清理模式；聊天数据库只报告。</figcaption>
     </figure>
 
     <figure class="shot">
@@ -156,16 +160,20 @@
 
     <div class="grid">
       <div class="card">
-        <h3>199 条清理规则，分三档</h3>
+        <h3>265 条清理规则，分三档</h3>
         <p>缓存、临时文件、更新残留这类按规则扫描。一档放心清，二档要你确认，三档只报告不动手。每条规则都写明清的是什么、删了有什么代价。</p>
       </div>
       <div class="card">
-        <h3>隔离区，删错能恢复</h3>
-        <p>清理不是直接删除，文件先进隔离区，默认保留 7 天。发现某个软件不对劲，去隔离区把那一批还原回去就行。</p>
+        <h3>极.后悔箱，删错能恢复</h3>
+        <p>清理不是直接删除，文件先进极.后悔箱，默认保留 7 天。发现某个软件不对劲，去极.后悔箱把那一批还原回去就行。</p>
       </div>
       <div class="card">
         <h3>空间分析和快照对比</h3>
         <p>按目录逐层看谁在占地方，跟 WizTree 一个用法。每次分析留一份快照，下次能跟历史对比，看哪块又涨了。</p>
+      </div>
+      <div class="card">
+        <h3>下载文件夹盘点</h3>
+        <p>空间分析里把下载目录单独盘一遍：按类型和年龄分组报数，老安装包单独列一堆，每个文件带图标认得出。只报告，不给删除入口。</p>
       </div>
       <div class="card">
         <h3>残留识别</h3>
@@ -184,7 +192,7 @@
 
   <section>
     <h2>下载与反馈</h2>
-    <p class="sec-sub">安装包在 GitHub Releases 里，解压就能用；需先装 .NET 8 桌面运行时（x64）才能运行，没装的话去微软官网装一次即可。用着有问题，可以用软件「关于」页里的一键反馈直接发（不用注册账号），也可以去仓库的 Issues 里提，反馈时附上软件目录里的 startup-crash.log 会更好定位。</p>
+    <p class="sec-sub">安装包在 GitHub Releases 里，解压就能用；随包带了「极清启动器」，缺运行时它会用中文提示你去下载。用着有问题，可以用软件「关于」页里的一键反馈直接发（不用注册账号），也可以去仓库的 Issues 里提，反馈时附上软件目录里的「极清日志」文件会更好定位。</p>
     <div class="actions" style="justify-content:flex-start;margin-top:4px">
       <a class="btn btn-primary" href="https://github.com/xiyanwanjiaa/jiqing/releases/latest">去下载</a>
       <a class="btn btn-ghost" href="https://github.com/xiyanwanjiaa/jiqing/issues">反馈问题</a>

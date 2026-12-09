@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jiqing · A Simple Disk Cleanup &amp; Analysis Tool for Windows</title>
-<meta name="description" content="Jiqing is a Windows disk cleanup and analysis tool: 262 cleanup rules in three tiers, a dedicated page for QQ/WeChat chat data, everything goes to a quarantine area before deletion, and disk usage can be analyzed folder by folder and compared against past snapshots.">
+<meta name="description" content="Jiqing is a Windows disk cleanup and analysis tool: 265 cleanup rules in three tiers, a dedicated page for QQ/WeChat chat data, everything goes to the Ji Regret Box before deletion, and disk usage can be analyzed folder by folder and compared against past snapshots.">
 <style>
   :root{
     --bg:#081120;
@@ -125,7 +125,7 @@
     <span class="logo-name">Jiqing</span>
   </div>
   <p class="tagline">A simple disk cleanup &amp; analysis tool for Windows</p>
-  <p class="intro">A disk cleanup tool for Windows. Everything it can clean is listed by rule, with the cost spelled out, and files go to a quarantine area before anything is actually deleted. You can also drill into folders level by level to find what is taking up space, and compare against previous snapshots.</p>
+  <p class="intro">A disk cleanup tool for Windows. Everything it can clean is listed by rule, with the cost spelled out, and files go to the Ji Regret Box before anything is actually deleted. You can also drill into folders level by level to find what is taking up space, and compare against previous snapshots.</p>
   <div class="actions">
     <a class="btn btn-primary" href="https://github.com/xiyanwanjiaa/jiqing/releases/latest">Download the latest release</a>
     <a class="btn btn-ghost" href="https://github.com/xiyanwanjiaa/jiqing">GitHub repository</a>
@@ -137,7 +137,7 @@
 
   <section>
     <h2>Screenshots</h2>
-    <p class="sec-sub">The three images below are mock-ups drawn from the current release (v0.3.27.0). All numbers and entries in them are examples.</p>
+    <p class="sec-sub">The three images below are mock-ups drawn from the current release (v0.3.28.4). All numbers and entries in them are examples.</p>
 
     <figure class="shot">
       <img src="img/home.png" alt="Jiqing home screen mock-up: drive C: usage and the scan button (example data)">
@@ -161,7 +161,7 @@
 
     <div class="grid">
       <div class="card">
-        <h3>262 cleanup rules in three tiers</h3>
+        <h3>265 cleanup rules in three tiers</h3>
         <p>Caches, temporary files, update leftovers and the like are scanned by rule. Tier 1 is safe to clean, tier 2 needs your confirmation, tier 3 is report-only. Every rule states what it cleans and what deleting it costs.</p>
       </div>
       <div class="card">
@@ -173,12 +173,16 @@
         <p>The About page carries a 17-section guide that walks through every page and every setting one by one, so first-time users do not have to hunt for tutorials.</p>
       </div>
       <div class="card">
-        <h3>Quarantine — mistakes can be undone</h3>
-        <p>Cleanup does not delete outright. Files go to a quarantine area first and are kept for 7 days by default. If some app starts misbehaving, just restore that batch from quarantine.</p>
+        <h3>Ji Regret Box — mistakes can be undone</h3>
+        <p>Cleanup does not delete outright. Files go to the Ji Regret Box first and are kept for 7 days by default. If some app starts misbehaving, just restore that batch from the Ji Regret Box.</p>
       </div>
       <div class="card">
         <h3>Space analysis and snapshot comparison</h3>
         <p>See who is using the space, folder by folder, much like WizTree. Each analysis keeps a snapshot, so next time you can compare against history and see which folders grew.</p>
+      </div>
+      <div class="card">
+        <h3>Downloads inventory</h3>
+        <p>Space analysis also inventories the Downloads folder on its own: grouped by type and age, old installers listed separately, every file shown with its icon. Report only — there is no delete entry.</p>
       </div>
       <div class="card">
         <h3>Residue detection</h3>
@@ -197,7 +201,7 @@
 
   <section>
     <h2>Download &amp; feedback</h2>
-    <p class="sec-sub">The package is on GitHub Releases — just unzip and run; it requires the .NET 8 Desktop Runtime (x64), so install it once from Microsoft first if it is missing. If something goes wrong, you can send feedback right from the in-app one-click feedback on the About page (no account needed), or open an issue in the repository; attaching the startup-crash.log from the app folder helps a lot with locating the problem.</p>
+    <p class="sec-sub">The package is on GitHub Releases — just unzip and run; a launcher is included, and if the runtime is missing it will tell you in Chinese where to download it. If something goes wrong, you can send feedback right from the in-app one-click feedback on the About page (no account needed), or open an issue in the repository; attaching the diagnostic log (the “极清日志” file) from the app folder helps a lot with locating the problem.</p>
     <div class="actions" style="justify-content:flex-start;margin-top:4px">
       <a class="btn btn-primary" href="https://github.com/xiyanwanjiaa/jiqing/releases/latest">Download</a>
       <a class="btn btn-ghost" href="https://github.com/xiyanwanjiaa/jiqing/issues">Report an issue</a>
