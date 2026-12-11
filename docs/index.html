@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>极清 · 简单型磁盘文件清理分析器</title>
-<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：265 条清理规则分三档，删的东西先进极.后悔箱，空间占用能按目录分析、能跟历史快照对比。">
+<meta name="description" content="极清是一个 Windows 磁盘文件清理分析器：271 条清理规则分三档，删的东西先进极.后悔箱，空间占用能按目录分析、能跟历史快照对比。">
 <style>
   :root{
     --bg:#081120;
@@ -137,7 +137,7 @@
 
   <section>
     <h2>界面示意</h2>
-    <p class="sec-sub">下面三张是按现行版本（v0.3.28.4）界面绘制的示意图，图里的数字和条目均为示例。</p>
+    <p class="sec-sub">下面三张是按现行版本（v0.3.29.1）界面绘制的示意图，图里的数字和条目均为示例。</p>
 
     <figure class="shot">
       <img src="img/home.png" alt="极清首页示意：C 盘空间占用与开始扫描（示例数据）">
@@ -145,7 +145,7 @@
     </figure>
     <figure class="shot">
       <img src="img/chat.png" alt="极清 QQ/微信专清示意：按账号列出的聊天图片与视频（示例数据）">
-      <figcaption>QQ / 微信专清：聊天数据单独一页。数据根自己选、进页自己点扫描，图片、视频、接收文件按账号列出，每项可选清理模式；聊天数据库只报告。</figcaption>
+      <figcaption>QQ / 微信专清：聊天数据单独一页。数据根自己选、进页自己点扫描，图片、视频、接收文件按账号列出，清理前按账号勾选——每个账号一个颜色，只清勾中的号；每项可选清理模式，聊天数据库只报告。</figcaption>
     </figure>
 
     <figure class="shot">
@@ -160,7 +160,7 @@
 
     <div class="grid">
       <div class="card">
-        <h3>265 条清理规则，分三档</h3>
+        <h3>271 条清理规则，分三档</h3>
         <p>缓存、临时文件、更新残留这类按规则扫描。一档放心清，二档要你确认，三档只报告不动手。每条规则都写明清的是什么、删了有什么代价。</p>
       </div>
       <div class="card">
@@ -182,6 +182,10 @@
       <div class="card">
         <h3>AI 只建议，不动手</h3>
         <p>可以接自己的 AI 接口帮着看扫描结果，或者把报告导出给任何 AI 分析。AI 只给说法，最后删不删、怎么删，都是你点了才执行。</p>
+      </div>
+      <div class="card">
+        <h3>这版新认的几处</h3>
+        <p>VS 安装包缓存改成能清了（二档，默认不勾）；CapCut 更新留下的旧版本目录纳入清理，只删旧版、最新版不动；Kodi 缩略图、Camera Raw 缓存、C 盘根目录的 Autodesk 解压目录新增为二档，默认不勾。Codex 运行时缓存、Lightroom 预览、Windows 沙盒容器残留只报大小、不给删除入口。</p>
       </div>
       <div class="card">
         <h3>几条定死的规矩</h3>

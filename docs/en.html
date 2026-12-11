@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jiqing · A Simple Disk Cleanup &amp; Analysis Tool for Windows</title>
-<meta name="description" content="Jiqing is a Windows disk cleanup and analysis tool: 265 cleanup rules in three tiers, a dedicated page for QQ/WeChat chat data, everything goes to the Ji Regret Box before deletion, and disk usage can be analyzed folder by folder and compared against past snapshots.">
+<meta name="description" content="Jiqing is a Windows disk cleanup and analysis tool: 271 cleanup rules in three tiers, a dedicated page for QQ/WeChat chat data, everything goes to the Ji Regret Box before deletion, and disk usage can be analyzed folder by folder and compared against past snapshots.">
 <style>
   :root{
     --bg:#081120;
@@ -137,7 +137,7 @@
 
   <section>
     <h2>Screenshots</h2>
-    <p class="sec-sub">The three images below are mock-ups drawn from the current release (v0.3.28.4). All numbers and entries in them are examples.</p>
+    <p class="sec-sub">The three images below are mock-ups drawn from the current release (v0.3.29.1). All numbers and entries in them are examples.</p>
 
     <figure class="shot">
       <img src="img/home.png" alt="Jiqing home screen mock-up: drive C: usage and the scan button (example data)">
@@ -146,7 +146,7 @@
 
     <figure class="shot">
       <img src="img/chat.png" alt="Jiqing QQ/WeChat cleanup mock-up: chat images and videos listed per account (example data)">
-      <figcaption>QQ / WeChat cleanup: chat data lives on its own page. You pick the data root and start the scan yourself; images, videos, and received files are listed per account with a clean mode per item. Chat databases are report-only.</figcaption>
+      <figcaption>QQ / WeChat cleanup: chat data lives on its own page. You pick the data root and start the scan yourself; images, videos, and received files are listed per account; before cleaning you pick accounts by their color and only the checked ones get cleaned, with a clean mode per item. Chat databases are report-only.</figcaption>
     </figure>
 
     <figure class="shot">
@@ -161,12 +161,12 @@
 
     <div class="grid">
       <div class="card">
-        <h3>265 cleanup rules in three tiers</h3>
+        <h3>271 cleanup rules in three tiers</h3>
         <p>Caches, temporary files, update leftovers and the like are scanned by rule. Tier 1 is safe to clean, tier 2 needs your confirmation, tier 3 is report-only. Every rule states what it cleans and what deleting it costs.</p>
       </div>
       <div class="card">
         <h3>QQ / WeChat cleanup</h3>
-        <p>Chat data easily runs past a hundred GB, so it gets its own page: images, videos, and received files listed per account, each cleanable by delete-all, older-than-30-days, by-month, or not at all. Databases and backups are report-only, with no delete entry, ever.</p>
+        <p>Chat data easily runs past a hundred GB, so it gets its own page: images, videos, and received files listed per account — pick accounts by color first, only the checked ones get cleaned — each cleanable by delete-all, older-than-30-days, by-month, or not at all. Databases and backups are report-only, with no delete entry, ever.</p>
       </div>
       <div class="card">
         <h3>Built-in user guide</h3>
@@ -191,6 +191,10 @@
       <div class="card">
         <h3>AI advises only — it never acts</h3>
         <p>You can connect your own AI endpoint to help read scan results, or export a report for any AI to analyze. The AI only offers opinions; nothing is deleted until you say so.</p>
+      </div>
+      <div class="card">
+        <h3>Newly covered in this release</h3>
+        <p>The Visual Studio installer cache can now be cleaned (Tier 2, unchecked by default); old CapCut version folders left by updates are now covered — old versions only, the newest stays; the Kodi thumbnail cache, the Camera Raw cache, and the Autodesk extraction folder at the root of drive C: were added as Tier 2 rules, unchecked by default. The Codex runtime cache, Lightroom previews, and Windows Sandbox container leftovers are report-only — size shown, no delete entry.</p>
       </div>
       <div class="card">
         <h3>A few hard rules</h3>
