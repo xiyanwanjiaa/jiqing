@@ -211,7 +211,7 @@ public static class LockClinicService
                 {
                     "Close File Explorer's preview pane and details pane, then try deleting again.",
                     "Still stuck: in Task Manager find 'Windows Explorer', right-click → Restart (the desktop and taskbar will flicker — that is normal), then delete.",
-                    "Still no: use 'Move to quarantine' below and let JiQing try; failing that, restart the computer and delete it before opening anything."
+                    "Still no: use 'Move to Ji Regret Box' below and let JiQing try; failing that, restart the computer and delete it before opening anything."
                 }),
             LockCategory.LockedByService => (
                 "Held by a system service",
@@ -229,7 +229,7 @@ public static class LockClinicService
                 {
                     "Close the programs above normally (check the tray for background processes), then delete again.",
                     "If it is still held after closing, confirm in Task Manager that the process has really exited, then delete.",
-                    "In a hurry: use 'Move to quarantine' below and let JiQing try (while the program is open it will most likely fail — close it and retry)."
+                    "In a hurry: use 'Move to Ji Regret Box' below and let JiQing try (while the program is open it will most likely fail — close it and retry)."
                 }),
             LockCategory.OwnerAnomaly => (
                 "Owned by an old account from before a reinstall",
@@ -238,7 +238,7 @@ public static class LockClinicService
                 {
                     "Proper fix: right-click it → Properties → Security → Advanced, change the owner to your current account, then delete. JiQing only points out the problem and does not change permissions for you (ACL changes are irreversible and a mistake can break the system's own access too).",
                     "Simpler: restart into Safe Mode — the administrator account can usually delete such files directly.",
-                    "Or try 'Move to quarantine' below first: if it moves, you are done; if not, use the two steps above."
+                    "Or try 'Move to Ji Regret Box' below first: if it moves, you are done; if not, use the two steps above."
                 }),
             LockCategory.Unknown => (
                 "Could not pin it down this time",
@@ -246,14 +246,14 @@ public static class LockClinicService
                 new List<string>
                 {
                     "Run the diagnosis again.",
-                    "Use 'Move to quarantine' and let JiQing actually try: if it moves, nothing was locking it; if not, the error will say what blocked it."
+                    "Use 'Move to Ji Regret Box' and let JiQing actually try: if it moves, nothing was locking it; if not, the error will say what blocked it."
                 }),
             _ => (
                 "Not locked right now — safe to handle",
                 "No program is holding it and the owner looks normal. The earlier failure was probably a momentary lock (a program had just closed, the system had just let go) that has since cleared.",
                 new List<string>
                 {
-                    "Delete it in File Explorer, or use 'Move to quarantine' below (quarantine first, restorable within the retention period — steadier than deleting outright)."
+                    "Delete it in File Explorer, or use 'Move to Ji Regret Box' below (Ji Regret Box first, restorable within the retention period — steadier than deleting outright)."
                 }),
         };
     }
@@ -307,11 +307,11 @@ public static class LockClinicService
         {
             TimeUtc = DateTime.UtcNow,
             Kind = "clean",
-            Summary = $"删不掉会诊移入隔离区：{path}（{outcome.Moved} 个文件）",
+            Summary = $"删不掉会诊移入极.后悔箱：{path}（{outcome.Moved} 个文件）",
             Bytes = hits.Where(h => !File.Exists(h.Path)).Sum(h => h.Size),
             BatchId = batch.BatchId
         });
-        string msg = Loc.T($"已把 {outcome.Moved} 个文件移入隔离区（保留 {WebState.Settings.RetentionDays} 天，期间能在「隔离区」页还原）。", $"Moved {outcome.Moved} file(s) into quarantine (kept {WebState.Settings.RetentionDays} days, restorable on the Quarantine page).");
+        string msg = Loc.T($"已把 {outcome.Moved} 个文件移入极.后悔箱（保留 {WebState.Settings.RetentionDays} 天，期间能在「极.后悔箱」页还原）。", $"Moved {outcome.Moved} file(s) into Ji Regret Box (kept {WebState.Settings.RetentionDays} days, restorable on the Ji Regret Box page).");
         if (outcome.Failed > 0)
         {
             StartupLog.RawCleanErrors(outcome.Errors);

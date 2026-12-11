@@ -79,7 +79,7 @@ internal static class Program
             form.Shown += (_, _) =>
             {
                 _mainWindowShown = true;
-                StartupLog.Stage("隔离区到期清理（窗口已显示，后台执行）");
+                StartupLog.Stage("极.后悔箱到期清理（窗口已显示，后台执行）");
                 _ = Task.Run(PurgeExpiredQuarantine);
                 // 轻量更新提醒（v0.3.8.2）：窗口立住之后才发，全程后台线程、
                 // 约 5 秒超时、失败静默——绝不挡启动、绝不拖界面，每次启动只查一次。
@@ -103,7 +103,7 @@ internal static class Program
         try { expired = WebState.Quarantine.ExpiredBatches(WebState.Settings.RetentionDays); }
         catch (Exception ex)
         {
-            StartupLog.LogException("隔离区到期清理：枚举到期批次失败（已跳过，下次启动重试）", ex);
+            StartupLog.LogException("极.后悔箱到期清理：枚举到期批次失败（已跳过，下次启动重试）", ex);
             return;
         }
         foreach (var batch in expired)
@@ -116,7 +116,7 @@ internal static class Program
                 {
                     TimeUtc = DateTime.UtcNow,
                     Kind = "purge",
-                    Summary = $"隔离批次 {batch.BatchId} 已到期删除（保留期 {WebState.Settings.RetentionDays} 天）",
+                    Summary = $"极.后悔箱批次 {batch.BatchId} 已到期删除（保留期 {WebState.Settings.RetentionDays} 天）",
                     Bytes = size,
                     BatchId = batch.BatchId
                 });
@@ -124,11 +124,11 @@ internal static class Program
             catch (Exception ex)
             {
                 // 一批失败不连累其余批次：记日志，下次启动再试这一批
-                StartupLog.LogException($"隔离区到期清理：批次 {batch.BatchId} 删除失败（已跳过，下次启动重试）", ex);
+                StartupLog.LogException($"极.后悔箱到期清理：批次 {batch.BatchId} 删除失败（已跳过，下次启动重试）", ex);
             }
         }
         try { WebCleanerService.EnforceQuarantineCap(); } // F7：到期之后再按总量上限淘汰最旧批次
-        catch (Exception ex) { StartupLog.LogException("隔离区上限淘汰失败（已跳过）", ex); }
+        catch (Exception ex) { StartupLog.LogException("极.后悔箱上限淘汰失败（已跳过）", ex); }
     }
 
     private static void StartupFail(string stage, Exception ex)

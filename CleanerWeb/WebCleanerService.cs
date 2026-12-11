@@ -319,7 +319,6 @@ public static class WebCleanerService
                         "wsl-vhdx-report" => ScanWslVhdx(rule, ct),
                         "docker-vhdx-report" => ScanDockerVhdx(rule, ct),
                         "packagecache-report" => ScanPackageCacheReport(rule, ct),
-                        "vs-packages-report" => ScanVsPackagesReport(rule, ct),
                         "discord-clips-report" => ScanDiscordClips(rule, ct),
                         "eventlogs-report" => ScanEventLogs(rule, ct),
                         "patchcache-report" => ScanPatchCacheReport(rule, ct),
@@ -336,11 +335,14 @@ public static class WebCleanerService
                         "diagtrack-report" => ScanDiagTrackReport(rule, ct),
                         "uso-logs-report" => ScanUsoLogsReport(rule, ct),
                         "capabilityaccess-wal-report" => ScanCapabilityAccessWalReport(rule, ct),
+                        "pointintime-restore-report" => ScanPointInTimeRestoreReport(rule, ct),
                         "office-filecache-report" => ScanOfficeFileCacheReport(rule, ct),
                         "sunlogin-logs-report" => ScanSunloginLogsReport(rule, ct),
                         "iqiyi-report" => ScanIqiyiReport(rule, ct),
                         "jetbrains-logs-report" => ScanJetBrainsLogsReport(rule, ct),
                         "browsermetrics-report" => ScanBrowserMetricsReport(rule, ct),
+                        "chrome-ondemandmodel-report" => ScanChromeOnDemandModelReport(rule, ct),
+                        "edge-ondemandmodel-report" => ScanEdgeOnDemandModelReport(rule, ct),
                         "kuwo-report" => ScanKuwoReport(rule, ct),
                         "yuanbao-report" => ScanYuanbaoReport(rule, ct),
                         "qq-group-files-report" => ScanQQGroupFilesReport(rule, ct),
@@ -354,6 +356,9 @@ public static class WebCleanerService
                         "qq-audio-report" => ScanQQAudioReport(rule, ct),
                         "wechat-migrate-report" => ScanWechatMigrateReport(rule, ct),
                         "wechat-backup-report" => ScanWechatBackupReport(rule, ct),
+                        "codex-runtime-report" => ScanCodexRuntimeReport(rule, ct),
+                        "lightroom-previews-report" => ScanLightroomPreviewsReport(rule, ct),
+                        "windows-sandbox-report" => ScanWindowsSandboxReport(rule, ct),
                         "offline-videos" => ScanOfflineVideos(rule, ct),
                         "stale-downloads" => ScanStaleDownloads(rule, ct),
                         "forgotten-archives" => ScanForgottenArchives(rule, ct),
@@ -446,7 +451,7 @@ public static class WebCleanerService
         if (count > 0 && size == 0) item.Warnings.Add(Loc.T("回收站目录无权限读取，大小可能不准", "No permission to read the Recycle Bin folder — its size may be inaccurate"));
         if (count > 0)
         {
-            item.Note = Loc.T($"共 {count} 个文件（清空走系统接口，不进隔离区）", $"{count} file(s) in total (emptied via the system API, not quarantined)");
+            item.Note = Loc.T($"共 {count} 个文件（清空走系统接口，不进极.后悔箱）", $"{count} file(s) in total (emptied via the system API, bypassing the Ji Regret Box)");
             // 用一个虚拟命中承载大小显示（不参与隔离）
             item.Files.Add(new FileHit { Path = root, Size = size, LastWriteUtc = DateTime.UtcNow });
         }
@@ -549,7 +554,7 @@ public static class WebCleanerService
         item.Skips.ReparseSkipped += reparse;
         item.Warnings.Add(Loc.T($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 1 GB 的日志文件", $"Scan route: {routeNote}; covers the whole system drive, single log files ≥ 1 GB only"));
         if (item.Files.Count > 0)
-            item.Note = Loc.T("清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。", "Cleanup splits by size: files that fit go to quarantine; files that do not are deleted directly and cannot be recovered (each is listed in the separate confirmation).");
+            item.Note = Loc.T("清理时按大小分流：装得进极.后悔箱的进极.后悔箱，装不下的直接删除、不可恢复（单独确认里会逐个列明）。", "Cleanup splits by size: files that fit go to Ji Regret Box; files that do not are deleted directly and cannot be recovered (each is listed in the separate confirmation).");
         return item;
     }
 
@@ -588,7 +593,7 @@ public static class WebCleanerService
         item.Skips.ReparseSkipped += reparse;
         item.Warnings.Add(Loc.T($"扫描路线：{routeNote}；范围为系统盘全盘，只收单个 ≥ 512 MB 的 .dmp 转储；系统转储与通用崩溃目录已排除（{systemExcluded} 个归「内存转储文件」「崩溃与错误报告」两项管）", $"Scan route: {routeNote}; covers the whole system drive, single .dmp files ≥ 512 MB only; system dumps and common crash folders are excluded ({systemExcluded} belong to the Memory dumps / Crash reports items)"));
         if (item.Files.Count > 0)
-            item.Note = Loc.T("清理时按大小分流：装得进隔离区的进隔离区，装不下的直接删除、不可恢复（单独确认里会逐个列明）。", "Cleanup splits by size: files that fit go to quarantine; files that do not are deleted directly and cannot be recovered (each is listed in the separate confirmation).");
+            item.Note = Loc.T("清理时按大小分流：装得进极.后悔箱的进极.后悔箱，装不下的直接删除、不可恢复（单独确认里会逐个列明）。", "Cleanup splits by size: files that fit go to Ji Regret Box; files that do not are deleted directly and cannot be recovered (each is listed in the separate confirmation).");
         return item;
     }
 
@@ -1038,18 +1043,84 @@ public static class WebCleanerService
             Loc.T("很多软件安装时在这里留了一份安装包。它看着像垃圾，但删了之后那些软件修复、改装或卸载时会找不到安装源——极清只报大小、不提供删除入口。想腾空间，先正规卸载不用的软件，这里的对应缓存会跟着清掉一部分。", "Many installers keep a copy of their package here. It looks like junk, but once deleted those programs can no longer find their installer source when repaired, modified or uninstalled. JiQing only reports the size and offers no delete entry. Uninstall programs you no longer use properly, and their entries here go away with them."), ct);
     }
 
-    /// <summary>Visual Studio 安装包缓存只报告：%ProgramData%\
-    /// Microsoft\VisualStudio\Packages 整根计量。删后修改/修复/增删
-    /// 工作负载要重新下载——只报大小，处置指路 VS Installer。</summary>
-    private static ItemScanResult ScanVsPackagesReport(CleanRule rule, CancellationToken ct)
+    // v0.3.29.0：Visual Studio 安装包缓存（dev.vs.packages）升二档可删，
+    // 走普通 Targets 通道，原仅报告扫描方法与 Special 同批退役——删后
+    // VS 照常用、修复/改装重新下载，需管理员权限靠 NeedsAdmin 机制
+    // （清理侧无权限整项跳过并计无权限跳过）。
+
+    /// <summary>Codex 运行时只报告（v0.3.29.0，三档）：
+    /// %USERPROFILE%\.cache\codex-runtimes 与 %LocalAppData%\OpenAI\Codex
+    /// 整根计量。里面是 Git/Node/Python 等工具链本体、不是普通缓存，
+    /// 只报大小；与 app.codex.cache、dev.codex.cache.report（网页缓存与
+    /// 日志）不重叠。</summary>
+    private static ItemScanResult ScanCodexRuntimeReport(CleanRule rule, CancellationToken ct)
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)>();
+        if (profile.Length > 0)
+            candidates.Add((Loc.T("Codex 运行时目录（.cache）", "Codex runtime folder (.cache)"), Path.Combine(profile, @".cache\codex-runtimes")));
+        if (local.Length > 0)
+            candidates.Add((Loc.T("Codex 运行时目录（OpenAI）", "Codex runtime folder (OpenAI)"), Path.Combine(local, @"OpenAI\Codex")));
+        return ScanReportDirs(rule, candidates,
+            Loc.T("这是 Codex 下载到本机的运行时工具链（Git、Node、Python 等一整套工具本体），不是普通缓存。极清只报大小、不提供删除入口——删了下次要用时要整套重新下载。Codex 的网页缓存与日志在另外两条缓存条目里，与这里不重叠。", "This is the runtime toolchain Codex downloaded locally (a full set of tools such as Git, Node and Python), not ordinary cache. JiQing only reports the size and offers no delete entry — deleting it means downloading the whole set again next time it is needed. Codex's web cache and logs live in the two separate cache items and do not overlap with this."), ct);
+    }
+
+    /// <summary>Lightroom 预览缓存只报告（v0.3.29.0，三档）：枚举
+    /// 「图片」文件夹（SpecialFolder.MyPictures，跟随库重定向）下
+    /// Lightroom 子目录里的 *Previews.lrdata 目录计量（直属一层＋再
+    /// 下一层，防目录建在子文件夹里）。*Smart Previews.lrdata 是离线
+    /// 编辑副本、绝不统计；同目录的 .lrcat 目录文件更不碰。链接目录
+    /// 不跟随。只统计默认位置，目录迁走的扫不到——文案如实说明。</summary>
+    private static ItemScanResult ScanLightroomPreviewsReport(CleanRule rule, CancellationToken ct)
+    {
+        var candidates = new List<(string Label, string Dir)>();
+        var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (pictures.Length > 0)
+        {
+            var lightroom = Path.Combine(pictures, "Lightroom");
+            void Collect(string parent)
+            {
+                List<string> subs;
+                try { subs = Directory.EnumerateDirectories(parent).ToList(); } catch { return; }
+                foreach (var sub in subs)
+                {
+                    var name = Path.GetFileName(sub);
+                    if (!name.EndsWith("Previews.lrdata", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.EndsWith("Smart Previews.lrdata", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (Scanner.IsReparse(sub)) continue;
+                    candidates.Add((Loc.T($"Lightroom 预览缓存（{name}）", $"Lightroom preview cache ({name})"), sub));
+                }
+            }
+            if (Directory.Exists(lightroom) && !Scanner.IsReparse(lightroom))
+            {
+                Collect(lightroom);
+                List<string> level1;
+                try { level1 = Directory.EnumerateDirectories(lightroom).ToList(); } catch { level1 = new List<string>(); }
+                foreach (var sub in level1)
+                {
+                    if (Scanner.IsReparse(sub)) continue;
+                    if (Path.GetFileName(sub).EndsWith(".lrdata", StringComparison.OrdinalIgnoreCase)) continue;
+                    Collect(sub);
+                }
+            }
+        }
+        return ScanReportDirs(rule, candidates,
+            Loc.T("这是 Lightroom 的预览缓存，和照片目录放在一起，旁边就是装着全部编辑的目录文件——极清只报大小、不提供删除入口。想清：在 Lightroom 里用「图库 → 预览 → 放弃 1:1 预览」，或在目录设置里调预览的保留策略、把目录挪到别的盘。只统计「图片」文件夹下的默认位置，目录迁走的扫不到；目录文件与智能预览不在统计内。", "This is Lightroom's preview cache, sitting next to your photo catalog and the catalog file holding all your edits — JiQing only reports the size and offers no delete entry. To clear it: use Library → Previews → Discard 1:1 Previews inside Lightroom, or adjust preview retention in Catalog Settings, or move the catalog to another drive. Only the default location under Pictures is counted; a moved catalog is not found, and the catalog file and Smart Previews are never counted."), ct);
+    }
+
+    /// <summary>Windows 沙盒容器层只报告（v0.3.29.0，三档）：
+    /// %ProgramData%\Microsoft\Windows\Containers 整根计量。微软警告
+    /// 不可手删——绝不给删除入口，只报大小并指路关沙盒功能/DISM 回收。</summary>
+    private static ItemScanResult ScanWindowsSandboxReport(CleanRule rule, CancellationToken ct)
     {
         var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
         var candidates = new List<(string Label, string Dir)>
         {
-            ("Visual Studio 安装包缓存目录", Path.Combine(programData, @"Microsoft\VisualStudio\Packages")),
+            (Loc.T("Windows 沙盒容器层目录", "Windows Sandbox container layers folder"), Path.Combine(programData, @"Microsoft\Windows\Containers")),
         };
         return ScanReportDirs(rule, candidates,
-            Loc.T("Visual Studio 安装与更新时下载的工作负载安装包。删了不影响已经装好的 VS，但日后修改、修复或增删工作负载时要重新下载——极清只报大小、不提供删除入口，可以在 Visual Studio Installer 里处理。", "Workload packages Visual Studio downloaded while installing and updating. Deleting them does not affect the VS you already have, but changing workloads later means downloading them again. JiQing only reports the size and offers no delete entry; handle it from the Visual Studio Installer."), ct);
+            Loc.T("这是 Windows 沙盒、Defender Application Guard 与 Windows 容器共用的容器层。微软明确警告不要手工删这里，删了沙盒等功能可能停摆、系统不稳——极清只报大小、绝不提供删除入口。想回收：在「Windows 功能」里取消勾选 Windows 沙盒，关掉功能后它会自己回收；或用 DISM 组件清理（DISM /Online /Cleanup-Image /StartComponentCleanup）。", "These are container layers shared by Windows Sandbox, Defender Application Guard and Windows containers. Microsoft explicitly warns against deleting this by hand — Sandbox can break and the system can destabilize. JiQing only reports the size and never offers a delete entry. To reclaim it: uncheck Windows Sandbox in Windows Features and it cleans itself up once the feature is off, or run DISM component cleanup (DISM /Online /Cleanup-Image /StartComponentCleanup)."), ct);
     }
 
     /// <summary>Discord Clips 只报告：默认落点为「视频」文件夹下的
@@ -1713,6 +1784,42 @@ public static class WebCleanerService
         return item;
     }
 
+    /// <summary>
+    /// Win11 时点还原（Point-in-time restore）占用报告（v0.3.28.0，自学轮
+    /// r21 候选、用户 2026-12-09 批准入列）：24H2 起非托管家用/专业版、
+    /// 系统盘 ≥200 GB 默认开启的新恢复功能，还原点以卷影副本形式躺在
+    /// System Volume Information 里，与经典系统还原点共用卷影存储——
+    /// 没法按文件拆、更不能直接删。判定收敛在引擎 PitrLogic.ShouldReport
+    /// （构建 ≥26100＋系统盘 ≥200 GB＋系统卷卷影已用 ≥1 GB），读数三路：
+    /// 构建号读注册表 CurrentBuildNumber、系统盘容量走 DriveInfo、卷影
+    /// 已用走系统空间页同源的 WMI 口径（SystemSpace.ShadowUsedBytesForDrive）。
+    /// 任一读不到或条件不满足一律安静无命中。本项永不给删除入口：只报
+    /// 卷影已用（时点还原与还原点共用，拆不开）＋按 2% 估的上限口径，
+    /// 指路「设置 → 系统 → 恢复」里看占用、调 Max usage 滑杆。
+    /// </summary>
+    private static ItemScanResult ScanPointInTimeRestoreReport(CleanRule rule, CancellationToken ct)
+    {
+        var item = new ItemScanResult { Rule = rule };
+        int build = 0;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            build = int.TryParse(key?.GetValue("CurrentBuildNumber") as string, out var b) ? b : 0;
+        }
+        catch { build = 0; }
+        var sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+        long driveBytes = 0;
+        try { var di = new DriveInfo(sysRoot); if (di.IsReady) driveBytes = di.TotalSize; } catch { driveBytes = 0; }
+        long shadowUsed = SystemSpace.ShadowUsedBytesForDrive(sysRoot) ?? 0;
+        if (!PitrLogic.ShouldReport(build, driveBytes, shadowUsed)) return item;
+        item.ReportBytes = shadowUsed;
+        item.ReportLines.Add($"{Loc.T("系统卷卷影存储已用", "Shadow storage used on the system volume")}：{sysRoot}｜{Format.Bytes(shadowUsed)}");
+        var cap = PitrLogic.EstimatedCapBytes(driveBytes);
+        item.Note = Loc.T($"这是 Windows 11 的「时点还原」占的地方：它和系统还原点共用同一套卷影存储（在 System Volume Information 里），上面这个数是整套卷影存储的已用、拆不开哪一份是时点还原的。时点还原的上限默认是系统盘的 2%（这台约 {Format.Bytes(cap)}，最少 2 GB、最多 50 GB）——上限不是占用，实际只按快照变化量占，还原点保留 72 小时会自己过期。它是恢复用的安全网，不是垃圾，极清不给删除入口。想看它占了多少、或者把上限调低：打开「设置 → 系统 → 恢复 → Point-in-time restore」，在那里看占用、拉 Max usage 滑杆调低上限，改完即时生效；各卷卷影的明细账在左侧「系统空间」页也能看。",
+            $"This is space held by Windows 11's Point-in-time restore: it shares the same shadow storage as classic restore points (inside System Volume Information), so the figure above is the whole shadow storage in use — the point-in-time share cannot be split out. Its cap defaults to 2% of the system drive (about {Format.Bytes(cap)} on this machine; 2 GB floor, 50 GB ceiling) — the cap is not the usage; only snapshot deltas actually occupy space, and points expire on their own after 72 hours. It is a recovery safety net, not junk, so JiQing offers no delete entry. To see its usage or lower the cap: open Settings → System → Recovery → Point-in-time restore and move the Max usage slider — changes apply immediately. Per-volume shadow figures are also on the System space page.");
+        return item;
+    }
+
     private static ItemScanResult ScanOfficeFileCacheReport(CleanRule rule, CancellationToken ct)
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -1800,6 +1907,28 @@ public static class WebCleanerService
             item.Note = Loc.T("浏览器自己的指标遥测文件。来源为 winapp2 单源、体量分布不明，极清先只报大小、不提供删除入口，攒样本后可随浏览器缓存家族再议。", "The browsers' own metrics telemetry files. Single winapp2 source and unknown size distribution — JiQing only reports the size and offers no delete entry until samples arrive.");
         }
         return item;
+    }
+
+    /// <summary>Chrome 端侧 AI 模型只报告：User Data 根目录的 OptGuideOnDeviceModel
+    /// （Gemini Nano，实测约 4 GB）。删了会静默重下，永不给删除入口，
+    /// 只报大小＋指路 Chrome 设置里的 On-device AI 开关（自学轮 r23 触线候选）。</summary>
+    private static ItemScanResult ScanChromeOnDemandModelReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("Chrome 端侧 AI 模型", Path.Combine(local, @"Google\Chrome\User Data\OptGuideOnDeviceModel")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("端侧 AI 模型是浏览器功能组件、不是缓存：删了下次启动 Chrome 会静默重新下载。极清只报大小、不提供删除入口——开关在 Chrome 设置 → 系统 → On-device AI。", "The on-device AI model is a browser feature component, not cache: delete it and Chrome silently downloads it again on the next start. JiQing only reports the size and offers no delete entry — the switch is in Chrome Settings → System → On-device AI."), ct);
+    }
+
+    /// <summary>Edge 端侧 AI 模型只报告：User Data 根目录的 EdgeLLMOnDeviceModel
+    /// （实测约 2.4 GB）。删了会重下，永不给删除入口，只报大小＋指路
+    /// Edge 设置（edge://settings/ai）里的 On-device AI 开关，关后 Edge 自删模型。</summary>
+    private static ItemScanResult ScanEdgeOnDemandModelReport(CleanRule rule, CancellationToken ct)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new List<(string Label, string Dir)> { ("Edge 端侧 AI 模型", Path.Combine(local, @"Microsoft\Edge\User Data\EdgeLLMOnDeviceModel")) };
+        return ScanReportDirs(rule, candidates,
+            Loc.T("端侧 AI 模型是浏览器功能组件、不是缓存：删了下次启动 Edge 会重新下载。极清只报大小、不提供删除入口——开关在 Edge 设置 → Copilot and AI → On-device AI，关后 Edge 会自己删掉模型。", "The on-device AI model is a browser feature component, not cache: delete it and Edge downloads it again on the next start. JiQing only reports the size and offers no delete entry — the switch is in Edge Settings → Copilot and AI → On-device AI, and Edge deletes the model itself once it is off."), ct);
     }
 
     private static ItemScanResult ScanKuwoReport(CleanRule rule, CancellationToken ct)
@@ -2030,8 +2159,9 @@ public static class WebCleanerService
     }
 
     /// <summary>下载目录定位：先查资源管理器的已知文件夹登记（用户可能把
-    /// 下载挪到别的盘），读不到回落 %USERPROFILE%\Downloads。</summary>
-    private static string ResolveDownloadsDir()
+    /// 下载挪到别的盘），读不到回落 %USERPROFILE%\Downloads。空间分析的
+    /// 下载盘点节（AnalysisSession.BuildDownloads）共用同一口径，故 internal。</summary>
+    internal static string ResolveDownloadsDir()
     {
         try
         {
@@ -2433,7 +2563,7 @@ public static class WebCleanerService
     private static ItemScanResult ScanDeliveryOpt(CleanRule rule)
     {
         var item = new ItemScanResult { Rule = rule };
-        item.Note = Loc.T("大小由系统统计；清理时调用系统命令 Delete-DeliveryOptimizationCache，不进隔离区。", "Size reported by the system; cleanup calls the system command Delete-DeliveryOptimizationCache and does not use quarantine.");
+        item.Note = Loc.T("大小由系统统计；清理时调用系统命令 Delete-DeliveryOptimizationCache，不进极.后悔箱。", "Size reported by the system; cleanup calls the system command Delete-DeliveryOptimizationCache and does not use Ji Regret Box.");
         return item;
     }
 
@@ -2457,13 +2587,13 @@ public static class WebCleanerService
         }
         if (!IsElevated())
         {
-            item.Note = Loc.T("大小由系统统计（需以管理员身份运行才报数）；清理时调用系统接口执行，不进隔离区。", "Size reported by the system (only when running as administrator); cleanup calls the system API and does not use quarantine.");
+            item.Note = Loc.T("大小由系统统计（需以管理员身份运行才报数）；清理时调用系统接口执行，不进极.后悔箱。", "Size reported by the system (only when running as administrator); cleanup calls the system API and does not use Ji Regret Box.");
             return item;
         }
         long used = VolumeCacheHost.QuerySpaceUsed(handler, SystemVolumeRoot());
         if (used > 0)
         {
-            item.Note = Loc.T("大小由系统统计；清理时调用系统接口执行，不进隔离区。", "Size reported by the system; cleanup calls the system API and does not use quarantine.");
+            item.Note = Loc.T("大小由系统统计；清理时调用系统接口执行，不进极.后悔箱。", "Size reported by the system; cleanup calls the system API and does not use Ji Regret Box.");
             // 用一个虚拟命中承载大小显示（不参与隔离，与回收站同口径）
             item.Files.Add(new FileHit { Path = SystemVolumeRoot(), Size = used, LastWriteUtc = DateTime.UtcNow });
         }
@@ -2473,7 +2603,7 @@ public static class WebCleanerService
         }
         else
         {
-            item.Note = Loc.T("系统这次没有报出大小；清理时仍可调用系统接口执行，不进隔离区。", "The system did not report a size this time; cleanup can still call the system API and does not use quarantine.");
+            item.Note = Loc.T("系统这次没有报出大小；清理时仍可调用系统接口执行，不进极.后悔箱。", "The system did not report a size this time; cleanup can still call the system API and does not use Ji Regret Box.");
         }
         return item;
     }
@@ -2669,30 +2799,36 @@ public static class WebCleanerService
                 item.ReportLines.Add($"{app.Name} 旧版本目录：{full}");
             }
         }
-        // 剪映专业版（v0.3.4 追加）：%LocalAppData%\JianyingPro\Apps\<版本号>\
-        // 每代一整套程序，判定口径与浏览器不同——完整代里版本号最高者为现行，
-        // 判定不了就不列（引擎 JudgeOldVersionDirsByHighest）；运行中整项跳过。
-        var jyApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"JianyingPro\Apps");
-        if (Directory.Exists(jyApps))
+        // 剪映专业版（v0.3.4 追加）与 CapCut（v0.3.29.0 并入，同构）：
+        // %LocalAppData%\JianyingPro\Apps\<版本号>\、
+        // %LocalAppData%\CapCut\Apps\<版本号>\，每代一整套程序，判定口径
+        // 与浏览器不同——完整代（含主程序 exe）里版本号最高者为现行，
+        // 其余完整代为旧版，判定不了就不列（引擎
+        // JudgeOldVersionDirsByHighest）；各自运行中整项跳过并警告。
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var genApps = new[]
         {
-            if (running.Contains("JianyingPro.exe")) item.Warnings.Add(Loc.T("剪映专业版 正在运行，其旧版本目录已跳过", "Jianying Pro is running; its old-version folders were skipped"));
-            else
+            (Name: "剪映专业版", NameEn: "Jianying Pro", Dir: Path.Combine(localApp, @"JianyingPro\Apps"), Exe: "JianyingPro.exe"),
+            (Name: "CapCut", NameEn: "CapCut", Dir: Path.Combine(localApp, @"CapCut\Apps"), Exe: "CapCut.exe"),
+        };
+        foreach (var app in genApps)
+        {
+            if (!Directory.Exists(app.Dir)) continue;
+            if (running.Contains(app.Exe)) { item.Warnings.Add(Loc.T($"{app.Name} 正在运行，其旧版本目录已跳过", $"{app.NameEn} is running; its old-version folders were skipped")); continue; }
+            var subdirs = new List<(string, bool)>();
+            try
             {
-                var subdirs = new List<(string, bool)>();
-                try
-                {
-                    foreach (var d in Directory.EnumerateDirectories(jyApps))
-                        subdirs.Add((Path.GetFileName(d), File.Exists(Path.Combine(d, "JianyingPro.exe"))));
-                }
-                catch { subdirs.Clear(); }
-                foreach (var old in SpecialJudges.JudgeOldVersionDirsByHighest(subdirs))
-                {
-                    var full = Path.Combine(jyApps, old);
-                    var (files, skips) = Scanner.CollectTreeFiles(full);
-                    item.Files.AddRange(files);
-                    item.Skips.Merge(skips);
-                    item.ReportLines.Add($"剪映专业版 旧版本目录：{full}");
-                }
+                foreach (var d in Directory.EnumerateDirectories(app.Dir))
+                    subdirs.Add((Path.GetFileName(d), File.Exists(Path.Combine(d, app.Exe))));
+            }
+            catch { subdirs.Clear(); }
+            foreach (var old in SpecialJudges.JudgeOldVersionDirsByHighest(subdirs))
+            {
+                var full = Path.Combine(app.Dir, old);
+                var (files, skips) = Scanner.CollectTreeFiles(full);
+                item.Files.AddRange(files);
+                item.Skips.Merge(skips);
+                item.ReportLines.Add($"{app.Name} 旧版本目录：{full}");
             }
         }
         return item;
@@ -2756,7 +2892,30 @@ public static class WebCleanerService
         return await Task.Run(() =>
         {
             var report = new CleanReport { TimeUtc = DateTime.UtcNow, DryRun = dryRun };
-            long freeBefore = SafeFreeSpace(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
+            // 实测差按盘测（v0.3.28.0 修真 bug）：旧版只量系统盘可用空间——
+            // 清的是别的盘（如专清数据在 H 盘）时，报告里的「实测释放」
+            // 量的是没动的 C 盘，数字纯属误导（2026-12-09 真机：H 盘直删
+            // 73.73 GB，报告写 2.90 MB）。改成：本批文件涉及的每个盘各量
+            // 一次，外加隔离区所在盘（文件搬进隔离区，那个盘的可用会降，
+            // 一并入账才对得上「到底真释放了多少」）；逐盘差额进报告的
+            // 按盘明细，总实测差＝各盘差额之和。任一盘读不到就只缺那一
+            // 盘，全读不到才记未测得。
+            var measureRoots = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var it in selected)
+                foreach (var f in it.Files)
+                {
+                    var r0 = Path.GetPathRoot(f.Path);
+                    if (!string.IsNullOrEmpty(r0)) measureRoots.Add(r0);
+                }
+            try
+            {
+                var qr = Path.GetPathRoot(WebState.Quarantine.Root);
+                if (!string.IsNullOrEmpty(qr)) measureRoots.Add(qr);
+            }
+            catch { }
+            if (measureRoots.Count == 0) measureRoots.Add(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
+            var freeBeforeMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r0 in measureRoots) freeBeforeMap[r0] = SafeFreeSpace(r0);
             report.EstimatedBytes = selected.Where(s => !s.Rule.NoQuarantine).Sum(s => s.TotalSize);
 
             // 专清整批分流（v0.3.22.0；A8 v0.3.23.0 补存量口径）：专清量级
@@ -2771,10 +2930,10 @@ public static class WebCleanerService
             bool directBatch = forecast.DirectDelete;
             if (directBatch)
                 report.Notes.Add(dryRun
-                    ? Loc.T($"本批共 {Format.Bytes(batchBytes)}，超过隔离区可用额（上限 {WebState.Settings.QuarantineCapGB:F0} GB，已存 {Format.Bytes(forecast.UsedBytes)}）装不下：真实清理时将整批直接删除、不进隔离区、不可恢复（本次演习未执行）。",
-                        $"This batch totals {Format.Bytes(batchBytes)} — over the room left in quarantine (cap {WebState.Settings.QuarantineCapGB:F0} GB, {Format.Bytes(forecast.UsedBytes)} already held), so it cannot be held: a real cleanup would delete it all directly, with no quarantine and no recovery (dry run — nothing was executed).")
-                    : Loc.T($"本批共 {Format.Bytes(batchBytes)}，超过隔离区可用额（上限 {WebState.Settings.QuarantineCapGB:F0} GB，已存 {Format.Bytes(forecast.UsedBytes)}）装不下：将整批直接删除、不进隔离区、不可恢复（逐项实际删除数见下方明细）。",
-                        $"This batch totals {Format.Bytes(batchBytes)} — over the room left in quarantine (cap {WebState.Settings.QuarantineCapGB:F0} GB, {Format.Bytes(forecast.UsedBytes)} already held), so it cannot be held: it will be deleted directly, with no quarantine and no recovery (per-item actuals below)."));
+                    ? Loc.T($"本批共 {Format.Bytes(batchBytes)}，超过极.后悔箱可用额（上限 {WebState.Settings.QuarantineCapGB:F0} GB，已存 {Format.Bytes(forecast.UsedBytes)}）装不下：真实清理时将整批直接删除、不进极.后悔箱、不可恢复（本次演习未执行）。",
+                        $"This batch totals {Format.Bytes(batchBytes)} — over the room left in Ji Regret Box (cap {WebState.Settings.QuarantineCapGB:F0} GB, {Format.Bytes(forecast.UsedBytes)} already held), so it cannot be held: a real cleanup would delete it all directly, with no Ji Regret Box and no recovery (dry run — nothing was executed).")
+                    : Loc.T($"本批共 {Format.Bytes(batchBytes)}，超过极.后悔箱可用额（上限 {WebState.Settings.QuarantineCapGB:F0} GB，已存 {Format.Bytes(forecast.UsedBytes)}）装不下：将整批直接删除、不进极.后悔箱、不可恢复（逐项实际删除数见下方明细）。",
+                        $"This batch totals {Format.Bytes(batchBytes)} — over the room left in Ji Regret Box (cap {WebState.Settings.QuarantineCapGB:F0} GB, {Format.Bytes(forecast.UsedBytes)} already held), so it cannot be held: it will be deleted directly, with no Ji Regret Box and no recovery (per-item actuals below)."));
 
             var elevated = IsElevated();
             if (!dryRun) EnforceQuarantineCap(); // F7：真实清理前先按上限淘汰最旧批次（演习不动任何文件，不淘汰）
@@ -2948,10 +3107,10 @@ public static class WebCleanerService
                         }
                         if (directOk.Count > 0)
                             report.Notes.Add(dryRun
-                                ? Loc.T($"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，真实清理时将直接删除、不进隔离区、不可恢复（演习未执行）：{string.Join("；", directOk)}",
-                                    $"{Loc.Pick(rule.Name, rule.NameEn)}: {directOk.Count} file(s) ({Format.Bytes(directBytes)}) exceed what quarantine can hold; a real cleanup would delete them directly — no quarantine, no recovery (dry run, not executed): {string.Join("; ", directOk)}")
-                                : Loc.T($"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过隔离区可收范围，已直接删除、未进隔离区、不可恢复：{string.Join("；", directOk)}",
-                                    $"{Loc.Pick(rule.Name, rule.NameEn)}: {directOk.Count} file(s) ({Format.Bytes(directBytes)}) exceeded what quarantine can hold and were deleted directly — not quarantined, not recoverable: {string.Join("; ", directOk)}"));
+                                ? Loc.T($"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过极.后悔箱可收范围，真实清理时将直接删除、不进极.后悔箱、不可恢复（演习未执行）：{string.Join("；", directOk)}",
+                                    $"{Loc.Pick(rule.Name, rule.NameEn)}: {directOk.Count} file(s) ({Format.Bytes(directBytes)}) exceed what Ji Regret Box can hold; a real cleanup would delete them directly — no Ji Regret Box, no recovery (dry run, not executed): {string.Join("; ", directOk)}")
+                                : Loc.T($"{rule.Name}：{directOk.Count} 个文件（共 {Format.Bytes(directBytes)}）超过极.后悔箱可收范围，已直接删除、未进极.后悔箱、不可恢复：{string.Join("；", directOk)}",
+                                    $"{Loc.Pick(rule.Name, rule.NameEn)}: {directOk.Count} file(s) ({Format.Bytes(directBytes)}) exceeded what Ji Regret Box can hold and were deleted directly — not held in the Ji Regret Box, not recoverable: {string.Join("; ", directOk)}"));
                     }
                     continue;
                 }
@@ -2983,10 +3142,10 @@ public static class WebCleanerService
                     }
                     if (okCount > 0)
                         report.Notes.Add(dryRun
-                            ? Loc.T($"{rule.Name}：{okCount} 个文件（共 {Format.Bytes(okBytes)}）将直接删除、不进隔离区、不可恢复（演习未执行）",
-                                $"{Loc.Pick(rule.Name, rule.NameEn)}: {okCount} file(s) ({Format.Bytes(okBytes)}) would be deleted directly — no quarantine, no recovery (dry run, not executed)")
-                            : Loc.T($"{rule.Name}：{okCount} 个文件（共 {Format.Bytes(okBytes)}）已直接删除、未进隔离区、不可恢复",
-                                $"{Loc.Pick(rule.Name, rule.NameEn)}: {okCount} file(s) ({Format.Bytes(okBytes)}) deleted directly — not quarantined, not recoverable"));
+                            ? Loc.T($"{rule.Name}：{okCount} 个文件（共 {Format.Bytes(okBytes)}）将直接删除、不进极.后悔箱、不可恢复（演习未执行）",
+                                $"{Loc.Pick(rule.Name, rule.NameEn)}: {okCount} file(s) ({Format.Bytes(okBytes)}) would be deleted directly — no Ji Regret Box, no recovery (dry run, not executed)")
+                            : Loc.T($"{rule.Name}：{okCount} 个文件（共 {Format.Bytes(okBytes)}）已直接删除、未进极.后悔箱、不可恢复",
+                                $"{Loc.Pick(rule.Name, rule.NameEn)}: {okCount} file(s) ({Format.Bytes(okBytes)}) deleted directly — not held in the Ji Regret Box, not recoverable"));
                     continue;
                 }
                 var outcome = WebState.Quarantine.MoveIn(batch, files, dryRun, ct);
@@ -3006,24 +3165,42 @@ public static class WebCleanerService
                 try { WebState.Quarantine.Purge(batch); report.BatchId = ""; } catch { }
             }
 
-            // 清理后空间已变：先作废缓存结算再量，否则前后两次都读同一条
-            // 缓存会把实测差抹成 0（v0.3.7.8 缓存口径的配套动作）。
-            DriveProbeHub.Invalidate(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
-            long freeAfter = SafeFreeSpace(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\");
-            // 隔离在同盘时空间不会立即释放；实测差只在隔离位于其他盘或直清项时有意义，仍如实记录。
-            // 任一头读不到（设备异常）就如实记 null（未测得），不许为一个读数把干完的清理报告赔进去。
-            report.MeasuredFreedBytes = freeBefore >= 0 && freeAfter >= 0 ? Math.Max(0, freeAfter - freeBefore) : null;
+            // 清理后空间已变：先逐盘作废缓存结算再量，否则前后两次都读
+            // 同一条缓存会把实测差抹成 0（v0.3.7.8 缓存口径的配套动作）。
+            // 按盘测差（v0.3.28.0）：逐盘差额求和——文件清出某盘是正、
+            // 搬进隔离区所在盘是负（空间只是搬家、还没真释放），合计才
+            // 是这一批真正腾出来的量；逐盘明细另存 MeasuredBreakdown，
+            // 报告与历史都摆出来，口径不再含糊。某盘任一头读不到就跳过
+            // 那一盘，全跳过才记 null（未测得），不许为读数赔进整场清理。
+            long measuredTotal = 0; bool anyMeasured = false;
+            var breakdownParts = new List<string>();
+            foreach (var r0 in measureRoots)
+            {
+                DriveProbeHub.Invalidate(r0);
+                long after = SafeFreeSpace(r0);
+                long before = freeBeforeMap.TryGetValue(r0, out var bf) ? bf : -1;
+                if (before < 0 || after < 0) continue;
+                long delta = after - before;
+                measuredTotal += delta; anyMeasured = true;
+                breakdownParts.Add($"{r0.TrimEnd('\\')} {Loc.T("盘", "drive")} {(delta >= 0 ? "+" : "−")}{Format.Bytes(Math.Abs(delta))}");
+            }
+            report.MeasuredFreedBytes = anyMeasured ? Math.Max(0, measuredTotal) : null;
+            if (anyMeasured && breakdownParts.Count > 1)
+                report.MeasuredBreakdown = Loc.T($"实测差按盘：{string.Join("、", breakdownParts)}（合计 {(measuredTotal >= 0 ? "+" : "−")}{Format.Bytes(Math.Abs(measuredTotal))}；负数那盘是极.后悔箱所在盘——文件搬过去先占着，到期删除或彻底删除后才真释放）。",
+                    $"Measured difference by drive: {string.Join(", ", breakdownParts)} (total {(measuredTotal >= 0 ? "+" : "−")}{Format.Bytes(Math.Abs(measuredTotal))}; a negative drive holds the Ji Regret Box — files moved there still occupy space until they expire or are permanently deleted).");
             WebState.History.Append(new HistoryStore.Record
             {
                 TimeUtc = DateTime.UtcNow,
                 Kind = dryRun ? "clean-dryrun" : "clean",
-                Summary = (sourceLabel == null ? "清理完成：" : $"清理完成（{sourceLabel}{(directBatch && !dryRun ? " · 专清直删、未进隔离区" : "")}）：")
+                Summary = (sourceLabel == null ? "清理完成：" : $"清理完成（{sourceLabel}{(directBatch && !dryRun ? " · 专清直删、未进极.后悔箱" : "")}）：")
                           + $"处理 {report.ProcessedFiles} 个文件，跳过 {report.SkippedFiles}，实测释放 {(report.MeasuredFreedBytes is long mb ? Format.Bytes(mb) : "未测得")}",
                 Bytes = report.EstimatedBytes,
                 MeasuredFreeDelta = report.MeasuredFreedBytes,
                 BatchId = report.BatchId,
-                // 历史详情同样只放人话（归类计数行＋其他类人话行），英文原文只在诊断日志里
-                Details = report.SkipSummaryLines().Concat(report.Failures).Take(200).ToList()
+                // 历史详情同样只放人话（归类计数行＋其他类人话行），英文原文只在诊断日志里；
+                // 多盘时把实测差的按盘明细摆在最前，翻账时口径一眼对得上（v0.3.28.0）
+                Details = (report.MeasuredBreakdown != null ? new[] { report.MeasuredBreakdown } : Array.Empty<string>())
+                    .Concat(report.SkipSummaryLines()).Concat(report.Failures).Take(200).ToList()
             });
             // 回涨榜基线（v0.3.8，B2）：真实清理落一个时间标记，下次空间
             // 分析的回涨榜据此把基线说成「上次清理之后」并对比释放量。
@@ -3053,13 +3230,13 @@ public static class WebCleanerService
                 {
                     TimeUtc = DateTime.UtcNow,
                     Kind = "purge",
-                    Summary = $"隔离区超过上限 {WebState.Settings.QuarantineCapGB:F0} GB，已自动清掉最旧批次 {b.BatchId}（{Format.Bytes(b.TotalSize)}）",
+                    Summary = $"极.后悔箱超过上限 {WebState.Settings.QuarantineCapGB:F0} GB，已自动清掉最旧批次 {b.BatchId}（{Format.Bytes(b.TotalSize)}）",
                     Bytes = b.TotalSize,
                     BatchId = b.BatchId
                 });
             }
         }
-        catch (Exception ex) { StartupLog.LogException("隔离区上限淘汰失败（已跳过）", ex); }
+        catch (Exception ex) { StartupLog.LogException("极.后悔箱上限淘汰失败（已跳过）", ex); }
         finally { QuarantineOpsMutex.Release(); }
     }
 

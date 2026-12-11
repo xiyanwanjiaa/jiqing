@@ -187,10 +187,10 @@ public static class WebState
         Loc.Set(Settings.Language);   // 界面语言（v0.3.9.0）：宿主文案取词在规则加载前就位
         if (string.IsNullOrWhiteSpace(Settings.QuarantineRoot))
         {
-            Settings.QuarantineRoot = Timed("隔离区选盘（本地口径）", () => DefaultQuarantineRoot());
+            Settings.QuarantineRoot = Timed("极.后悔箱选盘（本地口径）", () => DefaultQuarantineRoot());
             QuarantineRootWasDefaulted = true;
         }
-        Timed("隔离区与历史存储", () =>
+        Timed("极.后悔箱与历史存储", () =>
         {
             Quarantine = new QuarantineStore(Settings.QuarantineRoot);
             History = new HistoryStore(DataDir);
@@ -307,11 +307,11 @@ public static class WebState
             try { Directory.CreateDirectory(root); }
             catch (Exception ex)
             {
-                StartupLog.LogException($"[设备] 隔离区候选盘 {picked} 建目录失败，回落系统盘", ex);
+                StartupLog.LogException($"[设备] 极.后悔箱候选盘 {picked} 建目录失败，回落系统盘", ex);
                 root = Path.Combine(sysRoot, "CDiskCleanerQuarantine");
             }
         }
-        if (announce) StartupLog.Stage($"[启动] 隔离区默认位置：{root}（本地口径选盘，未探就绪/容量）");
+        if (announce) StartupLog.Stage($"[启动] 极.后悔箱默认位置：{root}（本地口径选盘，未探就绪/容量）");
         return root;
     }
 
@@ -391,6 +391,9 @@ public sealed class CleanReport
     public DateTime TimeUtc { get; set; }
     public long EstimatedBytes { get; set; }
     public long? MeasuredFreedBytes { get; set; }
+    /// <summary>实测差的按盘明细（v0.3.28.0）：涉及多个盘时才有值，
+    /// 逐盘列差额并说明负数盘（隔离区所在盘）的口径；报告与历史共用。</summary>
+    public string? MeasuredBreakdown { get; set; }
     public int ProcessedFiles { get; set; }
     public int SkippedFiles { get; set; }
     /// <summary>跳过项按原因归类计数（v0.2.0.4）：占用/无权限/已不存在三类不算失败、

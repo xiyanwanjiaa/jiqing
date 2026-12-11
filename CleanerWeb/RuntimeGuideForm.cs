@@ -32,7 +32,7 @@ public sealed class RuntimeGuideForm : Form
             Text = "极清 的界面需要微软的 WebView2 运行时，你的电脑上暂时没找到它。\n\n" +
                    "· Windows 11 自带这个组件，一般不会缺；\n" +
                    "· Windows 10 一般随 Microsoft Edge 一起装好，如果你精简过系统或卸载过 Edge，就可能缺它。\n\n" +
-                   "点下面的按钮去微软官网下载（很小，装的时候不用关其它程序），装好后重新打开极清 就行。你的设置和隔离区数据都不会受影响。",
+                   "点下面的按钮去微软官网下载（很小，装的时候不用关其它程序），装好后重新打开极清 就行。你的设置和极.后悔箱数据都不会受影响。",
             ForeColor = Color.FromArgb(0xC7, 0xD5, 0xEA),
             Font = new Font("Microsoft YaHei UI", 10),
             Location = new Point(32, 76),

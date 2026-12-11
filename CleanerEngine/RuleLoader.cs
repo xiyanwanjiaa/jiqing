@@ -75,19 +75,22 @@ public static class RuleLoader
         "ai-model-storage", "qianwen-report", "bcut-report", "huya-report",
         "foxit-addon-report", "nvidia-applogs-report", "crashreportclient-report",
         "wegame-recordings-report", "wechat-radium-report", "wsl-vhdx-report",
-        "docker-vhdx-report", "packagecache-report", "vs-packages-report",
+        "docker-vhdx-report", "packagecache-report",
         "discord-clips-report", "eventlogs-report", "patchcache-report",
         "officectr-report", "widgets-report", "ngen-report", "spotify-store-report",
         "kimi-updater-report", "doubao-cache-report", "doubao-hotfix-report",
         "codex-cache-report", "wemeet-recordings-report", "java-installcache-report",
-        "diagtrack-report", "uso-logs-report", "capabilityaccess-wal-report", "office-filecache-report",
+        "diagtrack-report", "uso-logs-report", "capabilityaccess-wal-report", "pointintime-restore-report", "office-filecache-report",
         "sunlogin-logs-report", "iqiyi-report", "jetbrains-logs-report",
-        "browsermetrics-report", "kuwo-report", "yuanbao-report",
+        "browsermetrics-report", "chrome-ondemandmodel-report", "edge-ondemandmodel-report", "kuwo-report", "yuanbao-report",
         "qq-group-files-report", "qq-files-report", "qq-msgbackup-report",
         "qq-databases-report", "qq-nt-files-report", "qq-nt-voices-report",
         "qq-nt-emoji-report", "qq-nt-databases-report", "qq-audio-report",
         "wechat-migrate-report", "wechat-backup-report", "offline-videos",
-        "stale-downloads", "forgotten-archives", "project-artifacts"
+        "stale-downloads", "forgotten-archives", "project-artifacts",
+        // v0.3.29.0 规则八件新增三条仅报告（VS 安装包缓存同批升二档
+        // 走普通 Targets，其旧 Special 已退役）
+        "codex-runtime-report", "lightroom-previews-report", "windows-sandbox-report"
     };
 
     private static readonly string[] ProfileShellFolders = { "Documents", "Pictures", "Desktop", "Downloads", "Videos", "Music" };

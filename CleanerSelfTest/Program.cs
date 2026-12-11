@@ -231,7 +231,7 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["social.teams.new"] = (2, false), ["app.todesk.logs"] = (2, false),
     ["dev.unreal.ddc"] = (2, false), ["sys.wsl.vhdx"] = (3, false),
     ["dev.docker.vhdx"] = (3, false), ["sys.packagecache"] = (3, false),
-    ["dev.vs.packages"] = (3, false), ["social.discord.clips"] = (3, false),
+    ["dev.vs.packages"] = (2, false), ["social.discord.clips"] = (3, false), // v0.3.29.0 改判：dev.vs.packages 三档仅报告升二档可删
     // v0.3.16.0 攒批：靠谱可清 7 条 + 仅报告 21 条（形状细验在第 22 节）
     ["social.whatsapp.new"] = (1, true), ["social.whatsapp.transfers"] = (2, false),
     ["dev.trae.cache"] = (1, true), ["media.douyin.cache"] = (2, false),
@@ -246,10 +246,18 @@ var expected = new Dictionary<string, (int Tier, bool Def)>
     ["sys.diagtrack.etl"] = (3, false), ["sys.uso.logs"] = (3, false),
     // v0.3.26.0 新增：权限记录日志（CapabilityAccessManager.db-wal）异常膨胀仅报告
     ["sys.capabilityaccess.wal.report"] = (3, false),
+    // v0.3.28.0 新增：Win11 时点还原占用仅报告
+    ["sys.pointintime.restore.report"] = (3, false),
+    // v0.3.28.2 新增：浏览器端侧 AI 模型仅报告 2 条（自学轮 r23 触线候选，用户批准入列）
+    ["browser.chrome.ondemandmodel.report"] = (3, false), ["browser.edge.ondemandmodel.report"] = (3, false),
     ["app.office.filecache"] = (3, false), ["app.sunlogin.logs"] = (3, false),
     ["media.iqiyi.cache"] = (3, false), ["dev.jetbrains.logs.report"] = (3, false),
     ["browser.metrics.report"] = (3, false), ["app.kuwo.cache"] = (3, false),
-    ["ai.yuanbao.report"] = (3, false)
+    ["ai.yuanbao.report"] = (3, false),
+    // v0.3.29.0 规则八件新增 6 条（VS 升档与 CapCut 并入 versions.old 不增条数）
+    ["dev.codex.runtime.report"] = (3, false), ["app.kodi.thumbnails"] = (2, false),
+    ["app.lightroom.previews.report"] = (3, false), ["app.cameraraw.cache"] = (2, false),
+    ["sys.sandbox.containers.report"] = (3, false), ["app.autodesk.installer"] = (2, false)
 };
 Check("rules-count", rules.Count == expected.Count, $"actual={rules.Count} expected={expected.Count}");
 foreach (var (id, (tier, def)) in expected)
@@ -327,8 +335,8 @@ Check("chatdb-blacklist", PathSafety.IsBlacklisted(@"C:\Users\x\Documents\WeChat
     && PathSafety.IsBlacklisted(@"C:\Users\x\Documents\Tencent Files\12345\Msg3.0.db", out _));
 
 // ============ 4. 隔离区闭环（1000 文件） ============
-Console.WriteLine("[Quarantine]");
-var qroot = Path.Combine(fx, "quarantine");
+Console.WriteLine("[Ji Regret Box]");
+var qroot = Path.Combine(fx, "Ji Regret Box");
 var qsrc = Path.Combine(fx, "qsrc");
 Directory.CreateDirectory(qsrc);
 var hashes = new Dictionary<string, string>();
@@ -344,23 +352,23 @@ for (int i = 0; i < 1000; i++)
 var store = new QuarantineStore(qroot);
 var batch = store.CreateBatch("selftest");
 var move = store.MoveIn(batch, hashes.Keys.Select(p => (p, "t.rule", "测试项")));
-Check("quarantine-move-1000", move.Moved == 1000 && move.Failed == 0, $"moved={move.Moved} failed={move.Failed}");
-Check("quarantine-sources-gone", hashes.Keys.All(p => !File.Exists(p)));
+Check("Ji Regret Box-move-1000", move.Moved == 1000 && move.Failed == 0, $"moved={move.Moved} failed={move.Failed}");
+Check("Ji Regret Box-sources-gone", hashes.Keys.All(p => !File.Exists(p)));
 var listed = store.ListBatches();
-Check("quarantine-manifest", listed.Count == 1 && listed[0].Entries.Count == 1000 && listed[0].TotalSize == hashes.Keys.Sum(p => new FileInfo(Path.Combine(batch.Dir, "files", QuarantineStore.ToStoredRelative(p))).Length));
+Check("Ji Regret Box-manifest", listed.Count == 1 && listed[0].Entries.Count == 1000 && listed[0].TotalSize == hashes.Keys.Sum(p => new FileInfo(Path.Combine(batch.Dir, "files", QuarantineStore.ToStoredRelative(p))).Length));
 // 冲突：先手动占位一个原路径
 var victim = hashes.Keys.First();
 File.WriteAllBytes(victim, new byte[] { 1, 2, 3 });
 var restore = store.Restore(batch);
-Check("quarantine-restore-conflict", restore.Conflicts == 1 && restore.Restored == 999, $"restored={restore.Restored} conflicts={restore.Conflicts} failed={restore.Failed}");
-Check("quarantine-conflict-not-overwritten", File.ReadAllBytes(victim).SequenceEqual(new byte[] { 1, 2, 3 }));
+Check("Ji Regret Box-restore-conflict", restore.Conflicts == 1 && restore.Restored == 999, $"restored={restore.Restored} conflicts={restore.Conflicts} failed={restore.Failed}");
+Check("Ji Regret Box-conflict-not-overwritten", File.ReadAllBytes(victim).SequenceEqual(new byte[] { 1, 2, 3 }));
 bool hashOk = hashes.Where(kv => kv.Key != victim).All(kv => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(kv.Key))) == kv.Value);
-Check("quarantine-restore-hash-match", hashOk);
+Check("Ji Regret Box-restore-hash-match", hashOk);
 File.Delete(victim);
 var restore2 = store.Restore(batch);
-Check("quarantine-restore-after-unblock", restore2.Restored == 1 && Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(victim))) == hashes[victim]);
+Check("Ji Regret Box-restore-after-unblock", restore2.Restored == 1 && Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(victim))) == hashes[victim]);
 store.Purge(batch);
-Check("quarantine-purge", !Directory.Exists(batch.Dir) && store.ListBatches().Count == 0);
+Check("Ji Regret Box-purge", !Directory.Exists(batch.Dir) && store.ListBatches().Count == 0);
 
 // 历史
 var hist = new HistoryStore(Path.Combine(fx, "data"));
@@ -1214,7 +1222,7 @@ if (!OperatingSystem.IsWindows())
     var dryOutcome = storeF4.MoveIn(memBatch, new[] { (srcF4, "r", "n") }, dryRun: true);
     Check("dryrun-moved-counted", dryOutcome.Moved == 1 && dryOutcome.Failed == 0, $"moved={dryOutcome.Moved} failed={dryOutcome.Failed}");
     Check("dryrun-source-untouched", File.Exists(srcF4));
-    Check("dryrun-no-quarantine-write", !Directory.Exists(qrootF4));
+    Check("dryrun-no-Ji Regret Box-write", !Directory.Exists(qrootF4));
     File.Delete(srcF4);
 }
 
@@ -1745,6 +1753,20 @@ Check("wal-rule-shape", walRule.Tier == Tier.Three && walRule.Special == "capabi
 Check("wal-rule-guidance", walRule.Description.Contains("KB5095093") && walRule.Description.Contains("不要直接删")
     && walRule.DescriptionEn.Contains("KB5095093") && CamLogic.WalReportThresholdBytes == 1024L * 1024 * 1024
     && CamLogic.WalFileName == "CapabilityAccessManager.db-wal");
+
+// ---- v0.3.28.2：浏览器端侧 AI 模型（仅报告）形状与口径 ----
+// 三档仅报告、Special 专用处理器、无目标（永不进清理链）、不默认勾、不单独确认；
+// 文案必须带「删了会重新下载」的丑话与浏览器内开关指路（删了重下是这两条的命门）。
+var chromeModelRule = rules.First(r => r.Id == "browser.chrome.ondemandmodel.report");
+Check("chrome-model-rule-shape", chromeModelRule.Tier == Tier.Three && chromeModelRule.Special == "chrome-ondemandmodel-report"
+    && chromeModelRule.Targets.Count == 0 && chromeModelRule.Group == "浏览器" && !chromeModelRule.DefaultChecked && !chromeModelRule.SeparateConfirm);
+Check("chrome-model-rule-guidance", chromeModelRule.Description.Contains("OptGuideOnDeviceModel") && chromeModelRule.Description.Contains("重新下载")
+    && chromeModelRule.Description.Contains("On-device AI") && chromeModelRule.DescriptionEn.Contains("OptGuideOnDeviceModel"));
+var edgeModelRule = rules.First(r => r.Id == "browser.edge.ondemandmodel.report");
+Check("edge-model-rule-shape", edgeModelRule.Tier == Tier.Three && edgeModelRule.Special == "edge-ondemandmodel-report"
+    && edgeModelRule.Targets.Count == 0 && edgeModelRule.Group == "浏览器" && !edgeModelRule.DefaultChecked && !edgeModelRule.SeparateConfirm);
+Check("edge-model-rule-guidance", edgeModelRule.Description.Contains("EdgeLLMOnDeviceModel") && edgeModelRule.Description.Contains("重新下载")
+    && edgeModelRule.Description.Contains("edge://settings/ai") && edgeModelRule.DescriptionEn.Contains("EdgeLLMOnDeviceModel"));
 
 // ---- v0.3.7.9 B 站狩猎 6 条：形状与收窄口径（报告为准，不许放宽） ----
 // WeMeet：只收两个日志子目录，根目录（混登录信息/会议记录/下载）永不命中
@@ -2342,10 +2364,10 @@ Console.WriteLine("[v0.3.8.1]");
 // v0.3.18.0 专项大改（qq.media/wechat.media 各拆二、qq.files 二档转三档、
 // 新立缩略图一档＋消息备份/数据库三档两条）后同步为 252 = 102 / 92 / 58，
 // 总量断言自本版起移交第 25 节 qqwx-distribution，本处只留档位结构哨兵） ----
-Check("rules-tier-dist-245", rules.Count == 262
+Check("rules-tier-dist-245", rules.Count == 271 // v0.3.29.0 改判：265 → 271、103/93/69 → 103/97/71（规则八件：新增二档 3＋三档 3，VS 三档升二档）
     && rules.Count(r => r.Tier == Tier.One) == 103
-    && rules.Count(r => r.Tier == Tier.Two) == 93
-    && rules.Count(r => r.Tier == Tier.Three) == 66,
+    && rules.Count(r => r.Tier == Tier.Two) == 97
+    && rules.Count(r => r.Tier == Tier.Three) == 71,
     $"total={rules.Count} t1={rules.Count(r => r.Tier == Tier.One)} t2={rules.Count(r => r.Tier == Tier.Two)} t3={rules.Count(r => r.Tier == Tier.Three)}");
 
 // ---- 新规则形状与边界 ----
@@ -2742,7 +2764,7 @@ Check("ai-cands-env", aiEnv.Any(c => c.Dir == @"D:\hf")
     && aiEnv.Any(c => c.Dir == @"F:\JanData\models"));
 
 // ============ 18. v0.3.8.6：隔离区改址迁移（同卷改名/跨卷复制校验/失败回滚/只改指向） ============
-Console.WriteLine("[v0.3.8.6 Quarantine Migration]");
+Console.WriteLine("[v0.3.8.6 Ji Regret Box Migration]");
 // 造一个带内容的隔离区：n 个源文件移入，返回 (store, 原路径→哈希)
 (QuarantineStore Store, Dictionary<string, string> Hashes) BuildMigStore(string root, string srcDir, int n, int seed)
 {
@@ -2907,6 +2929,30 @@ Check("datedmode-scope-lock", !ShaderCache.IsShaderRule("qq.files")
 Check("datedmode-chat-in", ShaderCache.IsShaderRule("qq.chat.images") && ShaderCache.IsShaderRule("qq.chat.videos")
     && ShaderCache.IsShaderRule("wechat.chat.images") && ShaderCache.IsShaderRule("wechat.chat.videos"));
 
+// ---- 按账号裁剪（引擎 ChatDataFamily.FilterByAccounts，v0.3.29.0） ----
+// 卡面勾了哪几个号只清哪几个号：null/全选原样全量（含无归属文件，与旧
+// 整行口径一致）；子集只留选中账号的文件，无归属的一律不带走；空选＝空集。
+FileHit AF(string p, long size, string acct) => new() { Path = p, Size = size, LastWriteUtc = scNow, Account = acct };
+var acctFiles = new List<FileHit>
+{
+    AF("a1", 100, "10001"), AF("a2", 200, "10001"),
+    AF("b1", 400, "10002"),
+    AF("c1", 800, "wxid_x"),
+    AF("root", 1600, ""),
+};
+Check("acct-filter-null-all", ChatDataFamily.FilterByAccounts(acctFiles, null).Count == 5
+    && ChatDataFamily.FilterByAccounts(acctFiles, null).Sum(f => f.Size) == 3100);
+Check("acct-filter-all-selected", ChatDataFamily.FilterByAccounts(acctFiles, new[] { "10001", "10002", "wxid_x" }).Count == 5);
+var acctSub = ChatDataFamily.FilterByAccounts(acctFiles, new[] { "10001", "wxid_x" });
+Check("acct-filter-subset", acctSub.Count == 3 && acctSub.Sum(f => f.Size) == 1100
+    && acctSub.All(f => f.Account is "10001" or "wxid_x"), $"n={acctSub.Count}");
+Check("acct-filter-subset-no-unattributed", !acctSub.Any(f => f.Path == "root"));
+Check("acct-filter-empty", ChatDataFamily.FilterByAccounts(acctFiles, Array.Empty<string>()).Count == 0);
+Check("acct-filter-unknown-name", ChatDataFamily.FilterByAccounts(acctFiles, new[] { "99999" }).Count == 0);
+Check("acct-filter-no-accounts-at-all", ChatDataFamily.FilterByAccounts(
+    new List<FileHit> { AF("x", 1, ""), AF("y", 2, "") }, new[] { "10001" }).Count == 0);
+Check("acct-filter-exact-case", ChatDataFamily.FilterByAccounts(acctFiles, new[] { "WXID_X" }).Count == 0);
+
 // ---- 被遗忘的压缩包（引擎 SelectForgottenArchives） ----
 Check("archives-name", SpecialJudges.IsForgottenArchiveName("a.zip") && SpecialJudges.IsForgottenArchiveName("B.ISO")
     && SpecialJudges.IsForgottenArchiveName("x.tar.gz") && SpecialJudges.IsForgottenArchiveName("y.7z")
@@ -3005,7 +3051,7 @@ var report15 = new Dictionary<string, string>
     ["sys.wsl.vhdx"] = "wsl-vhdx-report",
     ["dev.docker.vhdx"] = "docker-vhdx-report",
     ["sys.packagecache"] = "packagecache-report",
-    ["dev.vs.packages"] = "vs-packages-report",
+    // v0.3.29.0 改判：dev.vs.packages 升二档可删，退出仅报告集合（形状断言见第 35 节）
     ["social.discord.clips"] = "discord-clips-report",
 };
 foreach (var (id, special) in report15)
@@ -3071,10 +3117,10 @@ Console.WriteLine("[v0.3.16.0 Stockpile Batch]");
 // QQ 群拆三挡后 247 = 100 / 92 / 55；v0.3.18.0 再改判：专项大改后
 // 252 = 102 / 92 / 58，总量断言移交第 25 节 qqwx-distribution，
 // 本节只留本批 28 条的形状断言） ----
-Check("batch245-total", rules.Count == 262, $"count={rules.Count}"); // v0.3.21.0 改判：252 → 261（结构补齐增 9 条）；v0.3.26.0 改判：261 → 262（wal 报告增 1 条）
+Check("batch245-total", rules.Count == 271, $"count={rules.Count}"); // v0.3.21.0 改判：252 → 261（结构补齐增 9 条）；v0.3.26.0 改判：261 → 262（wal 报告增 1 条）；v0.3.28.0 改判：262 → 263（时点还原报告增 1 条）；v0.3.28.2 改判：263 → 265（端侧 AI 模型报告增 2 条）；v0.3.29.0 改判：265 → 271（规则八件新增 6 条）
 Check("batch245-tiers", rules.Count(r => r.Tier == Tier.One) == 103
-    && rules.Count(r => r.Tier == Tier.Two) == 93
-    && rules.Count(r => r.Tier == Tier.Three) == 66);
+    && rules.Count(r => r.Tier == Tier.Two) == 97
+    && rules.Count(r => r.Tier == Tier.Three) == 71); // v0.3.29.0 改判：103/93/69 → 103/97/71
 // ---- 仅报告 21 条形状：三档 + Special 对位 + 零路径目标 + 默认不勾 ----
 var report16 = new Dictionary<string, string>
 {
@@ -3349,10 +3395,10 @@ Check("vidroot-dedup-overlap", scanDup.Files.Count == 2 && scanDup.Files.Sum(f =
 
 // ============ 25. v0.3.18.0：QQ/微信专项大改（用户真实结构夹具） ============
 Console.WriteLine("[v0.3.18.0 QQWeChatRework]");
-Check("qqwx-distribution", rules.Count == 262 // v0.3.21.0 改判：252 → 261、102/92/58 → 103/93/65（结构补齐增 9 条）；v0.3.26.0 改判：261 → 262、t3 65 → 66（wal 报告增 1 条，非专清族）
+Check("qqwx-distribution", rules.Count == 271 // v0.3.21.0 改判：252 → 261、102/92/58 → 103/93/65（结构补齐增 9 条）；v0.3.26.0 改判：261 → 262、t3 65 → 66（wal 报告增 1 条，非专清族）；v0.3.28.0 改判：262 → 263、t3 66 → 67（时点还原报告增 1 条，非专清族）；v0.3.28.2 改判：263 → 265、t3 67 → 69（端侧 AI 模型报告增 2 条，非专清族）；v0.3.29.0 改判：265 → 271、103/93/69 → 103/97/71（规则八件，非专清族）
     && rules.Count(r => r.Tier == Tier.One) == 103
-    && rules.Count(r => r.Tier == Tier.Two) == 93
-    && rules.Count(r => r.Tier == Tier.Three) == 66,
+    && rules.Count(r => r.Tier == Tier.Two) == 97
+    && rules.Count(r => r.Tier == Tier.Three) == 71,
     $"n={rules.Count}");
 Check("qqwx-old-ids-gone", rules.All(r => r.Id != "qq.media" && r.Id != "wechat.media"));
 var qFilesR = rules.First(r => r.Id == "qq.files");
@@ -3969,7 +4015,7 @@ Check("a6-steam-unresolvable-kept", A6KeptNoSteam(A6Rule("ok6", @"%Steam%\logs")
         var tmpRules = Path.Combine(fx, "rules-external.json");
         File.WriteAllText(tmpRules, sr.ReadToEnd());
         var loaded = RuleLoader.Load(tmpRules, out _);
-        Check("a6-real-rules-pass-external", loaded.Count == 262 && RuleLoader.LastExternalRejections.Count == 0,
+        Check("a6-real-rules-pass-external", loaded.Count == 271 && RuleLoader.LastExternalRejections.Count == 0, // v0.3.29.0 改判：265 → 271（新 Special 须同步 KnownSpecials 白名单，否则本条拒收）
             string.Join(";", RuleLoader.LastExternalRejections.Take(3)));
     }
     finally
@@ -4435,6 +4481,144 @@ Check("many-crossdir-cumulative", SameSigMany(acctMix, acctWalk) && acctWalk.Fil
     $"esc={acctMixScanner.Escalations.Count} gets={lazyAcct.Gets} files={acctMix.Files.Count} visited={(acctMixScanner.Escalations.Count > 0 ? acctMixScanner.Escalations[0].Visited : -1)}");
 
 
+
+// ============ 33. v0.3.28.0：时点还原报告判定（PitrLogic 纯逻辑） ============
+Console.WriteLine("[PitrLogic]");
+long GB = 1024L * 1024 * 1024;
+Check("pitr-hit", PitrLogic.ShouldReport(26100, 256 * GB, 5 * GB));
+Check("pitr-hit-newer-build", PitrLogic.ShouldReport(26200, 200 * GB, 1 * GB));
+Check("pitr-old-build-quiet", !PitrLogic.ShouldReport(22631, 256 * GB, 5 * GB));
+Check("pitr-small-drive-quiet", !PitrLogic.ShouldReport(26100, 128 * GB, 5 * GB));
+Check("pitr-tiny-shadow-quiet", !PitrLogic.ShouldReport(26100, 256 * GB, 512L * 1024 * 1024));
+Check("pitr-zero-shadow-quiet", !PitrLogic.ShouldReport(26100, 256 * GB, 0));
+Check("pitr-cap-256g", PitrLogic.EstimatedCapBytes(256 * GB) == (long)(256 * GB * 0.02));
+Check("pitr-cap-floor", PitrLogic.EstimatedCapBytes(64 * GB) == 2 * GB);
+Check("pitr-cap-ceiling", PitrLogic.EstimatedCapBytes(8L * 1024 * GB) == 50 * GB);
+
+// ============ 34. v0.3.28.3：下载目录盘点分组（DownloadsCensus 纯逻辑） ============
+Console.WriteLine("[DownloadsCensus]");
+var dcNow = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+FileNode DF(string name, long size, double ageDays) => new()
+{
+    Name = name,
+    FullPath = @"C:\Users\u\Downloads\" + name,
+    Size = size,
+    LastWriteUtc = dcNow.AddDays(-ageDays)
+};
+// 归类：互斥且与 archives.forgotten 同口径（.iso 是镜像归压缩包、不算安装包）
+Check("dl-kind-installer", DownloadsCensus.KindOf(".exe") == DownloadFileKind.Installers
+    && DownloadsCensus.KindOf(".msi") == DownloadFileKind.Installers
+    && DownloadsCensus.KindOf(".msix") == DownloadFileKind.Installers);
+Check("dl-kind-archive-set", DownloadsCensus.KindOf(".zip") == DownloadFileKind.Archives
+    && DownloadsCensus.KindOf(".iso") == DownloadFileKind.Archives
+    && DownloadsCensus.KindOf(".wim") == DownloadFileKind.Archives);
+Check("dl-kind-media-docs", DownloadsCensus.KindOf(".mp4") == DownloadFileKind.Videos
+    && DownloadsCensus.KindOf(".mp3") == DownloadFileKind.Audio
+    && DownloadsCensus.KindOf(".png") == DownloadFileKind.Images
+    && DownloadsCensus.KindOf(".pdf") == DownloadFileKind.Documents);
+Check("dl-kind-other", DownloadsCensus.KindOf(".xyz") == DownloadFileKind.Other
+    && DownloadsCensus.KindOf("") == DownloadFileKind.Other
+    && DownloadsCensus.KindOf(null) == DownloadFileKind.Other);
+// 年龄档边界：30 天整仍算新、180 天整算老（与 IsForgottenArchive 的 ≥180 一致）
+Check("dl-band-edges", DownloadsCensus.BandOf(dcNow.AddDays(-30), dcNow) == DownloadAgeBand.Recent
+    && DownloadsCensus.BandOf(dcNow.AddDays(-30).AddSeconds(-1), dcNow) == DownloadAgeBand.Months
+    && DownloadsCensus.BandOf(dcNow.AddDays(-180), dcNow) == DownloadAgeBand.HalfYear
+    && DownloadsCensus.BandOf(dcNow.AddDays(1), dcNow) == DownloadAgeBand.Recent);
+long MB = 1024L * 1024;
+var dcFiles = new List<FileNode>
+{
+    DF("setup-new.exe", 100 * MB, 5),          // 安装包·新
+    DF("setup-old.exe", 300 * MB, 200),        // 安装包·老（进老安装包堆）
+    DF("driver.msi", 50 * MB, 400),            // 安装包·老
+    DF("big.iso", 500 * MB, 200),              // 压缩包/镜像·老＋够大 → 被遗忘口径命中
+    DF("small.zip", 10 * MB, 200),             // 压缩包·老但不够大 → 不进被遗忘口径
+    DF("movie.mp4", 700 * MB, 100),            // 视频·30 天到半年
+    DF("setup-old.exe", 999 * MB, 200),        // 同路径重复项：只算一次（先到为准）
+};
+var dc = DownloadsCensus.Build(dcFiles, dcNow);
+Check("dl-total-once", dc.TotalFiles == 6 && dc.TotalSize == (100 + 300 + 50 + 500 + 10 + 700) * MB,
+    $"n={dc.TotalFiles} size={dc.TotalSize}");
+Check("dl-groups-sum", dc.Groups.Sum(g => g.Count) == dc.TotalFiles && dc.Groups.Sum(g => g.Size) == dc.TotalSize);
+var dcInstOld = dc.Groups.First(g => g.Kind == DownloadFileKind.Installers && g.Band == DownloadAgeBand.HalfYear);
+Check("dl-installer-old-group", dcInstOld.Count == 2 && dcInstOld.Size == 350 * MB);
+Check("dl-old-installers", dc.OldInstallerCount == 2 && dc.OldInstallerSize == 350 * MB
+    && dc.OldInstallers.Count == 2 && dc.OldInstallers[0].Name == "setup-old.exe");
+Check("dl-forgotten-caliber", dc.ForgottenCount == 1 && dc.ForgottenSize == 500 * MB,
+    $"n={dc.ForgottenCount} size={dc.ForgottenSize}");
+var dcVideo = dc.Groups.First(g => g.Kind == DownloadFileKind.Videos);
+Check("dl-group-topfiles", dcVideo.TopFiles.Count == 1 && dcVideo.TopFiles[0].Name == "movie.mp4");
+var dcEmpty = DownloadsCensus.Build(new List<FileNode>(), dcNow);
+Check("dl-empty", dcEmpty.TotalFiles == 0 && dcEmpty.Groups.Count == 0 && dcEmpty.OldInstallerCount == 0);
+
+// ============ 35. v0.3.29.0：规则八件（VS 升档/CapCut 并入/新增 6 条） ============
+Console.WriteLine("[v0.3.29.0 Rule Batch Eight]");
+// ① VS 安装包缓存升二档：普通 Targets、无 Special、需管理员、默认不勾，
+// 名字与文案不再有「仅报告」
+var vsPkg = rules.First(r => r.Id == "dev.vs.packages");
+Check("v29-vs-packages-tier2", vsPkg.Tier == Tier.Two && !vsPkg.DefaultChecked && vsPkg.NeedsAdmin
+    && string.IsNullOrEmpty(vsPkg.Special)
+    && vsPkg.Targets.Count == 1 && vsPkg.Targets[0].Mode == TargetMode.Tree
+    && vsPkg.Targets[0].Root == @"%ProgramData%\Microsoft\VisualStudio\Packages" && vsPkg.Targets[0].Sub == ""
+    && !vsPkg.Name.Contains("仅报告") && !vsPkg.NameEn.Contains("report only")
+    && vsPkg.Description.Contains("照常用") && vsPkg.Cost.Contains("重新下载") && vsPkg.Cost.Contains("管理员")
+    && vsPkg.DescriptionEn.Contains("keeps working") && vsPkg.CostEn.Contains("administrator"));
+// ② CapCut 并入 versions.old：文案补 CapCut，判定器口径不变（完整代最高者为现行）
+var verOld = rules.First(r => r.Id == "versions.old");
+Check("v29-versions-old-capcut-copy", verOld.Description.Contains("CapCut") && verOld.DescriptionEn.Contains("CapCut")
+    && verOld.Special == "app-versions");
+Check("v29-capcut-judge-highest", SpecialJudges.JudgeOldVersionDirsByHighest(new[]
+        { ("9.6.0.4093", true), ("9.8.0.4212", true), ("8.4.0.3555", true), ("User Data", false) })
+    .OrderBy(x => x).SequenceEqual(new[] { "8.4.0.3555", "9.6.0.4093" }));
+Check("v29-capcut-judge-single-gen", SpecialJudges.JudgeOldVersionDirsByHighest(new[] { ("9.8.0.4212", true) }).Count == 0);
+// ③�⑤⑦ 新增三条仅报告：三档 + Special 对位 + 零路径目标 + 默认不勾
+var report29 = new Dictionary<string, string>
+{
+    ["dev.codex.runtime.report"] = "codex-runtime-report",
+    ["app.lightroom.previews.report"] = "lightroom-previews-report",
+    ["sys.sandbox.containers.report"] = "windows-sandbox-report",
+};
+foreach (var (id, special) in report29)
+{
+    var r = rules.First(x => x.Id == id);
+    Check($"v29-{id}-shape", r.Tier == Tier.Three && r.Special == special && r.Targets.Count == 0 && !r.DefaultChecked
+        && r.Name.Contains("仅报告") && r.DescriptionEn.Length > 0 && r.CostEn.Length > 0 && r.Source.Length > 0);
+}
+// Codex 运行时与已有两条缓存不重叠（文案明说）；沙盒文案警告手删＋指路关功能
+var codexRt = rules.First(r => r.Id == "dev.codex.runtime.report");
+Check("v29-codex-runtime-no-overlap-copy", codexRt.Description.Contains("不重叠") && codexRt.Description.Contains("codex-runtimes"));
+var sandbox = rules.First(r => r.Id == "sys.sandbox.containers.report");
+Check("v29-sandbox-copy", sandbox.Description.Contains("不要手工删") && sandbox.Description.Contains("Windows 功能")
+    && sandbox.Description.Contains("DISM") && sandbox.Cost.Contains("绝不要手工删除"));
+var lrPrev = rules.First(r => r.Id == "app.lightroom.previews.report");
+Check("v29-lightroom-copy", lrPrev.Description.Contains("Previews.lrdata") && lrPrev.Description.Contains("放弃 1:1 预览"));
+// ④ Kodi 缩略图：二档默认不勾、单目标、kodi.exe 进程守卫
+var kodi = rules.First(r => r.Id == "app.kodi.thumbnails");
+Check("v29-kodi-shape", kodi.Tier == Tier.Two && !kodi.DefaultChecked && string.IsNullOrEmpty(kodi.Special)
+    && kodi.Targets.Count == 1 && kodi.Targets[0].Mode == TargetMode.Tree
+    && kodi.Targets[0].Root == @"%AppData%\kodi\userdata\Thumbnails"
+    && kodi.SkipIfProcessRunning.Contains("kodi.exe")
+    && kodi.Description.Contains("只增不减") && kodi.Description.Contains("自动重建"));
+// ⑥ Camera Raw 缓存：二档默认不勾、单目标
+var camRaw = rules.First(r => r.Id == "app.cameraraw.cache");
+Check("v29-cameraraw-shape", camRaw.Tier == Tier.Two && !camRaw.DefaultChecked && string.IsNullOrEmpty(camRaw.Special)
+    && camRaw.Targets.Count == 1 && camRaw.Targets[0].Mode == TargetMode.Tree
+    && camRaw.Targets[0].Root == @"%LocalAppData%\Adobe\CameraRaw\Cache");
+// ⑧ Autodesk 安装解压目录：二档默认不勾、系统盘根目标、需管理员（同 drivers.residue 口径）
+var autodesk = rules.First(r => r.Id == "app.autodesk.installer");
+Check("v29-autodesk-shape", autodesk.Tier == Tier.Two && !autodesk.DefaultChecked && autodesk.NeedsAdmin
+    && string.IsNullOrEmpty(autodesk.Special)
+    && autodesk.Targets.Count == 1 && autodesk.Targets[0].Mode == TargetMode.Tree
+    && autodesk.Targets[0].Root == @"%SystemDrive%\Autodesk"
+    && autodesk.Description.Contains("安装介质") && autodesk.Cost.Contains("重新下载"));
+// Special 白名单一致性：全部规则的 Special 都须过外置合法域（a6 全量条已钉
+// 零拒收）；本批三条新 Special 单独点名，防止白名单漏同步时被全量条掩盖归因
+foreach (var (id, special) in report29)
+    Check($"v29-{id}-whitelist", A6Kept(A6Rule("ok29-" + id, @"%LocalAppData%\X", "", special)));
+// 总量口径：271 = 103 / 97 / 71
+Check("v29-total", rules.Count == 271
+    && rules.Count(r => r.Tier == Tier.One) == 103
+    && rules.Count(r => r.Tier == Tier.Two) == 97
+    && rules.Count(r => r.Tier == Tier.Three) == 71, $"n={rules.Count}");
 
 Console.WriteLine();
 Console.WriteLine($"==== {passed} passed, {failures.Count} failed ====");

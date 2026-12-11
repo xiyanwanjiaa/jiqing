@@ -199,7 +199,7 @@ public sealed class QuarantineStore
             // 孤儿批次的合成条目没有真实原路径（v0.3.24.0）：不许拿标记
             // 文本当路径去建目录/搬文件，明确告知只能人工处理或彻底删除。
             if (!Path.IsPathFullyQualified(e.OriginalPath))
-            { failed++; msgs.Add($"原路径无记录，无法还原（可打开隔离区目录人工处理，或彻底删除）：{e.OriginalPath}"); continue; }
+            { failed++; msgs.Add($"原路径无记录，无法还原（可打开极.后悔箱目录人工处理，或彻底删除）：{e.OriginalPath}"); continue; }
             var stored = Path.Combine(batch.Dir, "files", e.StoredRelativePath);
             try
             {
@@ -208,7 +208,7 @@ public sealed class QuarantineStore
                     conflicts++; msgs.Add($"冲突（原路径已存在，未覆盖）：{e.OriginalPath}");
                     continue;
                 }
-                if (!File.Exists(stored)) { failed++; msgs.Add($"隔离文件丢失：{e.OriginalPath}"); continue; }
+                if (!File.Exists(stored)) { failed++; msgs.Add($"极.后悔箱文件丢失：{e.OriginalPath}"); continue; }
                 // F14（v0.3.8.1）：先验后移——旧顺序是先 Move 落地再验哈希，副本已损坏时
                 // 坏文件先占住原路径、副本还从隔离区消失，再还原只会报「丢失」。
                 // 现在移动前先对存储副本验大小与哈希，不一致就停下：条目保持
@@ -489,13 +489,13 @@ public sealed class QuarantineStore
         { outcome.Success = true; return outcome; } // 没变：无操作成功
         // 新旧互为父子会把搬迁变递归灾难（往自己肚子里搬/把自己搬进子目录），先拦
         if (PathSafety.IsWithin(fullNew, fullOld) || PathSafety.IsWithin(fullOld, fullNew))
-        { outcome.Error = "新位置不能在旧隔离区里面、旧隔离区也不能在新位置里面，换个互不包含的位置。"; return outcome; }
+        { outcome.Error = "新位置不能在旧极.后悔箱里面、旧极.后悔箱也不能在新位置里面，换个互不包含的位置。"; return outcome; }
 
         var srcBatches = Path.Combine(fullOld, "batches");
         if (!Directory.Exists(srcBatches)) { outcome.Success = true; return outcome; }
         string[] batchDirs;
         try { batchDirs = Directory.GetDirectories(srcBatches); }
-        catch (Exception ex) { outcome.Error = $"读不到旧隔离区：{ex.Message}"; return outcome; }
+        catch (Exception ex) { outcome.Error = $"读不到旧极.后悔箱：{ex.Message}"; return outcome; }
         if (batchDirs.Length == 0) { outcome.Success = true; return outcome; }
 
         var batches = ListBatches();
@@ -530,7 +530,7 @@ public sealed class QuarantineStore
             if (createdDstBatches) { try { Directory.Delete(dstBatches); } catch { } }
         }
 
-        progress?.Report($"开始搬迁隔离区：共 {outcome.BatchCount} 批、{outcome.FileCount} 个文件，{(outcome.SameVolume ? "同盘改名，很快" : "跨盘复制＋逐个校验，要花一点时间")}。");
+        progress?.Report($"开始搬迁极.后悔箱：共 {outcome.BatchCount} 批、{outcome.FileCount} 个文件，{(outcome.SameVolume ? "同盘改名，很快" : "跨盘复制＋逐个校验，要花一点时间")}。");
         if (outcome.SameVolume)
         {
             var moved = new List<string>();

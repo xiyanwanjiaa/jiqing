@@ -100,6 +100,7 @@ window.AnalysisView = (function () {
     <div class="an-compare" id="anRegrowth" style="display:none"></div>
     <div class="an-compare" id="anCompare" style="display:none"></div>
     <div class="an-compare" id="anResidue" style="display:none"></div>
+    <div class="an-compare" id="anDownloads" style="display:none"></div>
     <div class="an-bottom">
       <div class="an-panel">
         <div class="p-head">${L('大文件榜','Largest files')}
@@ -213,7 +214,7 @@ window.AnalysisView = (function () {
     }
     applyState(cur);
     if (window.B && B.stage) B.stage('[切页] 首帧完成 analysis');
-    loadLedger(); loadRegrowth(); loadCompare(); loadResidue();
+    loadLedger(); loadRegrowth(); loadCompare(); loadResidue(); loadDownloads();
   }
 
   // 自定义文件夹行（v0.3.7.5）：路径全文写专属行（可断行、带 title 悬停），
@@ -341,6 +342,7 @@ window.AnalysisView = (function () {
       loadRegrowth();
       loadCompare();
       loadResidue();
+      loadDownloads();
       toast(L('分析完成。','Analysis complete.'));
     } catch (e) {
       if (epochAlive(A._epoch)) {
@@ -362,7 +364,7 @@ window.AnalysisView = (function () {
     const redact = $('#anRedact') ? $('#anRedact').checked : true;
     const ok = await showModal({
       title: L('导出 AI 分析报告','Export AI analysis report'), iconName: 'export', okText: L('选保存位置','Choose save location'),
-      body: L('报告将保存到你接下来选的位置（文件名带日期）。','The report will be saved to the location you pick next (the file name includes the date).') + `\n\n` + L('这份报告是给 AI 看的：里面有各文件夹和大文件的路径、大小。发给 AI 之前，请自己先检查一遍内容。','This report is meant for an AI: it contains the paths and sizes of folders and large files. Check its contents yourself before sending it to an AI.') + `\n\n` + L('用户名脱敏：','Username redaction: ') + (redact ? L('开着——路径里的用户名会换成 <用户>','On — the username in paths will be replaced with <用户>') : L('已关——路径里会带你的真实用户名','Off — paths will contain your real username')) + L('。','.')
+      body: L('报告将保存到你接下来选的位置（文件名带日期）。','The report will be saved to the location you pick next (the file name includes the date).') + `\n\n` + L('这份报告是给 AI 看的：里面有各文件夹和大文件的路径、大小。发给 AI 之前，请自己先检查一遍内容。','This report is meant for an AI: it contains the paths and sizes of folders and large files. Check its contents yourself before sending it to an AI.')
     });
     if (!ok) return;
     try {
@@ -371,7 +373,7 @@ window.AnalysisView = (function () {
       // 三步用法＋「文件开头写好了问法」一并交代，用户照着做就能拿到分析。
       if (r.saved) await showModal({
         title: L('报告已导出，拿去问 AI','Report exported — go ask an AI'), iconName: 'export', okText: L('知道了','Got it'), cancelText: L('关闭','Close'),
-        body: L('报告已存到：','The report was saved to:') + `\n${r.path}\n\n` + L('怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会告诉你：什么在占地方、哪些能安全清理、哪些绝对不要手删。','How to use it (the question is already written at the top of the file — just send it):\n1. Open your usual AI, e.g. ChatGPT, DeepSeek or Doubao;\n2. Send it this file (if you cannot send files, open the file, select all, copy and paste it);\n3. It will tell you what is taking up space, what can be cleaned safely, and what you must never delete by hand.')
+        body: L('报告已存到：','The report was saved to:') + `\n${r.path}\n\n` + L('怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开常用的 AI（ChatGPT、DeepSeek、豆包等）；\n2. 把文件发给它（发不了文件就打开、全选复制、粘贴过去）；\n3. 它会告诉你：什么在占地方、哪些能安全清理、哪些绝对不要手删。','How to use it (the question is already written at the top of the file — just send it):\n1. Open your usual AI (ChatGPT, DeepSeek, Doubao, …);\n2. Send it the file (or open the file, select all, copy and paste it);\n3. It will tell you what is taking up space, what can be cleaned safely, and what you must never delete by hand.')
       });
     }
     catch (e) { toast(e.message); }
@@ -384,14 +386,14 @@ window.AnalysisView = (function () {
     const redact = $('#anRedact') ? $('#anRedact').checked : true;
     const ok = await showModal({
       title: L('导出单项 AI 分析报告','Export single-item AI report'), iconName: 'export', okText: L('选保存位置','Choose save location'),
-      body: L('将为这一项生成一份小报告：','A small report will be generated for this item:') + `\n${path}\n\n` + L('报告是给 AI 看的：','The report is meant for an AI: ') + (isDir ? L('含这一项的总大小、内部构成和最大的文件','it contains this item\'s total size, what is inside it and its largest files') : L('含这一项的大小、类型和它所在目录的情况','it contains this item\'s size, type and the state of the folder containing it')) + L('。发给 AI 之前，请自己先检查一遍内容。','. Check its contents yourself before sending it to an AI.') + `\n\n` + L('用户名脱敏：','Username redaction: ') + (redact ? L('开着——路径里的用户名会换成 <用户>','On — the username in paths will be replaced with <用户>') : L('已关——路径里会带你的真实用户名','Off — paths will contain your real username')) + L('。','.')
+      body: L('将为这一项生成一份小报告：','A small report will be generated for this item:') + `\n${path}\n\n` + L('报告是给 AI 看的：','The report is meant for an AI: ') + (isDir ? L('含这一项的总大小、内部构成和最大的文件','it contains this item\'s total size, what is inside it and its largest files') : L('含这一项的大小、类型和它所在目录的情况','it contains this item\'s size, type and the state of the folder containing it')) + L('。发给 AI 之前，请自己先检查一遍内容。','. Check its contents yourself before sending it to an AI.')
     });
     if (!ok) return;
     try {
       const r = await B.call('analysis.exportItem', { path, isDir, redact });
       if (r.saved) await showModal({
         title: L('报告已导出，拿去问 AI','Report exported — go ask an AI'), iconName: 'export', okText: L('知道了','Got it'), cancelText: L('关闭','Close'),
-        body: L('报告已存到：','The report was saved to:') + `\n${r.path}\n\n` + L('怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开你常用的 AI，比如 ChatGPT、DeepSeek、豆包；\n2. 把这个文件发给它（发不了文件，就打开文件、全选复制、粘贴过去）；\n3. 它会告诉你：这一项是什么、占这么多是否正常、能不能安全清理、该怎么清。','How to use it (the question is already written at the top of the file — just send it):\n1. Open your usual AI, e.g. ChatGPT, DeepSeek or Doubao;\n2. Send it this file (if you cannot send files, open the file, select all, copy and paste it);\n3. It will tell you what this item is, whether its size is normal, whether it can be cleaned safely, and how.')
+        body: L('报告已存到：','The report was saved to:') + `\n${r.path}\n\n` + L('怎么用（文件开头已经写好了问法，直接发就行）：\n1. 打开常用的 AI（ChatGPT、DeepSeek、豆包等）；\n2. 把文件发给它（发不了文件就打开、全选复制、粘贴过去）；\n3. 它会告诉你：这一项是什么、占这么多是否正常、能不能安全清理、该怎么清。','How to use it (the question is already written at the top of the file — just send it):\n1. Open your usual AI (ChatGPT, DeepSeek, Doubao, …);\n2. Send it the file (or open the file, select all, copy and paste it);\n3. It will tell you what this item is, whether its size is normal, whether it can be cleaned safely, and how.')
       });
     }
     catch (e) { toast(e.message); }
@@ -583,12 +585,64 @@ window.AnalysisView = (function () {
       <div class="p-head">${L('已删文件残留','Deleted-file residue')}<span class="cmp-dates">${L('只读盘点 · 来自主文件表（MFT）记录','Read-only inventory · From Master File Table (MFT) records')}</span>
         <span class="right"><button class="btn small" id="resToggle">${A.residueOpen ? L('收起','Collapse') : L('展开','Expand')}</button></span></div>
       <div class="cmp-body" ${A.residueOpen ? '' : 'style="display:none"'}>
-        <div class="cmp-note" style="color:var(--muted)">${L('文件被删掉后，它在主文件表里的记录不会立刻消失——名字、所在文件夹、大小都还留着，直到这条记录被新文件复用。下面是这次分析顺带盘点到的残留：共 ','When a file is deleted, its record in the Master File Table does not vanish right away — its name, folder and size stay until the record is reused by a new file. Here is the residue this analysis inventoried along the way: ')}${r.totalEntries} ${L('条（文件 ','record(s) in total (')}${r.fileCount} ${L('个、文件夹 ','file(s), ')}${r.dirCount} ${L('个），其中留有大小的合计 ','folder(s)); those still carrying a size add up to ')}${esc(r.knownSizeText)}${r.unknownSizeCount ? L('；另有 ','; another ') + r.unknownSizeCount + L(' 个文件大小未知，没算进这个合计',' file(s) have an unknown size and are not counted in that total') : ''}${L('。这些记录占的空间会由系统自己逐渐复用，不用处理，这里只是让你心里有数。','. The space these records occupy is reused by the system on its own — nothing to do here; this is just so you know.')}</div>
+        <div class="cmp-note" style="color:var(--muted)">${L('文件删掉后，它在主文件表里的记录不会立刻消失——名字、文件夹、大小都留着，直到被新文件复用。下面是这次分析顺带盘点到的残留：共 ','When a file is deleted, its record in the Master File Table does not vanish right away — name, folder and size stay until the record is reused. Here is the residue this analysis inventoried along the way: ')}${r.totalEntries} ${L('条（文件 ','record(s) in total (')}${r.fileCount} ${L('个、文件夹 ','file(s), ')}${r.dirCount} ${L('个），其中留有大小的合计 ','folder(s)); those still carrying a size add up to ')}${esc(r.knownSizeText)}${r.unknownSizeCount ? L('；另有 ','; another ') + r.unknownSizeCount + L(' 个文件大小未知，没算进这个合计',' file(s) have an unknown size and are not counted in that total') : ''}${L('。这些记录占的空间会由系统自己逐渐复用，不用处理，这里只是让你心里有数。','. The space these records occupy is reused by the system on its own — nothing to do here; this is just so you know.')}</div>
         ${rows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${rows}</tbody></table></div>` : '<div class="cmp-empty">' + L('没有可按文件夹分布的残留。','No residue to break down by folder.') + '</div>'}
       </div>
     </div>`;
     const resTgl = box.querySelector('#resToggle');
     if (resTgl) resTgl.onclick = () => { A.residueOpen = !A.residueOpen; loadResidue(); };
+  }
+
+  // 下载文件夹盘点（v0.3.28.3）：只报告——整节没有任何删除/清理入口，
+  // 要处理走首页「一键询问 AI」的用户文件区流程（讲解→按次解锁→后悔箱）。
+  async function loadDownloads() {
+    const ep = A._epoch;
+    const box = $('#anDownloads');
+    if (!box) return;
+    if (!A.state || !A.state.hasResult) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    let r;
+    try { r = await B.call('analysis.downloads'); }
+    catch (e) {
+      // 失败隔离：同 loadResidue——节内错误态＋留痕，不静默、不拖整页。
+      if (!epochAlive(ep) || !box.isConnected) return;
+      box.style.display = '';
+      box.innerHTML = `<div class="cmp-hint">${L('下载文件夹盘点这次没读出来：','The Downloads inventory failed to load: ')}${esc(e.message)}${L('（不影响其它功能，下次分析后会再试）',' (other features are unaffected; it will be retried after the next analysis)')}</div>`;
+      if (window.B && B.logError) B.logError('analysis.downloads', e);
+      return;
+    }
+    if (!epochAlive(ep) || !box.isConnected) return;
+    if (!r || !r.hasData) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = '';
+    // 文件行带系统图标（v0.3.28.4，用户亲点「只有名字谁看得懂」）：与树表
+    // 同一套 .f-ic 占位＋hydrateFileIcons 懒取——exe 显示自带图标、其余按
+    // 扩展名取关联图标（宿主侧带缓存）；取不到保留按类型占位符号，不出破图。
+    const fileLine = (df) => `<tr>
+        <td class="nm-cell"><span class="nm"><span class="f-ic" data-fext="${esc(df.ext || '')}" data-fpath="${esc(df.path)}">${icon(df.icon || 'other')}</span><span title="${esc(df.path)}">${esc(df.name)}</span></span></td>
+        <td class="num">${esc(df.sizeText)}</td>
+        <td class="cmp-trans">${esc(df.dateText)}</td></tr>`;
+    const oldRows = (r.oldInstallers || []).map(fileLine).join('');
+    const groupBlocks = (r.groups || []).map((g) => `
+      <div class="dl-group">
+        <div class="dl-ghead"><strong>${esc(g.kindLabel)}</strong> · ${esc(g.bandLabel)}<span class="dl-gnum">${g.count} ${L('个','file(s)')} · ${esc(g.sizeText)}</span></div>
+        ${(g.topFiles || []).length ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${g.topFiles.map(fileLine).join('')}</tbody></table></div>` : ''}
+      </div>`).join('');
+    box.innerHTML = `
+    <div class="an-panel cmp-panel">
+      <div class="p-head">${L('下载文件夹','Downloads folder')}<span class="cmp-dates">${L('只读盘点 · ','Read-only inventory · ')}${esc(r.path)}</span>
+        <span class="right"><button class="btn small" id="dlToggle">${A.downloadsOpen ? L('收起','Collapse') : L('展开','Expand')}</button></span></div>
+      <div class="cmp-body" ${A.downloadsOpen ? '' : 'style="display:none"'}>
+        <div class="cmp-note" style="color:var(--muted)">${L('下载目录一共 ','Your Downloads folder holds ')}${r.totalFiles} ${L('个文件、合计 ','file(s), ')}${esc(r.totalSizeText)}${L('。这一节只报数，不给删除入口——下载目录是你的文件，真要处理，先在首页用「一键询问 AI」盘一遍，确认了再走那边的流程（讲解、按次解锁、进极.后悔箱）。',' in total. This section only reports — there is no delete entry here. Downloads are your own files: to act on anything, run the Ask AI inventory on the Home page first and follow that flow (explanation, per-batch unlock, Ji Regret Box).')}</div>
+        ${r.oldInstallerCount ? `<div class="dl-sub">${L('老安装包（半年以上）','Old installers (over 6 months)')}<span class="dl-gnum">${r.oldInstallerCount} ${L('个','file(s)')} · ${esc(r.oldInstallerSizeText)}</span></div>
+        ${oldRows ? `<div class="cmp-scroll"><table class="grid cmp-grid"><tbody>${oldRows}</tbody></table></div>` : ''}` : ''}
+        ${r.forgottenCount ? `<div class="cmp-note" style="color:var(--muted)">${L('其中单个 ≥200 MB、半年没动过的压缩包/镜像有 ','Among them, archives/images of at least 200 MB untouched for over six months: ')}${r.forgottenCount} ${L('个、共 ','file(s), ')}${esc(r.forgottenSizeText)}${L('，和首页「被遗忘的压缩包」是同一套口径挑的同一批文件；本节合计里每个文件只算一次。',' — the same files the Home page item “Forgotten archives” picks by the same rules; every file is counted once in this section’s totals.')}</div>` : ''}
+        ${groupBlocks || '<div class="cmp-empty">' + L('没有可分组的文件。','No files to group.') + '</div>'}
+      </div>
+    </div>`;
+    const dlTgl = box.querySelector('#dlToggle');
+    if (dlTgl) dlTgl.onclick = () => { A.downloadsOpen = !A.downloadsOpen; loadDownloads(); };
+    // 只对本节实际渲染出的行取图标（分组 Top＋老安装包明细，上限百余行）；
+    // hydrateFileIcons 内部按 60 一块分批、进程内缓存不重复取。
+    hydrateFileIcons(box);
   }
 
   // ---------------- 树表 ----------------
@@ -1005,7 +1059,7 @@ window.AnalysisView = (function () {
       { sep: true },
       { label: L('改名','Rename'), icon: 'edit', action: () => doRename(path, isDir) },
       { label: L('送去清理','Send to cleanup'), icon: 'send', action: () => doSendToClean(path, isDir) },
-      { label: L('删除（移入隔离区）','Delete (move to quarantine)'), icon: 'trash', danger: true, action: () => doDelete(path, isDir) },
+      { label: L('删除（移入极.后悔箱）','Delete (move to Ji Regret Box)'), icon: 'trash', danger: true, action: () => doDelete(path, isDir) },
       { sep: true },
       { label: L('属性','Properties'), icon: 'info', action: () => doProperties(path, isDir) }
     ];
@@ -1077,7 +1131,7 @@ window.AnalysisView = (function () {
     root.innerHTML = `<div class="modal-mask"><div class="modal wide">
       <div class="modal-h">${icon('chat')}${L('问 AI（整盘分析）', 'Ask AI (whole-drive analysis)')}</div>
       <div class="modal-b plain">
-        <div class="ai-note">${L('只发总览：概况＋最大的文件夹/文件＋扩展名统计＋与上次对比（约一万多 token），不发全量文件清单；只发名称、大小这些元数据，路径按设置里的开关脱敏。AI 只给建议，不动你的文件。', 'Only the overview is sent: summary + largest folders/files + extension stats + comparison with last time (roughly ten-odd thousand tokens) — never a full file listing. Only metadata such as names and sizes is sent, with paths redacted per your settings. The AI only advises; it never touches your files.')}</div>
+        <div class="ai-note">${L('只发总览：概况＋最大文件夹/文件＋扩展名统计＋与上次对比，不发全量清单；只发名称、大小等元数据。AI 只给建议，不动你的文件。', 'Only the overview is sent: summary + largest folders/files + extension stats + comparison with last time (roughly ten-odd thousand tokens) — never a full file listing. Only metadata such as names and sizes is sent, with paths redacted per your settings. The AI only advises; it never touches your files.')}</div>
         <div id="aiWholeBody" style="margin-top:10px"><div class="ai-note">${L('正在问 AI…', 'Asking the AI…')}</div></div>
         ${dirs.length ? `<div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
           <span style="color:var(--muted)">${L('细看当前目录下的：', 'Drill into (under current folder):')}</span>
@@ -1166,7 +1220,7 @@ window.AnalysisView = (function () {
       await loadFilesAndExts();
       return;
     }
-    // 防误删确认（v0.2.3 第 5 项）：完整路径＋文件数与大小＋后果（移入隔离区、
+    // 防误删确认（v0.2.3 第 5 项）：完整路径＋文件数与大小＋后果（移入极.后悔箱、
     // 保留期内可恢复）三件套写全，再附预览里的跳过说明（如有）。
     // 宿主预览报文的跳过说明后缀：中文以「注：」起头、英文以「Note: 」起头
     // （宿主按界面语言发，两种标记都认；v0.3.9.0 双语同步）
@@ -1175,12 +1229,12 @@ window.AnalysisView = (function () {
     const niEn = _msg.indexOf('Note: ');
     const ni = niZh >= 0 ? niZh : niEn;
     const extra = ni >= 0 ? '\n\n' + _msg.slice(ni) : '';
-    const body = L('路径：','Path: ') + (prev.path || path) + `\n` + prev.count + L(' 个文件 · ',' file(s) in total · ') + prev.totalText + `\n\n` + L('删除＝把这些文件移入隔离区，保留 ','Deleting moves these files into quarantine, where they are kept for ') + prev.retentionDays + L(' 天，期间可以在「隔离区」页随时还原。',' days and can be restored from the Quarantine page at any time.') + extra;
-    const ok = await showModal({ title: L('删除（移入隔离区）','Delete (move to quarantine)'), iconName: 'warn', body, okText: L('移入隔离区','Move to quarantine'), cancelText: L('取消','Cancel') });
+    const body = L('路径：','Path: ') + (prev.path || path) + `\n` + prev.count + L(' 个文件 · ',' file(s) in total · ') + prev.totalText + `\n\n` + L('删除＝把这些文件移入极.后悔箱，保留 ','Deleting moves these files into Ji Regret Box, where they are kept for ') + prev.retentionDays + L(' 天，期间可以在「极.后悔箱」页随时还原。',' days and can be restored from the Ji Regret Box page at any time.') + extra;
+    const ok = await showModal({ title: L('删除（移入极.后悔箱）','Delete (move to Ji Regret Box)'), iconName: 'warn', body, okText: L('移入极.后悔箱','Move to Ji Regret Box'), cancelText: L('取消','Cancel') });
     if (!ok) return;
     try {
       const r = await B.call('node.deleteCommit', { token: prev.token });
-      toast(L('已移入隔离区：','Moved to quarantine: ') + r.moved + L(' 个文件',' file(s)') + (r.failed ? L('，',' , ') + r.failed + L(' 个失败',' failed') : '') + L('。','.'));
+      toast(L('已移入极.后悔箱：','Moved to Ji Regret Box: ') + r.moved + L(' 个文件',' file(s)') + (r.failed ? L('，',' , ') + r.failed + L(' 个失败',' failed') : '') + L('。','.'));
       A.childCache.clear();
       if (r.state) applyState(r.state);
       await loadFilesAndExts(); refreshTreemap();
@@ -1190,7 +1244,7 @@ window.AnalysisView = (function () {
     // 防误删（v0.2.3 第 5 项）：送去清理也要确认，路径与后续流程写清。
     const ok = await showModal({
       title: L('送去清理','Send to cleanup'), iconName: 'warn', okText: L('送去清理','Send to cleanup'),
-      body: L('将把这一项送到首页的清理列表：','This item will be sent to the cleanup list on the Home page:') + `\n${path}\n\n` + L('送去之后，还需要在首页勾选并走一遍清理确认，届时文件会移入隔离区（保留期内可还原）。确认送去吗？','After that, you still need to check it on the Home page and go through the cleanup confirmation; the files will then be moved to quarantine (restorable while retained). Send it?')
+      body: L('将把这一项送到首页的清理列表：','This item will be sent to the cleanup list on the Home page:') + `\n${path}\n\n` + L('送去之后，还需要在首页勾选并走一遍清理确认，届时文件会移入极.后悔箱（保留期内可还原）。确认送去吗？','After that, you still need to check it on the Home page and go through the cleanup confirmation; the files will then be moved to Ji Regret Box (restorable while retained). Send it?')
     });
     if (!ok) return;
     try {

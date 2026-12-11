@@ -144,7 +144,10 @@ public static class CardCatalog
         IReadOnlyDictionary<string, long>? reportBytes = null)
     {
         var card = new CardDto { Title = title, Desc = desc, Icon = icon, AppKey = appKey, Rows = members };
-        // 卡级按账号汇总（v0.3.18.0）：各行账号量按名合并、字节降序
+        // 卡级按账号汇总（v0.3.18.0）：各行账号量按名合并、字节降序。
+        // Age30/月份桶一并合并（v0.3.29.0）免得卡级账号行丢字段；但
+        // 「账号×模式」交集的权威口径在行级（卡里混着非四模式行时
+        // 卡级 Age30 只是四模式行那部分），前端合计只认行级。
         card.Accounts = members.SelectMany(r => r.Accounts)
             .GroupBy(a => a.Name)
             .Select(g => new AccountDto
@@ -153,6 +156,19 @@ public static class CardCatalog
                 Bytes = g.Sum(a => a.Bytes),
                 Count = g.Sum(a => a.Count),
                 SizeText = Format.Bytes(g.Sum(a => a.Bytes)),
+                Age30Bytes = g.Sum(a => a.Age30Bytes),
+                Age30Count = g.Sum(a => a.Age30Count),
+                Buckets = g.SelectMany(a => a.Buckets)
+                    .GroupBy(b => b.Key)
+                    .Select(bg => new ShaderBucketDto
+                    {
+                        Key = bg.Key,
+                        Label = bg.First().Label,
+                        Count = bg.Sum(b => b.Count),
+                        Bytes = bg.Sum(b => b.Bytes),
+                        SizeText = Format.Bytes(bg.Sum(b => b.Bytes)),
+                    })
+                    .OrderByDescending(b => b.Key, StringComparer.Ordinal).ToList(),
             })
             .OrderByDescending(a => a.Bytes).ToList();
         card.TotalSize = members.Sum(r => r.TotalSize);
@@ -191,6 +207,41 @@ public static class CardCatalog
         if (rule.Id == "thumbcache")
             note = (note == null ? "" : note + " ") + Loc.T("缩略图缓存由系统占用时会自动跳过，不影响使用。",
                 "Thumbnail cache files locked by the system are skipped automatically — no impact on use.");
+        // 按账号出数（v0.3.18.0）：命中按引擎标好的账号归属聚合。
+        // v0.3.29.0：四模式规则的每个账号另算自己子集的 Age30 量与
+        // 月份桶随行下发——前端算「选中账号×当前模式」交集必须精确，
+        // 判定与整行 ShaderDto 同走引擎 ShaderCache，不许两处漂移。
+        bool shaderRule = ShaderCache.IsShaderRule(rule.Id);
+        var utcNow = DateTime.UtcNow;
+        var accounts = item.Files.Where(f => f.Account.Length > 0)
+            .GroupBy(f => f.Account)
+            .Select(g =>
+            {
+                var sub = g.ToList();
+                var dto = new AccountDto
+                {
+                    Name = g.Key,
+                    Bytes = sub.Sum(f => f.Size),
+                    Count = sub.Count,
+                    SizeText = Format.Bytes(sub.Sum(f => f.Size)),
+                };
+                if (shaderRule)
+                {
+                    var age30 = ShaderCache.Filter(sub, ShaderCache.Mode.Age30, null, utcNow);
+                    dto.Age30Bytes = age30.Sum(f => f.Size);
+                    dto.Age30Count = age30.Count;
+                    dto.Buckets = ShaderCache.Bucketize(sub).Select(b => new ShaderBucketDto
+                    {
+                        Key = b.Key,
+                        Label = ShaderMonthLabel(b.Key),
+                        Count = b.Count,
+                        Bytes = b.Bytes,
+                        SizeText = Format.Bytes(b.Bytes),
+                    }).ToList();
+                }
+                return dto;
+            })
+            .OrderByDescending(a => a.Bytes).ToList();
         var row = new RowDto
         {
             RuleId = rule.Id,
@@ -226,17 +277,7 @@ public static class CardCatalog
             PathsMissing = item.NoTargetDirFound,
             ExtraRoots = ExtraRootSharing.UnionRoots(rule.Id),
             CanAddPath = string.IsNullOrEmpty(rule.Special) || ExtraRoots.QqReportSpecials.Contains(rule.Special),
-            // 按账号出数（v0.3.18.0）：命中按引擎标好的账号归属聚合
-            Accounts = item.Files.Where(f => f.Account.Length > 0)
-                .GroupBy(f => f.Account)
-                .Select(g => new AccountDto
-                {
-                    Name = g.Key,
-                    Bytes = g.Sum(f => f.Size),
-                    Count = g.Count(),
-                    SizeText = Format.Bytes(g.Sum(f => f.Size)),
-                })
-                .OrderByDescending(a => a.Bytes).ToList(),
+            Accounts = accounts,
         };
         // 日期三模式（v0.3.9.0 着色器立、v0.3.10.0 扩 QQ 群文件）：分桶与
         // 默认模式子集量随行下发，前端按当前所选模式渲染大小；清理时
@@ -277,11 +318,11 @@ public static class CardCatalog
         }
         var parts = new List<string>();
         if (q.Count > 0)
-            parts.Add(Loc.T($"以下文件进隔离区（保留 {WebState.Settings.RetentionDays} 天，期间可还原）：\n" + string.Join("\n", q),
-                $"These files go to quarantine (kept {WebState.Settings.RetentionDays} days, restorable):\n" + string.Join("\n", q)));
+            parts.Add(Loc.T($"以下文件进极.后悔箱（保留 {WebState.Settings.RetentionDays} 天，期间可还原）：\n" + string.Join("\n", q),
+                $"These files go to Ji Regret Box (kept {WebState.Settings.RetentionDays} days, restorable):\n" + string.Join("\n", q)));
         if (d.Count > 0)
-            parts.Add(Loc.T($"以下文件超过隔离区上限（{WebState.Settings.QuarantineCapGB:F0} GB）的可收范围，将直接删除、不进隔离区、不可恢复：\n" + string.Join("\n", d),
-                $"These files exceed what the quarantine cap ({WebState.Settings.QuarantineCapGB:F0} GB) can hold and will be deleted directly — not quarantined, not recoverable:\n" + string.Join("\n", d)));
+            parts.Add(Loc.T($"以下文件超过极.后悔箱上限（{WebState.Settings.QuarantineCapGB:F0} GB）的可收范围，将直接删除、不进极.后悔箱、不可恢复：\n" + string.Join("\n", d),
+                $"These files exceed what the Ji Regret Box cap ({WebState.Settings.QuarantineCapGB:F0} GB) can hold and will be deleted directly — not held in the Ji Regret Box, not recoverable:\n" + string.Join("\n", d)));
         return string.Join("\n\n", parts);
     }
 

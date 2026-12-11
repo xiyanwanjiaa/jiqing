@@ -366,7 +366,7 @@ public static class AiService
         var rule = new CleanRule
         {
             Id = "manual.userfiles", Name = Loc.T("手动选择（来自用户文件）", "Manually selected (from Your files)"), Group = Loc.T("手动清理", "Manual"), Tier = Tier.Two,
-            DefaultChecked = true, Description = Loc.T("在「用户文件」区亲手挑出的文件/目录，照常走确认与隔离流程。", "Files/folders you picked by hand in the Your files area; they go through the usual confirmation and quarantine flow."),
+            DefaultChecked = true, Description = Loc.T("在「用户文件」区亲手挑出的文件/目录，照常走确认流程、先进极.后悔箱。", "Files/folders you picked by hand in the Your files area; they go through the usual confirmation flow and land in the Ji Regret Box first."),
             Cost = Loc.T("这些是你的个人文件，删前请再确认一遍确实不再需要。", "These are your personal files — before deleting, double-check that you really no longer need them.")
         };
         var item = new ItemScanResult { Rule = rule };

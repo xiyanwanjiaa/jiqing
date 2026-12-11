@@ -163,6 +163,119 @@ public sealed class AnalysisSession
         return dto;
     }
 
+    // ---------------- 下载文件夹盘点（v0.3.28.3，竞品吸收 A2） ----------------
+
+    private DownloadsDto? _downloadsCache;
+    private AnalysisResult? _downloadsCacheFor;
+
+    /// <summary>
+    /// 下载盘点数据：下载目录按系统已知文件夹登记定位（WebCleanerService.
+    /// ResolveDownloadsDir，用户挪过盘按登记走）。数据优先复用本次分析
+    /// 结果的树（下载目录在分析根之内时，MFT/遍历的成果直接拿来分组，
+    /// 零额外 IO）；不在树里（分析的是别的盘/文件夹）才单独遍历下载
+    /// 文件夹——走的还是引擎 DirectoryWalker 这条既有遍历通道，不另起
+    /// 一套扫描。分组口径全在引擎 DownloadsCensus（纯逻辑，与
+    /// archives.forgotten 同口径合并）。纯只读：不给任何删除入口。
+    /// 结果按分析结果实例缓存，切换/重跑分析后自然失效。
+    /// </summary>
+    public DownloadsDto BuildDownloads()
+    {
+        if (_downloadsCache != null && ReferenceEquals(_downloadsCacheFor, Result))
+            return _downloadsCache;
+        var dto = BuildDownloadsCore();
+        _downloadsCache = dto;
+        _downloadsCacheFor = Result;
+        return dto;
+    }
+
+    private DownloadsDto BuildDownloadsCore()
+    {
+        var dto = new DownloadsDto();
+        string downloads;
+        try { downloads = WebCleanerService.ResolveDownloadsDir(); }
+        catch { return dto; }
+        if (downloads.Length == 0 || !Directory.Exists(downloads)) return dto;
+        dto.Path = downloads;
+
+        List<FileNode> files;
+        var node = Result != null ? FindDir(downloads) : null;
+        if (node != null)
+        {
+            files = node.AllFiles().ToList();
+            dto.Source = "tree";
+        }
+        else
+        {
+            List<RawEntry> raw;
+            try { raw = DirectoryWalker.Walk(downloads); }
+            catch { return dto; }
+            files = SpaceAnalyzer.BuildTree(downloads, raw).AllFiles().ToList();
+            dto.Source = "walk";
+        }
+        if (files.Count == 0) return dto;
+
+        var census = DownloadsCensus.Build(files, DateTime.UtcNow);
+        dto.HasData = true;
+        dto.TotalFiles = census.TotalFiles;
+        dto.TotalSizeText = Format.Bytes(census.TotalSize);
+        dto.Groups = census.Groups.Select(g => new DownloadsGroupDto
+        {
+            Kind = g.Kind switch
+            {
+                DownloadFileKind.Documents => "documents",
+                DownloadFileKind.Images => "images",
+                DownloadFileKind.Videos => "videos",
+                DownloadFileKind.Audio => "audio",
+                DownloadFileKind.Archives => "archives",
+                DownloadFileKind.Installers => "installers",
+                _ => "other"
+            },
+            KindLabel = g.Kind switch
+            {
+                DownloadFileKind.Documents => Loc.T("文档", "Documents"),
+                DownloadFileKind.Images => Loc.T("图片", "Images"),
+                DownloadFileKind.Videos => Loc.T("视频", "Videos"),
+                DownloadFileKind.Audio => Loc.T("音频", "Audio"),
+                DownloadFileKind.Archives => Loc.T("压缩包", "Archives"),
+                DownloadFileKind.Installers => Loc.T("安装包", "Installers"),
+                _ => Loc.T("其他", "Other")
+            },
+            Band = g.Band switch
+            {
+                DownloadAgeBand.Recent => "recent",
+                DownloadAgeBand.Months => "months",
+                _ => "halfYear"
+            },
+            BandLabel = g.Band switch
+            {
+                DownloadAgeBand.Recent => Loc.T("近 30 天", "Last 30 days"),
+                DownloadAgeBand.Months => Loc.T("30 天到半年", "30 days to 6 months"),
+                _ => Loc.T("半年以上", "Over 6 months")
+            },
+            Count = g.Count,
+            Size = g.Size,
+            SizeText = Format.Bytes(g.Size),
+            TopFiles = g.TopFiles.Select(DownloadsFileDtoOf).ToList()
+        }).ToList();
+        dto.OldInstallerCount = census.OldInstallerCount;
+        dto.OldInstallerSizeText = Format.Bytes(census.OldInstallerSize);
+        dto.OldInstallers = census.OldInstallers.Select(DownloadsFileDtoOf).ToList();
+        dto.ForgottenCount = census.ForgottenCount;
+        dto.ForgottenSizeText = Format.Bytes(census.ForgottenSize);
+        return dto;
+    }
+
+    private static DownloadsFileDto DownloadsFileDtoOf(FileNode f) => new()
+    {
+        Name = f.Name,
+        Path = f.FullPath,
+        Ext = f.Extension,
+        Icon = NodeOps.FileIconKind(f.Extension),
+        Size = f.Size,
+        SizeText = Format.Bytes(f.Size),
+        DateText = f.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd")
+    };
+
     // ---------------- 空间对账单（v0.3.8，B1） ----------------
 
     /// <summary>
@@ -693,7 +806,7 @@ public sealed class AnalysisSession
         if (hits.Count == 0)
             return new DeletePreviewResult(false, Loc.T("该目标下没有可删除的文件（可能全是空目录，或文件都被年龄/黑名单等规则跳过了）。", "There are no deletable files under this target (it may be all empty folders, or every file was skipped by age/blacklist rules)."));
         long total = hits.Sum(h => h.Size);
-        var msg = Loc.T($"将把 {hits.Count} 个文件（{Format.Bytes(total)}）移入隔离区：\n{t.FullPath}\n\n隔离区保留 {WebState.Settings.RetentionDays} 天，期间可在「隔离区」页还原。", $"{hits.Count} file(s) ({Format.Bytes(total)}) will be moved to quarantine:\n{t.FullPath}\n\nQuarantine keeps them for {WebState.Settings.RetentionDays} days; you can restore them on the Quarantine page.");
+        var msg = Loc.T($"将把 {hits.Count} 个文件（{Format.Bytes(total)}）移入极.后悔箱：\n{t.FullPath}\n\n极.后悔箱保留 {WebState.Settings.RetentionDays} 天，期间可在「极.后悔箱」页还原。", $"{hits.Count} file(s) ({Format.Bytes(total)}) will be moved to Ji Regret Box:\n{t.FullPath}\n\nJi Regret Box keeps them for {WebState.Settings.RetentionDays} days; you can restore them on the Ji Regret Box page.");
         var skipParts = new List<string>();
         if (skips.ReparseSkipped > 0) skipParts.Add(Loc.T($"链接 {skips.ReparseSkipped}", $"links {skips.ReparseSkipped}"));
         if (skips.Blacklisted > 0) skipParts.Add(Loc.T($"黑名单 {skips.Blacklisted}", $"blacklisted {skips.Blacklisted}"));
@@ -737,7 +850,7 @@ public sealed class AnalysisSession
         {
             TimeUtc = DateTime.UtcNow,
             Kind = "clean",
-            Summary = $"空间分析手动删除：{t.FullPath}（{moved.Count} 个文件，{Format.Bytes(moved.Sum(p => sizeByPath.GetValueOrDefault(p)))}，已进隔离区）",
+            Summary = $"空间分析手动删除：{t.FullPath}（{moved.Count} 个文件，{Format.Bytes(moved.Sum(p => sizeByPath.GetValueOrDefault(p)))}，已进极.后悔箱）",
             Bytes = pending.Total,
             BatchId = batch.BatchId
         });
@@ -795,7 +908,7 @@ public sealed class AnalysisSession
         var rule = new CleanRule
         {
             Id = "manual.analysis", Name = Loc.T("手动选择（来自空间分析）", "Manually selected (from Space analysis)"), Group = Loc.T("手动清理", "Manual"), Tier = Tier.Two,
-            DefaultChecked = true, Description = Loc.T("在空间分析里手动挑出的文件/目录，照常走确认与隔离流程。", "Files/folders you picked by hand in Space analysis; they go through the usual confirmation and quarantine flow."),
+            DefaultChecked = true, Description = Loc.T("在空间分析里手动挑出的文件/目录，照常走确认流程、先进极.后悔箱。", "Files/folders you picked by hand in Space analysis; they go through the usual confirmation flow and land in the Ji Regret Box first."),
             Cost = Loc.T("请确认这些文件确实不再需要。", "Please make sure these files are really no longer needed.")
         };
         var item = new ItemScanResult { Rule = rule };

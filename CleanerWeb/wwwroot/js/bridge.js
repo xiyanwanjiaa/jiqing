@@ -90,7 +90,7 @@
   // · ai.censusAsk/ai.censusExport：全盘盘点（遍历＋注册表＋AI 往返）
   //   分钟级，宿主已加盘点闸排队。
   // · quarantine.restoreAll/restoreEntry/purge：整批搬移/删除分钟级，
-  //   宿主已改异步＋隔离区互斥（A9）；旧版同步臂＋30 秒判死，用户重试
+  //   宿主已改异步＋极.后悔箱互斥（A9）；旧版同步臂＋30 秒判死，用户重试
   //   还会叠第二发同批操作。
   // · userfiles.get：用户文件夹三处全树遍历，老盘/大盘分钟级；
   //   userfiles.explain/residue.explain：AI 解读，同 60 秒口径；

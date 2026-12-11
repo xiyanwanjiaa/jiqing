@@ -12,13 +12,22 @@ public sealed class FileSampleDto
 }
 
 /// <summary>按账号出数的一行（v0.3.18.0）：命中文件按 FileHit.Account 聚合，
-/// 只有存在账号归属时才非空；前端在卡面行与详情里把各账号的大小分开摆。</summary>
+/// 只有存在账号归属时才非空；前端在卡面行与详情里把各账号的大小分开摆。
+/// v0.3.29.0 账号可勾选：四模式规则（ShaderCache.IsShaderRule）的账号行
+/// 另带 Age30* 与 Buckets——按该账号自己的文件子集算的「仅删 30 天前」
+/// 量与月份桶，前端据此精确算「选中账号 × 当前模式」的交集大小，
+/// 不许拿整行比例估算。非四模式规则这三字段为空/零（账号量即 Bytes）。</summary>
 public sealed class AccountDto
 {
     public string Name { get; set; } = "";
     public long Bytes { get; set; }
     public int Count { get; set; }
     public string SizeText { get; set; } = "";
+    /// <summary>该账号子集里「仅删 30 天前」的量（仅四模式规则有值）。</summary>
+    public long Age30Bytes { get; set; }
+    public int Age30Count { get; set; }
+    /// <summary>该账号子集的月份桶（仅四模式规则有值，口径同 ShaderDto.Buckets）。</summary>
+    public List<ShaderBucketDto> Buckets { get; set; } = new();
 }
 
 public sealed class RowDto
@@ -444,6 +453,62 @@ public sealed class RegrowthDto
     public string Note { get; set; } = "";
     public bool HibernateRestored { get; set; }
     public List<RegrowthItemDto> Items { get; set; } = new();
+}
+
+// ---------- 下载文件夹盘点（v0.3.28.3，竞品吸收 A2） ----------
+
+/// <summary>盘点里的一个文件（只承载展示字段，没有任何可执行动作的字段）。</summary>
+public sealed class DownloadsFileDto
+{
+    public string Name { get; set; } = "";
+    public string Path { get; set; } = "";
+    /// <summary>扩展名（带点、小写；前端按它向宿主 file.icons 懒取系统图标）。</summary>
+    public string Ext { get; set; } = "";
+    /// <summary>占位图标大类（NodeOps.FileIconKind）：真图标没取到时前端保留这个符号，不出破图。</summary>
+    public string Icon { get; set; } = "";
+    public long Size { get; set; }
+    public string SizeText { get; set; } = "";
+    public string DateText { get; set; } = "";
+}
+
+/// <summary>一组（类型 × 年龄）：总数、总大小与 Top 大文件。</summary>
+public sealed class DownloadsGroupDto
+{
+    /// <summary>documents/images/videos/audio/archives/installers/other。</summary>
+    public string Kind { get; set; } = "";
+    public string KindLabel { get; set; } = "";
+    /// <summary>recent/months/halfYear。</summary>
+    public string Band { get; set; } = "";
+    public string BandLabel { get; set; } = "";
+    public int Count { get; set; }
+    public long Size { get; set; }
+    public string SizeText { get; set; } = "";
+    public List<DownloadsFileDto> TopFiles { get; set; } = new();
+}
+
+/// <summary>
+/// 下载文件夹盘点数据：分组统计在引擎 DownloadsCensus，这里只承载数字与
+/// 文案。HasData=false 表示下载目录读不到/是空的，前端整节不出现。
+/// 纯只读盘点——这个 DTO 里没有任何删除/清理动作字段，界面也不给入口；
+/// 要处理仍走既有用户文件区流程（问 AI 讲解→按次解锁→极.后悔箱）。
+/// </summary>
+public sealed class DownloadsDto
+{
+    public bool HasData { get; set; }
+    /// <summary>下载目录的实际路径（按系统已知文件夹登记，用户挪过盘也跟得上）。</summary>
+    public string Path { get; set; } = "";
+    /// <summary>数据来源：tree＝复用本次分析结果；walk＝单独遍历下载文件夹（同一套遍历通道）。</summary>
+    public string Source { get; set; } = "";
+    public int TotalFiles { get; set; }
+    public string TotalSizeText { get; set; } = "";
+    public List<DownloadsGroupDto> Groups { get; set; } = new();
+    /// <summary>老安装包（安装包 × 半年以上）明细，是分组里那一组的展开，不是第二份清单。</summary>
+    public int OldInstallerCount { get; set; }
+    public string OldInstallerSizeText { get; set; } = "";
+    public List<DownloadsFileDto> OldInstallers { get; set; } = new();
+    /// <summary>与首页「被遗忘的压缩包」同口径（单个 ≥200 MB、≥180 天）的文件在本目录的合计。</summary>
+    public int ForgottenCount { get; set; }
+    public string ForgottenSizeText { get; set; } = "";
 }
 
 // ---------- 删不掉会诊（v0.3.8，B4） ----------

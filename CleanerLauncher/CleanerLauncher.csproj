@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 极清启动器（v0.3.28.0）：几百 KB 的 .NET Framework 4.8 小程序——
+       Win10/11 自带 .NET Framework，双击就能跑。它的活只有一件：先查
+       .NET 8 桌面运行时在不在，在就拉起同目录的极清.exe；不在就弹中文
+       提示，一键去微软官网下载页。免得用户双击极清.exe 只看到系统英文
+       报错框、不知所措。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>极清启动器</AssemblyName>
+    <RootNamespace>CleanerLauncher</RootNamespace>
+    <Version>0.3.28.0</Version>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+    <!-- 上面这个 .net48 子包自带 targets 挂参考程序集；元包不在本地源里，不引。 -->
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+
+</Project>

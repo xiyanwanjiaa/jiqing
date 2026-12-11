@@ -44,4 +44,27 @@ public static class ChatDataFamily
     /// <summary>全族成员（分区名单的并集，顺序＝QQ 可清＋QQ 报告＋微信可清＋微信报告）。</summary>
     public static readonly string[] AllIds =
         QqCleanIds.Concat(QqReportIds).Concat(WechatCleanIds).Concat(WechatReportIds).ToArray();
+
+    /// <summary>
+    /// 按账号裁剪文件清单（v0.3.29.0 账号可勾选）：用户在卡面上勾了哪
+    /// 几个账号，清理就只碰这几个号。selectedNames 为 null（没选过）或
+    /// 覆盖了清单里全部账号（全选）时原样返回全量——含无账号归属的
+    /// 文件，与旧整行清理口径一致；子集时只留 Account 在选中集合内的
+    /// 文件，无账号归属的文件一律不清理（宁可少删：说不清是哪个号的，
+    /// 不许顺手带走）。空选＝空集。账号名按原样精确匹配（前端回传的
+    /// 就是扫描下发的账号名，不做大小写折叠，免得两个号串账）。
+    /// </summary>
+    public static List<FileHit> FilterByAccounts(IEnumerable<FileHit> files, IReadOnlyCollection<string>? selectedNames)
+    {
+        var list = files as List<FileHit> ?? files.ToList();
+        if (selectedNames == null) return new List<FileHit>(list);
+        var set = new HashSet<string>(selectedNames, StringComparer.Ordinal);
+        var accounts = new HashSet<string>(
+            list.Where(f => f.Account.Length > 0).Select(f => f.Account), StringComparer.Ordinal);
+        // 全选（且清单里确实有账号归属）＝没做账号过滤，原样全量；
+        // 清单里一个账号都没有却传了选择，说明选择已对不上本次扫描，
+        // 按子集口径宁可不清，不许把无归属文件整行带走。
+        if (accounts.Count > 0 && accounts.IsSubsetOf(set)) return new List<FileHit>(list);
+        return list.Where(f => f.Account.Length > 0 && set.Contains(f.Account)).ToList();
+    }
 }

@@ -5,13 +5,21 @@ namespace CleanerWeb;
 
 /// <summary>
 /// 启动诊断日志：阶段打点 + 崩溃落盘。
-/// 首选 exe 同目录 startup-crash.log；同目录不可写时退到 %LOCALAPPDATA%\CDiskCleaner\startup-crash.log。
+/// 文件名（v0.3.28.4 改名，用户亲点）：「极清日志-日期.log」——旧名
+/// startup-crash.log 名不副实（正常运行的日志也带 crash 字样，用户看着
+/// 以为软件崩了）。按启动当天日期一份，文件名可排序；同一天多次启动
+/// 续写同一份（内含多段「=== 极清 x 启动 ===」分隔）。
+/// 首选 exe 同目录；同目录不可写时退到 %LOCALAPPDATA%\CDiskCleaner\ 同名文件。
+/// 旧的 startup-crash.log 不删不迁（用户文件不擅动），新版起只写新名。
 /// 所有写操作内部吞异常——日志本身绝不能成为新的崩溃源。
 /// </summary>
 public static class StartupLog
 {
     private static readonly object Lock = new();
     private static string? _path;
+
+    /// <summary>日志文件名：极清日志-yyyy-MM-dd.log（日期取进程启动当天）。</summary>
+    public static string FileName => $"极清日志-{DateTime.Now:yyyy-MM-dd}.log";
 
     public static string LogPath
     {
@@ -23,12 +31,12 @@ public static class StartupLog
 
     private static string Resolve()
     {
-        var primary = Path.Combine(AppContext.BaseDirectory, "startup-crash.log");
+        var primary = Path.Combine(AppContext.BaseDirectory, FileName);
         if (CanWrite(primary)) return primary;
         var fallbackDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CDiskCleaner");
         try { Directory.CreateDirectory(fallbackDir); } catch { /* 退路尽力而为 */ }
-        return Path.Combine(fallbackDir, "startup-crash.log");
+        return Path.Combine(fallbackDir, FileName);
     }
 
     private static bool CanWrite(string path)

@@ -28,6 +28,12 @@ html[data-theme="dark"] {
   --ok: #3ECF8E; --warn: #F5B04C; --bad: #F26D6D; --info: #7FA8D9;
   --skip: rgba(127,168,217,.18); --on-skip: #A8C6EA; --skip-ink: #829DB8; --note-ink: #FFB066;
   --acc-alert: #FF7086; --acc-slate: #93B4DE; --acc-teal: #4CC38A; --acc-violet: #B79CFF;
+  /* 账号色板（v0.3.29.0 账号可勾选）：8 色按账号名 hash 取，同一账号
+     全卡同色；只随明暗变、不随家族变，深色取亮版、浅色取深版，
+     两边都保证彩色账号名在卡面/弹窗里读得清。 */
+  --acct-0: #2DD4BF; --acct-1: #60A5FA; --acct-2: #F472B6; --acct-3: #FBBF24;
+  --acct-4: #A78BFA; --acct-5: #4ADE80; --acct-6: #F87171; --acct-7: #94A3B8;
+  --on-acct: #0B1526; /* 选中 chip 实心填充上的字色（深色板亮、字压深） */
   --hover: rgba(255,255,255,.055); --selected: rgba(0,217,201,.13);
   --shadow: 0 10px 32px rgba(0,0,0,.45);
 }
@@ -37,6 +43,9 @@ html[data-theme="dark"] {
   --ok: #1F9D66; --warn: #B97A1B; --bad: #D64545; --info: #2B6CB0;
   --skip: #DFE9F4; --on-skip: #2F5580; --skip-ink: #64809C; --note-ink: #B25F0B;
   --acc-alert: #D92650; --acc-slate: #47689C; --acc-teal: #178A5F; --acc-violet: #7A52C7;
+  --acct-0: #0F766E; --acct-1: #1D4ED8; --acct-2: #BE185D; --acct-3: #B45309;
+  --acct-4: #6D28D9; --acct-5: #15803D; --acct-6: #B91C1C; --acct-7: #475569;
+  --on-acct: #FFFFFF; /* 选中 chip 实心填充上的字色（浅色板深、字压白） */
   --hover: rgba(27,36,64,.05); --selected: rgba(0,168,150,.12);
   --shadow: 0 10px 28px rgba(27,36,64,.16);
 }
@@ -291,6 +300,11 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 /* 已跳过（v0.3.10.0 改色）：实心橙填充，与需确认的浅橙描边徽标一眼分开——
    QQ/微信同名近似行挨在一起时防看串行（用户真机反馈立项）。 */
 .badge.skip { color: var(--on-skip); background: var(--skip); font-weight: 700; }
+/* 专清进程提示标红（v0.3.28.0）：专清页里「程序正在运行、本项已跳过」
+   的徽标与卡面大字改红字——蓝灰在专清整屏数字里太容易被略过，用户
+   2026-12-09 真机被绊（以为清了、其实 QQ/微信开着整批被跳）。只作用
+   于专清结果区（#chatResults），首页的蓝灰口径是用户亲选、不动。 */
+#chatResults .badge.skip { color: var(--bad); background: var(--hover); }
 .chip { display: inline-block; padding: 1px 7px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 11px; font-family: Consolas, monospace; }
 .empty { text-align: center; color: var(--muted); padding: 52px 20px; font-size: 13.5px; }
 .empty .big { font-size: 15px; color: var(--text); margin-bottom: 6px; }
@@ -324,12 +338,20 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .warn-list { margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px; }
 .warn-item { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 9px; background: rgba(245,176,76,.10); color: var(--warn); font-size: 12.5px; border: 1px solid rgba(245,176,76,.25); }
 .warn-item svg { width: 15px; height: 15px; flex: none; }
+/* 首页汇总里的进程跳过行同口径标红（v0.3.28.1，isProcWarn 识别）。 */
+.warn-item.proc { color: var(--bad); background: rgba(214,69,69,.08); border-color: rgba(214,69,69,.30); }
+/* 首页汇总跳过条改黄色警示（v0.3.28.4，用户亲点）：只有「有 N 项被跳过」
+   那条汇总走 .skipwarn——黄底黄字、随主题 --warn 走；卡面单条仍红。 */
+.warn-item.skipwarn { color: var(--warn); background: rgba(245,176,76,.16); border-color: rgba(245,176,76,.45); font-weight: 600; }
 .meta-line { color: var(--faint); font-size: 12px; margin-top: 8px; }
 
 .report-box { border: 1px solid var(--border-soft); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--surface); padding: 13px 16px; margin-bottom: 14px; }
 .report-box .r-sum { font-weight: 600; font-size: 14px; }
 .report-box .r-line { color: var(--muted); font-size: 12.5px; margin-top: 4px; white-space: pre-wrap; word-break: break-all; }
 .report-box .r-fail { color: var(--bad); font-size: 12.5px; margin-top: 3px; white-space: pre-wrap; word-break: break-all; }
+/* 清理报告里「X：proc 正在运行，本项已跳过」注记标红（v0.3.28.1）；
+   特异性压过后文 .report-box .r-line 的绿字口径（v0.3.9.0 报告改绿）。 */
+.report-box .r-line.proc { color: var(--bad); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
 .card { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 13px 15px; cursor: pointer; transition: border-color .12s, background .12s; position: relative; min-width: 0; }
@@ -350,10 +372,53 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 .card.checked .card-check { background: var(--accent-grad); border-color: transparent; color: var(--on-accent); }
 .card-check svg { width: 12px; height: 12px; }
 .card-size { font-size: 23px; font-weight: 700; margin-top: 9px; }
-.card-accts { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; }
-.card-accts .cacct { font-size: 11.8px; color: var(--faint); }
+.card-accts { display: flex; flex-wrap: wrap; gap: 5px 6px; margin-top: 6px; }
+/* 账号可勾选（v0.3.29.0，选中态 v0.3.29.1 加强）：色标 chip——
+   选中＝账号色实心填充＋✓＋填充上字色（--on-acct 深浅两套），
+   未选中＝透明底灰描边、名与大小变灰、色点空心灰，一眼分得清
+   （.29.0 选中只是 12% 淡底，用户真机反馈「没有什么颜色变换」）。
+   「选择账号」青绿填充圆角按钮（btn primary 同款填充，圆角加大、
+   看得见点得着）、常驻「已选择」行、选择弹窗的账号行（选中加深
+   底色＋实心边框、没勾的行整行变灰且名字变灰）。账号色由行内
+   --acct-c 注入（acctColor）。 */
+.acct-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
+  border: 1.5px solid var(--acct-c);
+  background: var(--acct-c);
+  font-size: 11.8px; line-height: 1.5; }
+.acct-chip .acct-dot { background: var(--on-acct); }
+.acct-check { color: var(--on-acct); font-weight: 800; flex: none; }
+.acct-chip.off { background: transparent; border-color: var(--border); }
+.acct-chip.off .acct-dot { background: transparent; border: 1.5px solid var(--muted); width: 5px; height: 5px; }
+.acct-chip.off .acct-chip-name { color: var(--muted); }
+.acct-chip.off .acct-chip-size { color: var(--faint); }
+.acct-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--acct-c, var(--muted)); flex: none; display: inline-block; }
+.acct-chip-name { color: var(--on-acct); font-weight: 700; }
+.acct-chip-size { color: var(--on-acct); opacity: .85; }
+.crow .acct-row { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; margin-top: 3px; }
+.acct-chips { display: inline-flex; flex-wrap: wrap; gap: 5px 6px; }
+.btn.primary.acct-btn { border-radius: 999px; padding: 5px 16px; font-size: 12.5px; flex: none; }
+.crow .acct-sel-line { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+.crow .acct-sel-line b { color: var(--text); }
+.acct-list { display: flex; flex-direction: column; gap: 8px; }
+.acct-opt { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px;
+  border: 1.5px solid var(--border-soft); border-left: 4px solid var(--border);
+  cursor: pointer; opacity: .6; transition: opacity .12s, background .12s, border-color .12s; }
+.acct-opt .acct-dot { background: transparent; border: 1.5px solid var(--muted); width: 5px; height: 5px; }
+.acct-opt.on { opacity: 1; border: 2px solid var(--acct-c); border-left: 6px solid var(--acct-c);
+  background: color-mix(in srgb, var(--acct-c) 22%, transparent); }
+.acct-opt.on .acct-dot { background: var(--acct-c); border: none; width: 8px; height: 8px; }
+.acct-opt:not(.on) .acct-opt-name { color: var(--muted); }
+.acct-opt input { width: 16px; height: 16px; margin: 0; accent-color: var(--acct-c); flex: none; }
+.acct-opt-name { flex: 1; min-width: 0; font-weight: 700; color: var(--acct-c); overflow-wrap: anywhere; }
+.acct-opt-size { color: var(--muted); font-size: 12.5px; flex: none; }
+.acct-ops { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.acct-sum { margin-left: auto; font-size: 12.5px; color: var(--muted); }
+.acct-sum b { color: var(--text); }
 .card-size.clean { color: var(--ok); font-size: 16px; padding: 3.5px 0; }
 .card-size.skip { color: var(--skip-ink); font-size: 16px; padding: 3.5px 0; }
+/* 专清进程提示标红（v0.3.28.0 续）：专清结果区里的大字提示改红，
+   基础规则（上一行、首页口径）不动——本行必须排在基础规则之后。 */
+#chatResults .card-size.skip { color: var(--bad); }
 .card-rows { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
 .crow { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
 /* 子项名（v0.2.3.2）：「通用着色器缓…」被省略号吃掉是用户实抓的案发现场——
@@ -365,6 +430,11 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 /* 已跳过行的注意行用橙（--note-ink，v0.3.10.3 与蓝灰徽标拆开：徽标与
    卡头标题行走蓝灰 --skip-ink、注意行单独走橙），与普通说明的灰字分开。 */
 .crow.skipped .r-note { color: var(--note-ink); font-weight: 600; }
+/* 进程运行提示行标红（v0.3.28.1）：卡面「注意：进程 X 正在运行…」这类
+   行走 --bad 红字（前端 isProcWarn 按句式识别后加 .proc 类），首页与
+   专清同口径。与已跳过行的橙（--note-ink）分开：橙是「已经跳过」，
+   红是「现在还开着、清理时要跳过」。 */
+.crow .r-note.proc { color: var(--bad); font-weight: 600; }
 /* 专项易混行专属色（v0.3.10.1）：QQ/微信专项里长得像的几行（缓存/聊天
    图片/群文件/接收文件）按规则 ID 各带一色——标题着色＋行首同色竖条，
    防看串行误勾。--acc-* 是「行身份色」不是状态语义：与已跳过橙（--skip）
@@ -419,7 +489,7 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
    注意：将来若有非 .ai-panel 元素排到 selbar 之后，须同样补此补偿再上线。 */
 .selbar + .ai-panel { margin-top: 40px; }
 
-/* ---------- 隔离区 / 历史 ---------- */
+/* ---------- 极.后悔箱 / 历史 ---------- */
 .batch { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 13px 16px; margin-bottom: 10px; }
 .batch-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .batch-time { font-weight: 600; font-size: 14px; }
@@ -491,14 +561,44 @@ input, select { font-family: inherit; font-size: inherit; color: var(--text); }
 }
 .about-name { font-size: 24px; font-weight: 700; }
 .about-slogan { color: var(--muted); font-size: 13.5px; margin: 2px 0 14px; }
-.rel-row { display: flex; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; align-items: baseline; }
+/* 更新记录排版（v0.3.28.3 对齐修复）：左列固定结构——版本号在上、
+   「测试」标记恒在版本号正下方，全表位置统一；行顶端对齐，版本号与
+   正文首行同高起笔；条目间距统一。「测试」标记绿字为用户专门口径
+   （accent 文字色＋浅灰底），不套用其他元素的配色规矩。 */
+.rel-row { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; align-items: flex-start; }
 .rel-row:last-child { border-bottom: none; }
-.rel-ver { flex: none; width: 72px; font-weight: 600; }
-.rel-test { flex: none; align-self: center; padding: 1px 7px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
-.rel-text { flex: 1; min-width: 0; color: var(--muted); line-height: 1.6; }
+.rel-side { flex: none; width: 72px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.rel-ver { font-weight: 600; line-height: 1.6; }
+.rel-test { padding: 1px 7px; border-radius: 999px; background: var(--hover); color: var(--accent); font-size: 11px; font-weight: 600; white-space: nowrap; line-height: 1.4; }
+.rel-text { flex: 1; min-width: 0; color: var(--muted); line-height: 1.6; white-space: pre-line; }
 /* 食用指南（v0.3.22.0）：设置页顶部整组，小节标题＋正文；宽屏双列时
    整组跨两列，长文不挤在半幅里。 */
 .guide-sec { margin-bottom: 13px; }
+/* 指南配图（v0.3.28.0 图文版）：内联 SVG 示意图，颜色全走主题变量，
+   明暗两套底都成立；文字 20/16 两档，缩到窄屏也认得出大意。 */
+.guide-fig { margin: 8px 0 6px; max-width: 720px; }
+.guide-fig svg { width: 100%; height: auto; display: block; }
+.guide-fig svg text { font-family: inherit; }
+.gf-box { fill: var(--surface2); stroke: var(--border); stroke-width: 1.5; }
+.gf-chip { fill: var(--hover); stroke: var(--border); stroke-width: 1.2; }
+.gf-tx { fill: var(--text); font-size: 20px; font-weight: 600; }
+.gf-sm { fill: var(--text); font-size: 16px; }
+.gf-mut { fill: var(--muted); }
+.gf-mid { text-anchor: middle; }
+.gf-bar { fill: var(--accent); opacity: .85; }
+.gf-ok { fill: var(--ok); } .gf-warn { fill: var(--warn); } .gf-bad { fill: var(--bad); }
+.gf-info { fill: var(--info); } .gf-ac { fill: var(--accent); }
+text.gf-ok { fill: var(--ok); } text.gf-warn { fill: var(--warn); } text.gf-bad { fill: var(--bad); }
+text.gf-info { fill: var(--info); } text.gf-ac { fill: var(--accent); }
+.gf-line { stroke: var(--border); stroke-width: 2; }
+.gf-arrow { stroke: var(--accent); stroke-width: 2.5; }
+.gf-arrowhead { fill: var(--accent); }
+.gf-ring { fill: none; stroke: var(--accent); stroke-width: 3; }
+.gf-ring1 { fill: none; stroke: var(--accent); stroke-width: 9; stroke-linecap: round; stroke-dasharray: 220 107; transform: rotate(-90deg); transform-origin: 104px 95px; }
+.gf-ring2 { fill: none; stroke: var(--border); stroke-width: 9; }
+.gf-lockbody { fill: var(--accent); }
+.gf-track { fill: var(--border); }
+.gf-knob { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
 .guide-sec:last-child { margin-bottom: 0; }
 .guide-sec h3 { font-size: 13.5px; font-weight: 600; margin-bottom: 4px; }
 .guide-sec p { color: var(--muted); font-size: 13px; line-height: 1.75; }
@@ -722,6 +822,12 @@ tr.more-row:hover td { text-decoration: underline; }
 .cmp-tag.add { color: var(--warn); border-color: var(--warn); }
 .cmp-tag.del { color: var(--faint); }
 .cmp-empty { color: var(--muted); font-size: 12.5px; padding: 2px 0 6px; }
+/* 下载文件夹盘点（v0.3.28.3）：分组块——组头一行（类型·年龄＋右侧合计），
+   组内 Top 文件沿用 cmp-grid 表格口径；老安装包小节同款组头。 */
+.dl-group { margin-top: 10px; }
+.dl-ghead { font-size: 12.5px; color: var(--text); margin-bottom: 4px; }
+.dl-gnum { float: right; color: var(--muted); font-weight: 400; }
+.dl-sub { font-size: 12.5px; font-weight: 600; color: var(--text); margin: 10px 0 4px; }
 .cmp-more { color: var(--faint); font-size: 11.5px; padding-top: 4px; }
 /* 对比两榜新布局（v0.3.7.4）：有数据时上下堆叠、各占全宽独立成块。
    旧版 .cmp-cols 两列并排，名称/「旧 → 新」/增量挤在半宽行里、数值贴边。

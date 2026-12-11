@@ -174,7 +174,7 @@ public static class ResidueService
         var rule = new CleanRule
         {
             Id = "manual.residue", Name = Loc.T("手动选择（来自残留识别）", "Manually selected (from Leftover check)"), Group = Loc.T("手动清理", "Manual"), Tier = Tier.Two,
-            DefaultChecked = true, Description = Loc.T("残留识别里亲手挑出的疑似残留文件夹，照常走确认与隔离流程。", "Suspected leftover folders you picked by hand in Leftover check; they go through the usual confirmation and quarantine flow."),
+            DefaultChecked = true, Description = Loc.T("残留识别里亲手挑出的疑似残留文件夹，照常走确认流程、先进极.后悔箱。", "Suspected leftover folders you picked by hand in Leftover check; they go through the usual confirmation flow and land in the Ji Regret Box first."),
             Cost = Loc.T("这些是疑似已卸载软件的残留，删前请再确认原软件确实不用了。", "These look like leftovers of uninstalled software — before deleting, make sure the original software is really no longer used.")
         };
         var item = new ItemScanResult { Rule = rule };

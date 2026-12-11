@@ -263,6 +263,7 @@ public sealed class Bridge
         "analysis.ledger" => await AnalysisHeavyAsync("analysis.ledger", () => _analysis.BuildLedger()),
         "analysis.regrowth" => await AnalysisHeavyAsync("analysis.regrowth", () => _analysis.BuildRegrowth()),
         "analysis.residue" => await AnalysisHeavyAsync("analysis.residue", () => _analysis.BuildResidue()),
+        "analysis.downloads" => await AnalysisHeavyAsync("analysis.downloads", () => _analysis.BuildDownloads()),
         "analysis.cachePreview" => await AnalysisHeavyAsync("analysis.cachePreview", () => AnalysisCachePreview(p)),
         "analysis.treemap" => await AnalysisHeavyAsync("analysis.treemap", () => new { items = _analysis.Treemap(PD(p, "w"), PD(p, "h"), PS(p, "selectedPath", "") is { Length: > 0 } s ? s : null) }),
         "analysis.export" => await AnalysisLightAsync("analysis.export", () => AnalysisExport(p)),
@@ -368,6 +369,7 @@ public sealed class Bridge
     {
         var url = PS(p, "url");
         bool allowed = url.StartsWith("https://github.com/xiyanwanjiaa/jiqing", StringComparison.Ordinal)
+            || url.StartsWith("https://github.com/xiyanwanjiaa/jibo-player", StringComparison.Ordinal)
             || url.Equals("https://xiyanwanjiaa.github.io/jiqing/xiaoji.html", StringComparison.Ordinal);
         if (!allowed)
             return new { ok = false, message = Loc.T("只允许打开极清的 GitHub 项目页。", "Only the JiQing GitHub project page may be opened.") };
@@ -488,14 +490,14 @@ public sealed class Bridge
         DriveProbeHub.RequestRefresh();
         var warnings = new List<string>();
         if (WebState.QuarantineOnSystemDrive)
-            warnings.Add(Loc.T("隔离区在系统盘：文件移入隔离区不会立即释放空间，要等保留期满删除后才真正腾出。", "Quarantine is on the system drive: moving files in does not free space immediately — space is only released when they are deleted after the retention period."));
+            warnings.Add(Loc.T("极.后悔箱在系统盘：文件移入极.后悔箱不会立即释放空间，要等保留期满删除后才真正腾出。", "Ji Regret Box is on the system drive: moving files in does not free space immediately — space is only released when they are deleted after the retention period."));
         if (WebState.Settings.DryRun)
             warnings.Add(Loc.T("当前是演习模式：扫描和清理都不会真的动文件。", "Dry-run mode is on: scanning and cleaning will not actually touch any files."));
         int skipped = WebState.LastScan.Count(i => CardCatalog.IsProcessSkipped(i, out _));
         if (skipped > 0)
             warnings.Add(Loc.T($"有 {skipped} 项因为对应程序正在运行被跳过了（关掉程序后重新扫描就能清）。", $"{skipped} item(s) were skipped because their programs are running (close the programs and scan again to clean them)."));
         int expired = WebState.Quarantine.ExpiredBatches(WebState.Settings.RetentionDays).Count;
-        if (expired > 0) warnings.Add(Loc.T($"有 {expired} 个隔离批次已过期，下次启动时自动清理。", $"{expired} quarantine batch(es) have expired and will be cleaned automatically on the next start."));
+        if (expired > 0) warnings.Add(Loc.T($"有 {expired} 个极.后悔箱批次已过期，下次启动时自动清理。", $"{expired} Ji Regret Box batch(es) have expired and will be cleaned automatically on the next start."));
 
         var lastClean = WebState.History.ReadAll().FirstOrDefault(h => h.Kind is "clean" or "clean-dryrun");
         long t12 = 0;
@@ -519,7 +521,7 @@ public sealed class Bridge
             lastCleanText = lastClean == null
                 ? Loc.T("暂无清理记录。", "No cleanup records yet.")
                 : $"{lastClean.TimeUtc.ToLocalTime():yyyy-MM-dd HH:mm} — {lastClean.Summary}",
-            quarantineText = Loc.T($"隔离区：{WebState.Settings.QuarantineRoot}（保留 {WebState.Settings.RetentionDays} 天）", $"Quarantine: {WebState.Settings.QuarantineRoot} (kept {WebState.Settings.RetentionDays} days)"),
+            quarantineText = Loc.T($"极.后悔箱：{WebState.Settings.QuarantineRoot}（保留 {WebState.Settings.RetentionDays} 天）", $"Ji Regret Box: {WebState.Settings.QuarantineRoot} (kept {WebState.Settings.RetentionDays} days)"),
             hasScan = WebState.LastScan.Count > 0,
             totalText2 = WebState.LastScan.Count == 0 ? "" :
                 Loc.T($"可清理：放心清 {Format.Bytes(WebState.LastScan.Where(i => i.Rule.Tier == Tier.One).Sum(i => i.TotalSize))}；含需确认共 {Format.Bytes(t12)}（口径为实际文件字节数）", $"Cleanable: {Format.Bytes(WebState.LastScan.Where(i => i.Rule.Tier == Tier.One).Sum(i => i.TotalSize))} safe to clean; {Format.Bytes(t12)} including items to check (actual file bytes)"),
@@ -917,6 +919,11 @@ public sealed class Bridge
         ThrowIfMigrating();
         if (_cleanCts != null) throw new Exception(Loc.T("清理正在进行中。", "A cleanup is already running."));
         _cleanCts = new CancellationTokenSource();
+        // 旧报告换新（v0.3.28.0）：新一轮清理一开始就把上一轮报告撤下——
+        // 旧版报告一直挂到新报告落账为止，用户 2026-12-08 截图实证容易
+        // 看串。撤下后 report.get 回 null，前端清理中不再画旧报告；新
+        // 报告在 CleanAsync 返回时照常落 LastReport。
+        WebState.LastReport = null;
         try
         {
             var ids = new HashSet<string>(PList(p, "ruleIds"));
@@ -932,26 +939,57 @@ public sealed class Bridge
             // shaderModes 回传；宿主用引擎同一判定（ShaderCache.Filter）把
             // 扫描项裁成副本再交给清理——LastScan 原件不动（报告/复扫还要用），
             // 未回传模式的着色器规则按默认 Age30 裁剪，与卡片展示口径一致。
-            if (p.TryGetProperty("shaderModes", out var modesEl) && modesEl.ValueKind == JsonValueKind.Object)
+            // 账号可勾选（v0.3.29.0）：前端把子集选择的账号名随 accountSel
+            // 回传（{ruleId:[names]}，只传子集、全选不传）；先用引擎
+            // ChatDataFamily.FilterByAccounts 按账号裁、再按四模式裁，两道
+            // 裁剪的交集才是真清的量，与卡面「已选择合计」同一口径。非四
+            // 模式行（缓存/缩略图/接收文件）带账号子集时同样裁副本。
+            bool hasModes = p.TryGetProperty("shaderModes", out var modesEl) && modesEl.ValueKind == JsonValueKind.Object;
+            Dictionary<string, List<string>>? accountSel = null;
+            if (p.TryGetProperty("accountSel", out var acctEl) && acctEl.ValueKind == JsonValueKind.Object)
+            {
+                accountSel = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+                foreach (var prop in acctEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.Array) continue;
+                    accountSel[prop.Name] = prop.Value.EnumerateArray()
+                        .Where(e => e.ValueKind == JsonValueKind.String)
+                        .Select(e => e.GetString()!).ToList();
+                }
+            }
+            if (hasModes || accountSel != null)
             {
                 var utcNow = DateTime.UtcNow;
                 for (int i = 0; i < selected.Count; i++)
                 {
                     var item = selected[i];
-                    if (!ShaderCache.IsShaderRule(item.Rule.Id)) continue;
-                    var mode = ShaderCache.Mode.Age30;
-                    List<string>? months = null;
-                    if (modesEl.TryGetProperty(item.Rule.Id, out var mEl) && mEl.ValueKind == JsonValueKind.Object)
+                    bool shaderRule = ShaderCache.IsShaderRule(item.Rule.Id);
+                    List<string>? acctNames = null;
+                    if (accountSel != null) accountSel.TryGetValue(item.Rule.Id, out acctNames);
+                    if (!shaderRule && acctNames == null) continue;
+                    if (shaderRule && !hasModes && acctNames == null) continue;
+                    var files = acctNames == null
+                        ? item.Files
+                        : ChatDataFamily.FilterByAccounts(item.Files, acctNames);
+                    if (shaderRule && hasModes)
                     {
-                        if (mEl.TryGetProperty("mode", out var modeEl) && modeEl.ValueKind == JsonValueKind.String)
-                            mode = ShaderCache.ParseMode(modeEl.GetString());
-                        if (mEl.TryGetProperty("months", out var monthsEl) && monthsEl.ValueKind == JsonValueKind.Array)
-                            months = monthsEl.EnumerateArray()
-                                .Where(e => e.ValueKind == JsonValueKind.String)
-                                .Select(e => e.GetString()!).ToList();
+                        var mode = ShaderCache.Mode.Age30;
+                        List<string>? months = null;
+                        if (modesEl.TryGetProperty(item.Rule.Id, out var mEl) && mEl.ValueKind == JsonValueKind.Object)
+                        {
+                            if (mEl.TryGetProperty("mode", out var modeEl) && modeEl.ValueKind == JsonValueKind.String)
+                                mode = ShaderCache.ParseMode(modeEl.GetString());
+                            if (mEl.TryGetProperty("months", out var monthsEl) && monthsEl.ValueKind == JsonValueKind.Array)
+                                months = monthsEl.EnumerateArray()
+                                    .Where(e => e.ValueKind == JsonValueKind.String)
+                                    .Select(e => e.GetString()!).ToList();
+                        }
+                        files = ShaderCache.Filter(files, mode, months, utcNow);
                     }
                     var copy = new ItemScanResult { Rule = item.Rule };
-                    copy.Files.AddRange(ShaderCache.Filter(item.Files, mode, months, utcNow));
+                    copy.Files.AddRange(files);
+                    copy.Warnings.AddRange(item.Warnings);
+                    copy.RunningGuards.AddRange(item.RunningGuards);
                     selected[i] = copy;
                 }
             }
@@ -977,8 +1015,8 @@ public sealed class Bridge
             {
                 // 取消不是出错：已处理的文件照常在隔离区里（批次清单增量落盘），
                 // 没轮到的原样不动。给前端一句人话，别让它把取消报成「清理出错」。
-                throw new Exception(Loc.T("清理已取消。已经处理的文件照常进了隔离区（可在隔离区查看或还原），没处理到的文件原样未动。",
-                    "Cleanup cancelled. Files already processed are in quarantine as usual (view or restore them there); the rest were left untouched."));
+                throw new Exception(Loc.T("清理已取消。已经处理的文件照常进了极.后悔箱（可在极.后悔箱查看或还原），没处理到的文件原样未动。",
+                    "Cleanup cancelled. Files already processed are in Ji Regret Box as usual (view or restore them there); the rest were left untouched."));
             }
         }
         finally { _cleanCts.Dispose(); _cleanCts = null; }
@@ -992,22 +1030,25 @@ public sealed class Bridge
         {
             Loc.T($"处理文件 {r.ProcessedFiles} 个，跳过 {r.SkippedFiles} 个。",
                 $"Processed {r.ProcessedFiles} file(s), skipped {r.SkippedFiles}."),
-            Loc.T($"预计可释放（文件字节口径）：{Format.Bytes(r.EstimatedBytes)}。隔离区位于系统盘时，空间在隔离到期删除后才真正释放，两个数字不一致以实测差为准。",
-                $"Estimated from file bytes: {Format.Bytes(r.EstimatedBytes)}. When quarantine sits on the system drive, space is only truly freed once quarantined files expire and are deleted — if the two numbers disagree, trust the measured difference.")
+            Loc.T($"预计可释放（文件字节口径）：{Format.Bytes(r.EstimatedBytes)}。极.后悔箱位于系统盘时，空间在隔离到期删除后才真正释放，两个数字不一致以实测差为准。",
+                $"Estimated from file bytes: {Format.Bytes(r.EstimatedBytes)}. When Ji Regret Box sits on the system drive, space is only truly freed once the files in the Ji Regret Box expire and are deleted — if the two numbers disagree, trust the measured difference.")
         };
         if (!string.IsNullOrEmpty(r.BatchId))
-            lines.Add(Loc.T($"隔离批次：{r.BatchId}（保留 {WebState.Settings.RetentionDays} 天，可在隔离区还原）",
-                $"Quarantine batch: {r.BatchId} (kept {WebState.Settings.RetentionDays} days, restorable in Quarantine)"));
+            lines.Add(Loc.T($"极.后悔箱批次：{r.BatchId}（保留 {WebState.Settings.RetentionDays} 天，可在极.后悔箱还原）",
+                $"Ji Regret Box batch: {r.BatchId} (kept {WebState.Settings.RetentionDays} days, restorable in Ji Regret Box)"));
         lines.AddRange(r.Notes);
+        // 实测差按盘明细（v0.3.28.0）：多盘时逐盘摆明，免得再出现「清的是
+        // H 盘、报告量的是 C 盘」那种对不上的账。
+        if (!string.IsNullOrEmpty(r.MeasuredBreakdown)) lines.Add(r.MeasuredBreakdown);
         // 跳过项按原因归类的人话行（占用/无权限/已不存在）：走普通行样式，不进红字失败区；
         // 英文异常原文只进诊断日志（见 WebCleanerService.CleanAsync 的归类与落盘）。
         var skipLines = r.SkipSummaryLines();
         var summary = r.DryRun
-            ? Loc.T($"演习完成：共 {r.ProcessedFiles} 个文件本应被移入隔离区（实际未动任何文件）。",
-                $"Dry run done: {r.ProcessedFiles} file(s) would have been moved to quarantine (nothing was actually touched).")
+            ? Loc.T($"演习完成：共 {r.ProcessedFiles} 个文件本应被移入极.后悔箱（实际未动任何文件）。",
+                $"Dry run done: {r.ProcessedFiles} file(s) would have been moved to Ji Regret Box (nothing was actually touched).")
             : r.MeasuredFreedBytes is long mfb
-                ? Loc.T($"实际释放空间（清理前后可用空间差）：{Format.Bytes(mfb)}",
-                    $"Space actually freed (free-space difference before/after): {Format.Bytes(mfb)}")
+                ? Loc.T($"实际释放空间（按本批涉及的盘逐盘测差合计）：{Format.Bytes(mfb)}",
+                    $"Space actually freed (measured per involved drive, summed): {Format.Bytes(mfb)}")
                 : Loc.T("实际释放空间：这次没测得（清理前后没读到磁盘可用空间，清理本身已完成）。",
                     "Space actually freed: not measured this time (free space could not be read before/after; the cleanup itself completed).");
         return new { summary, lines, skipLines, failures = r.Failures, dryRun = r.DryRun, batchId = r.BatchId };
@@ -1020,7 +1061,7 @@ public sealed class Bridge
     /// 彻底删除并发会互相踩文件。文案给人话，前端直接 toast。</summary>
     private void ThrowIfMigrating()
     {
-        if (_migrateCts != null) throw new Exception(Loc.T("隔离区正在搬迁中，等它搬完再操作。", "Quarantine is being moved — wait until the move finishes."));
+        if (_migrateCts != null) throw new Exception(Loc.T("极.后悔箱正在搬迁中，等它搬完再操作。", "Ji Regret Box is being moved — wait until the move finishes."));
     }
 
     private QuarantineBatch? FindBatch(string id)
@@ -1040,7 +1081,7 @@ public sealed class Bridge
     {
         var batches = WebState.Quarantine.ListBatches();
         long total = batches.Sum(b => b.TotalSize);
-        string summary = Loc.T($"隔离区总量 {Format.Bytes(total)} / 上限 {WebState.Settings.QuarantineCapGB:F0} GB · 位置 {WebState.Settings.QuarantineRoot} · 保留 {WebState.Settings.RetentionDays} 天", $"Quarantine total {Format.Bytes(total)} / cap {WebState.Settings.QuarantineCapGB:F0} GB · at {WebState.Settings.QuarantineRoot} · kept {WebState.Settings.RetentionDays} days");
+        string summary = Loc.T($"极.后悔箱总量 {Format.Bytes(total)} / 上限 {WebState.Settings.QuarantineCapGB:F0} GB · 位置 {WebState.Settings.QuarantineRoot} · 保留 {WebState.Settings.RetentionDays} 天", $"Ji Regret Box total {Format.Bytes(total)} / cap {WebState.Settings.QuarantineCapGB:F0} GB · at {WebState.Settings.QuarantineRoot} · kept {WebState.Settings.RetentionDays} days");
         if (total > WebState.Settings.QuarantineCapGB * 1024 * 1024 * 1024)
             summary += Loc.T("（已超上限，下次清理时会优先清掉最旧的批次）", " (over the cap — the oldest batches will be purged first at the next cleanup)");
         var now = DateTime.UtcNow;
@@ -1100,7 +1141,7 @@ public sealed class Bridge
         switch (gate)
         {
             case QuarantineLock.Gate.Required:
-                throw new Exception(Loc.T("隔离区密码锁已开启：这个操作要先输入密码，这次没有执行。", "The quarantine password lock is on: this action needs the password first — nothing was done."));
+                throw new Exception(Loc.T("极.后悔箱密码锁已开启：这个操作要先输入密码，这次没有执行。", "The Ji Regret Box password lock is on: this action needs the password first — nothing was done."));
             case QuarantineLock.Gate.Denied:
                 throw new Exception(Loc.T("密码不对，这个操作没有执行。再试一次；实在想不起来，可以照使用说明「常见问题」里的办法，清掉设置里的锁记录再重设新密码。", "Wrong password — this action was not performed. Try again; if you truly cannot remember it, the FAQ in the user guide explains how to clear the lock record in the settings file and set a new password."));
         }
@@ -1190,7 +1231,7 @@ public sealed class Bridge
             {
                 TimeUtc = DateTime.UtcNow,
                 Kind = "restore",
-                Summary = $"隔离区整批还原 {b.BatchId}：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}",
+                Summary = $"极.后悔箱整批还原 {b.BatchId}：成功 {o.Restored}，冲突 {o.Conflicts}，失败 {o.Failed}",
                 BatchId = b.BatchId
             });
             return new
@@ -1216,7 +1257,7 @@ public sealed class Bridge
             {
                 TimeUtc = DateTime.UtcNow,
                 Kind = "restore",
-                Summary = $"隔离区还原：{entry.OriginalPath}（批次 {b.BatchId}）",
+                Summary = $"极.后悔箱还原：{entry.OriginalPath}（批次 {b.BatchId}）",
                 BatchId = b.BatchId
             });
             return new
@@ -1250,7 +1291,7 @@ public sealed class Bridge
             {
                 TimeUtc = DateTime.UtcNow,
                 Kind = "purge",
-                Summary = $"隔离区彻底删除批次 {b.BatchId}（{Format.Bytes(bytesBefore)}）",
+                Summary = $"极.后悔箱彻底删除批次 {b.BatchId}（{Format.Bytes(bytesBefore)}）",
                 Bytes = bytesBefore,
                 BatchId = b.BatchId
             });
@@ -1274,9 +1315,9 @@ public sealed class Bridge
     private async Task<object> QuarantineMigrateAsync(JsonElement p)
     {
         GateQuarantineSettingsChange(p);
-        if (_migrateCts != null) throw new Exception(Loc.T("隔离区正在搬迁中。", "Quarantine is being moved."));
-        if (_cleanCts != null) throw new Exception(Loc.T("清理正在进行中，等它完成再搬迁隔离区。", "A cleanup is running — wait for it to finish before moving quarantine."));
-        if (_scanCts != null) throw new Exception(Loc.T("扫描正在进行中，等它完成再搬迁隔离区。", "A scan is running — wait for it to finish before moving quarantine."));
+        if (_migrateCts != null) throw new Exception(Loc.T("极.后悔箱正在搬迁中。", "Ji Regret Box is being moved."));
+        if (_cleanCts != null) throw new Exception(Loc.T("清理正在进行中，等它完成再搬迁极.后悔箱。", "A cleanup is running — wait for it to finish before moving Ji Regret Box."));
+        if (_scanCts != null) throw new Exception(Loc.T("扫描正在进行中，等它完成再搬迁极.后悔箱。", "A scan is running — wait for it to finish before moving Ji Regret Box."));
         var newRoot = PS(p, "quarantineRoot").Trim();
         if (string.IsNullOrWhiteSpace(newRoot)) throw new Exception(Loc.T("新位置是空的。", "The new location is empty."));
         var oldRoot = WebState.Settings.QuarantineRoot;
@@ -1293,15 +1334,15 @@ public sealed class Bridge
             WebState.SaveSettings();
             TrackOrphanAfterRepoint(oldRoot);
             string msg = outcome.FileCount > 0
-                ? Loc.T($"隔离区已搬到 {WebState.Settings.QuarantineRoot}：{outcome.BatchCount} 批、{outcome.FileCount} 个文件（{Format.Bytes(outcome.TotalBytes)}）逐个校验无误。", $"Quarantine moved to {WebState.Settings.QuarantineRoot}: {outcome.BatchCount} batch(es), {outcome.FileCount} file(s) ({Format.Bytes(outcome.TotalBytes)}), each verified.")
+                ? Loc.T($"极.后悔箱已搬到 {WebState.Settings.QuarantineRoot}：{outcome.BatchCount} 批、{outcome.FileCount} 个文件（{Format.Bytes(outcome.TotalBytes)}）逐个校验无误。", $"Ji Regret Box moved to {WebState.Settings.QuarantineRoot}: {outcome.BatchCount} batch(es), {outcome.FileCount} file(s) ({Format.Bytes(outcome.TotalBytes)}), each verified.")
                 : Loc.T("已保存。", "Saved.");
             foreach (var w in outcome.Warnings) msg += Loc.T(" 注意：", " Note: ") + w;
-            if (WebState.QuarantineOnSystemDrive) msg += Loc.T(" 注意：隔离区在系统盘，移入不会立即释放空间。", " Note: quarantine is on the system drive, so moving files in will not free space immediately.");
+            if (WebState.QuarantineOnSystemDrive) msg += Loc.T(" 注意：极.后悔箱在系统盘，移入不会立即释放空间。", " Note: Ji Regret Box is on the system drive, so moving files in will not free space immediately.");
             WebState.History.Append(new HistoryStore.Record
             {
                 TimeUtc = DateTime.UtcNow,
                 Kind = "migrate",
-                Summary = $"隔离区搬迁：{oldRoot} → {WebState.Settings.QuarantineRoot}（{outcome.BatchCount} 批、{outcome.FileCount} 个文件，{Format.Bytes(outcome.TotalBytes)}）",
+                Summary = $"极.后悔箱搬迁：{oldRoot} → {WebState.Settings.QuarantineRoot}（{outcome.BatchCount} 批、{outcome.FileCount} 个文件，{Format.Bytes(outcome.TotalBytes)}）",
                 Bytes = outcome.TotalBytes,
                 Details = outcome.Warnings
             });
@@ -1327,7 +1368,7 @@ public sealed class Bridge
                 kindText = h.Kind switch
                 {
                     "scan" => Loc.T("扫描", "Scan"), "clean" => Loc.T("清理", "Clean"), "clean-dryrun" => Loc.T("演习清理", "Dry-run clean"),
-                    "restore" => Loc.T("还原", "Restore"), "purge" => Loc.T("彻底删除", "Purge"), "rename" => Loc.T("重命名", "Rename"), "migrate" => Loc.T("隔离区搬迁", "Quarantine move"),
+                    "restore" => Loc.T("还原", "Restore"), "purge" => Loc.T("彻底删除", "Purge"), "rename" => Loc.T("重命名", "Rename"), "migrate" => Loc.T("极.后悔箱搬迁", "Ji Regret Box move"),
                     "residue" => Loc.T("残留识别", "Leftover check"),
                     "pagefile" => Loc.T("虚拟内存", "Page file"), "hibernate" => Loc.T("休眠开关", "Hibernation"), "dism" => Loc.T("组件清理", "Component cleanup"), _ => h.Kind
                 },
@@ -1448,7 +1489,7 @@ public sealed class Bridge
         TrackOrphanAfterRepoint(oldRoot);
         string msg = Loc.T("已保存。", "Saved.")
             + (WebState.QuarantineOnSystemDrive
-                ? Loc.T(" 注意：隔离区在系统盘，移入不会立即释放空间。", " Note: quarantine is on the system drive, so moving files in will not free space immediately.")
+                ? Loc.T(" 注意：极.后悔箱在系统盘，移入不会立即释放空间。", " Note: Ji Regret Box is on the system drive, so moving files in will not free space immediately.")
                 : "");
         // 改址没搬走、旧位置还留着隔离内容时，保存回执里当场点名（设置页/
         // 隔离区页另有常驻提示行，这里是保存那一刻的第一声）。
@@ -1457,8 +1498,8 @@ public sealed class Bridge
             var left = WebState.LeftoverQuarantines()
                 .FirstOrDefault(l => string.Equals(WebState.RootKey(l.Root), WebState.RootKey(oldRoot), StringComparison.OrdinalIgnoreCase));
             if (left.Root != null)
-                msg += Loc.T($" 注意：旧位置 {left.Root} 里还有 {left.Count} 个隔离文件（{Format.Bytes(left.Bytes)}），没有丢，还在那里。",
-                    $" Note: the old location {left.Root} still holds {left.Count} quarantined file(s) ({Format.Bytes(left.Bytes)}) — nothing was lost, they are still there.");
+                msg += Loc.T($" 注意：旧位置 {left.Root} 里还有 {left.Count} 个极.后悔箱文件（{Format.Bytes(left.Bytes)}），没有丢，还在那里。",
+                    $" Note: the old location {left.Root} still holds {left.Count} Ji Regret Box file(s) ({Format.Bytes(left.Bytes)}) — nothing was lost, they are still there.");
         }
         // F31（v0.3.8.1）：AI 地址是 http 明文且非本机时，Key 会以明文 Bearer
         // 头出门——localhost 自建服务是正当用例不硬禁，但保存时必须明说让用户知情。

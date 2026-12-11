@@ -231,14 +231,14 @@ public static class DriveProbeHub
                 if (roomiest != null && currentRoot != null
                     && !string.Equals(roomiest, currentRoot, StringComparison.OrdinalIgnoreCase))
                 {
-                    StartupLog.Stage($"[启动] 隔离区选盘复核：精查显示更宽裕的固定盘是 {roomiest}，本次已按 {currentRoot} 落位，不自动搬家（如需更换请在设置里改隔离区位置）");
+                    StartupLog.Stage($"[启动] 极.后悔箱选盘复核：精查显示更宽裕的固定盘是 {roomiest}，本次已按 {currentRoot} 落位，不自动搬家（如需更换请在设置里改极.后悔箱位置）");
                 }
                 else
                 {
-                    StartupLog.Stage("[启动] 隔离区选盘复核：与精查口径一致");
+                    StartupLog.Stage("[启动] 极.后悔箱选盘复核：与精查口径一致");
                 }
             }
-            catch (Exception ex) { StartupLog.LogException("[启动] 隔离区选盘复核失败（不影响使用）", ex); }
+            catch (Exception ex) { StartupLog.LogException("[启动] 极.后悔箱选盘复核失败（不影响使用）", ex); }
         })
         { IsBackground = true, Name = "drive-warmup" }.Start();
     }

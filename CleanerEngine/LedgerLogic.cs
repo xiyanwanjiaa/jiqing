@@ -81,7 +81,7 @@ public static class LedgerLogic
             {
                 Kind = LedgerLineKind.Dir, Label = d.Name, Bytes = d.Allocated,
                 What = "普通文件夹，空间分析里能逐层打开看。",
-                Verdict = "能不能动看里面装的是什么，用空间分析点开逐项看，或导出报告问 AI。"
+                Verdict = "能不能动看里面装的是什么，点开逐项看，或导出报告问 AI。"
             });
         }
         var rest = dirs.Skip(8).ToList();
@@ -91,7 +91,7 @@ public static class LedgerLogic
             {
                 Kind = LedgerLineKind.OtherDirs, Label = $"其余 {rest.Count} 个顶层文件夹", Bytes = rest.Sum(d => d.Allocated),
                 What = "单个都不大的一批顶层文件夹合计。",
-                Verdict = "同上，逐个在空间分析里看。"
+                Verdict = "同上，逐个点开看。"
             });
         }
 
@@ -103,9 +103,9 @@ public static class LedgerLogic
             {
                 Kind = LedgerLineKind.Svi, Label = "卷影存储（还原点等）", Bytes = sviEffective,
                 What = fromWmi
-                    ? "System Volume Information 里的卷影存储：系统还原点、以前版本和备份软件的卷影副本都在里面。这个数是按系统卷影存储的实测记的（文件夹本身受系统保护，普通扫描看不进去）。"
-                    : "System Volume Information 里的卷影存储：系统还原点、以前版本和备份软件的卷影副本都在里面。",
-                Verdict = "别手删这个文件夹。要清还原点去「系统空间」页，用系统官方接口删；卷影总量与上限也在那页看。"
+                    ? "卷影存储：系统还原点、以前版本和备份软件的卷影副本都在里面。这个数按系统实测记（文件夹受系统保护，普通扫描看不进去）。"
+                    : "卷影存储：系统还原点、以前版本和备份软件的卷影副本都在里面。",
+                Verdict = "别手删。清还原点去「系统空间」页走官方接口；卷影总量与上限也在那页看。"
             });
         }
 
@@ -118,8 +118,8 @@ public static class LedgerLogic
                 result.Lines.Add(new LedgerLine
                 {
                     Kind = LedgerLineKind.Hiberfil, Label = "休眠文件 hiberfil.sys", Bytes = alloc,
-                    What = "休眠时把内存内容存盘的文件，大小和内存成比例；快速启动也靠它。",
-                    Verdict = "不用休眠可以关：去「系统空间」页关掉休眠就没了（快速启动会一起关）。别手删，删了系统还会重建。"
+                    What = "休眠时存内存内容的文件，大小和内存成比例；快速启动也靠它。",
+                    Verdict = "不用休眠就去「系统空间」页关掉（快速启动会一起关）。别手删，删了还会重建。"
                 });
             }
             else if (name.Equals("pagefile.sys", StringComparison.OrdinalIgnoreCase))
@@ -127,8 +127,8 @@ public static class LedgerLogic
                 result.Lines.Add(new LedgerLine
                 {
                     Kind = LedgerLineKind.Pagefile, Label = "页面文件 pagefile.sys", Bytes = alloc,
-                    What = "内存不够时拿磁盘顶上的虚拟内存文件，系统运行时一直占着。",
-                    Verdict = "不能全关（至少留一个盘有）。想腾空间去「系统空间」页改小或移到别的盘，改完重启生效。"
+                    What = "内存不够时拿磁盘顶上的虚拟内存文件。",
+                    Verdict = "不能全关（至少留一个盘有）。腾空间去「系统空间」页改小或移盘，重启生效。"
                 });
             }
             else if (name.Equals("swapfile.sys", StringComparison.OrdinalIgnoreCase))
@@ -137,7 +137,7 @@ public static class LedgerLogic
                 {
                     Kind = LedgerLineKind.Swapfile, Label = "交换文件 swapfile.sys", Bytes = alloc,
                     What = "给商店应用用的小型交换文件，系统自己管。",
-                    Verdict = "不用管它，动不了也不值得动。"
+                    Verdict = "不用管，动不了也不值得动。"
                 });
             }
             else rootRest += alloc;
@@ -147,8 +147,8 @@ public static class LedgerLogic
             result.Lines.Add(new LedgerLine
             {
                 Kind = LedgerLineKind.RootOtherFiles, Label = "根目录其他文件", Bytes = rootRest,
-                What = "直接躺在盘根目录下的零散文件合计。",
-                Verdict = "在空间分析的根目录里能逐个看到，拿不准就别动。"
+                What = "盘根目录下的零散文件合计。",
+                Verdict = "空间分析里能逐个看到，拿不准就别动。"
             });
         }
 
@@ -160,7 +160,7 @@ public static class LedgerLogic
                 Kind = LedgerLineKind.DeletedReference, Label = "已删文件残留记录（参考）", Bytes = inp.DeletedKnownBytes,
                 What = "文件删掉后在主文件表（MFT）里还没被复用的记录，留有大小的合计" +
                        (inp.DeletedUnknownCount > 0 ? $"；另有 {inp.DeletedUnknownCount} 个大小未知。" : "。"),
-                Verdict = "这些空间其实已经释放了，不占已用——记录由系统自己复用，不用处理。删了文件可用空间没立刻变大，通常是别的原因（看差额行）。",
+                Verdict = "这些空间已经释放了，不占已用——记录由系统自己复用，不用处理。可用空间没立刻变大，通常是别的原因（看差额行）。",
                 IsReference = true
             });
         }
@@ -191,12 +191,12 @@ public static class LedgerLogic
         return r.DiffVerdict switch
         {
             LedgerDiffVerdict.Balanced =>
-                "差额很小，账对得上。剩下的零头是 NTFS 元数据（主文件表、日志等，普通扫描看不见）、簇对齐和扫描期间文件增减，属于正常范围。",
+                "差额很小，账对得上。零头是 NTFS 元数据（主文件表、日志等，普通扫描看不见）、簇对齐和扫描期间的文件增减，正常。",
             LedgerDiffVerdict.Minor =>
-                "差额不大，一般是 NTFS 元数据（主文件表、日志）、系统保留区和扫描期间文件增减叠加的。先按上面的大头逐项看，真要较真可以管理员身份重跑一次分析（直读 MFT 的口径更贴）。",
+                "差额不大，一般是 NTFS 元数据、系统保留区和扫描期间文件增减叠加的。先看上面的大头；真要较真，用管理员身份重跑一次分析（直读 MFT 更贴）。",
             LedgerDiffVerdict.Large =>
-                "差额偏大，常见原因：这次是目录遍历路线（系统目录没权限、没算进去，管理员身份重跑分析走直读 MFT 会贴得多）；或者有程序正占着已删除的文件不放（重启后会释放）；也可能卷影存储刚涨过。逐项核对上面的大头，再管理员重跑一次分析对账。",
-            _ => "这次没读到盘的容量与可用空间（设备可能未就绪），只给出扫描侧的拆解，不下差额结论。"
+                "差额偏大，常见原因：这次走遍历路线，系统目录没权限没算进去；或有程序占着已删除的文件不放（重启后释放）；或卷影存储刚涨过。逐项核对大头，再用管理员身份重跑一次分析对账。",
+            _ => "这次没读到盘的容量与可用空间，只给扫描侧拆解，不下差额结论。"
         };
     }
 }

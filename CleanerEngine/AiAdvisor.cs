@@ -70,9 +70,9 @@ return new Verdict(VerdictLevel.Protected, $"规则结论：硬保护——这�
 foreach (var root in SystemAreaRoots())
 {
 if (root.Length > 0 && PathSafety.IsWithin(path, root))
-return new Verdict(VerdictLevel.Caution, "规则结论：系统/程序区域——没有硬拦截，但删错会影响系统或程序运行，务必谨慎；真要删也先进隔离区。");
+return new Verdict(VerdictLevel.Caution, "规则结论：系统/程序区域——没有硬拦截，但删错会影响系统或程序运行，务必谨慎；真要删也先进极.后悔箱。");
 }
-return new Verdict(VerdictLevel.Neutral, "规则结论：没有硬性拦截——是否删除由你判断，删除会先进隔离区、保留期内可还原。");
+return new Verdict(VerdictLevel.Neutral, "规则结论：没有硬性拦截——是否删除由你判断，删除会先进极.后悔箱、保留期内可还原。");
 }
 
 private static IEnumerable<string> SystemAreaRoots()
